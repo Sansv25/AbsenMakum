@@ -103,8 +103,10 @@ export function GroupAttendanceModal({
 
         const { data: profiles } = await supabase
           .from('profiles')
-          .select('id, full_name, email')
+          .select('id, full_name, email, roles')
+          .eq('is_approved', true)
           .neq('id', user.id)
+          .contains('roles', ['magang'])
           .order('full_name');
 
         if (profiles) {

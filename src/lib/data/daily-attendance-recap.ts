@@ -281,26 +281,23 @@ export async function getDailyAttendanceRecap(
       };
     });
 
-    // 5. Filter khusus Anak Magang (Senior, Owner, Admin, Master TIDAK ikut di rekap absen harian)
+    // 5. Filter khusus Anak Magang: Semua akun yang memiliki role 'magang' masuk rekap,
+    //    TERMASUK akun yang juga punya role admin/owner (contoh: Semadi, Sanjaya).
+    //    Hanya akun yang MURNI senior/owner/admin TANPA role magang yang dikecualikan.
     const internRecords = allRecords.filter((rec) => {
       const p = profiles.find((prof) => prof.id === rec.user.id);
       if (p?.exclude_from_recap) return false;
 
       const roles = rec.user.roles || [];
 
-      // Senior, Owner, Admin, Master tidak boleh ikut di rekap absen harian
-      if (
-        roles.includes('senior') ||
-        roles.includes('owner') ||
-        roles.includes('admin') ||
-        rec.user.role === 'senior' ||
-        rec.user.role === 'master'
-      ) {
-        return false;
+      // Jika akun memiliki role 'magang', dia WAJIB masuk rekap harian
+      // (meskipun juga punya role admin, owner, dsb)
+      if (roles.includes('magang')) {
+        return true;
       }
 
-      // Hanya akun yang memiliki role magang yang masuk rekap
-      return roles.includes('magang');
+      // Akun tanpa role 'magang' tidak masuk rekap harian
+      return false;
     });
 
     // Urutkan: Hadir lebih dulu (berdasarkan jam), baru yang Belum Hadir (alfabet)
@@ -317,11 +314,15 @@ export async function getDailyAttendanceRecap(
 
     const sortedInterns = sortRecords(internRecords);
 
-    // allActiveRecords juga mengecualikan Senior, Owner, Admin agar konsisten tidak ikut di rekap
+    // allActiveRecords: semua akun yang punya role 'magang' masuk,
+    // termasuk yang juga punya role admin/owner (konsisten dengan internRecords)
     const nonStaffRecords = allRecords.filter((rec) => {
       const p = profiles.find((prof) => prof.id === rec.user.id);
       if (p?.exclude_from_recap) return false;
       const roles = rec.user.roles || [];
+      // Akun dengan role 'magang' selalu masuk (meskipun juga admin/owner)
+      if (roles.includes('magang')) return true;
+      // Akun MURNI senior/owner/admin tanpa magang tidak masuk
       if (
         roles.includes('senior') ||
         roles.includes('owner') ||
