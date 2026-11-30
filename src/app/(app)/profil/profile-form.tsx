@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { updateProfileAction, changePasswordAction } from './actions';
 import { useTheme, type Theme } from '@/components/theme-provider';
-import { showAlert, showToast } from '@/lib/swal';
+import { showAlert, showToast, showConfirm } from '@/lib/swal';
 import { logout } from '@/app/(auth)/login/actions';
 import {
   User,
@@ -367,12 +367,21 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
               {(walletProvider || walletNumber) ? (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    const confirmed = await showConfirm(
+                      'Kosongkan Data Wallet?',
+                      'Data pilihan bank/e-wallet dan nomor rekening yang ada pada form ini akan dikosongkan.',
+                      'Ya, Kosongkan',
+                      true
+                    );
+                    if (!confirmed) return;
+
                     setWalletProvider('');
                     setWalletNumber('');
                     setIsCustomProvider(false);
+                    showToast('Data wallet berhasil dikosongkan', 'info');
                   }}
-                  className="text-[10px] font-medium text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-0.5"
+                  className="text-[10px] font-medium text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                 >
                   <X className="h-3 w-3" /> Kosongkan
                 </button>
