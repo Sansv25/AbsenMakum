@@ -11,9 +11,11 @@ import fs from 'fs';
 import readline from 'readline';
 import os from 'os';
 import { fileURLToPath } from 'url';
+import { checkForUpdates } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+let lastUpdateCheckTime = Date.now();
 
 // Auto-Deteksi Lokasi Google Chrome di Komputer Pengguna
 function findChromeExecutable() {
@@ -61,7 +63,7 @@ function getBotId() {
       const saved = fs.readFileSync(botIdFile, 'utf-8').trim();
       if (saved) return saved;
     }
-  } catch {}
+  } catch { }
 
   const cleanHost = (os.hostname() || 'pc')
     .toLowerCase()
@@ -72,7 +74,7 @@ function getBotId() {
   const newId = `bot_${cleanHost || 'pc'}_${rand}`;
   try {
     fs.writeFileSync(botIdFile, newId, 'utf-8');
-  } catch {}
+  } catch { }
   return newId;
 }
 
@@ -100,7 +102,7 @@ async function detectInstagramIdentity(page) {
     } catch {
       try {
         cookies = await page.cookies();
-      } catch {}
+      } catch { }
     }
 
     const dsCookie = (cookies || []).find((c) => c.name === 'ds_user_id' && c.value);
@@ -156,7 +158,7 @@ async function detectInstagramIdentity(page) {
         if (detectedUsername) {
           myIgUsername = detectedUsername;
         }
-      } catch {}
+      } catch { }
     }
 
     return { loggedIn: true, igUserId: myIgUserId, igUsername: myIgUsername };
@@ -164,6 +166,10 @@ async function detectInstagramIdentity(page) {
     return { loggedIn: Boolean(myIgUserId), igUserId: myIgUserId, igUsername: myIgUsername };
   }
 }
+
+// Default fallback kredensial Supabase publik (client-side / anon)
+const DEFAULT_SUPABASE_URL = 'https://osaliefiqfydqibwfafl.supabase.co';
+const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable__9cQZi4_08SGPlkjwxj2Kg_HPOkWMw-';
 
 // Baca Env Supabase & AI Key
 function loadEnv() {
@@ -173,8 +179,8 @@ function loadEnv() {
     path.resolve(__dirname, '..', '.env.local'),
   ];
 
-  let supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://osaliefiqfydqibwfafl.supabase.co';
-  let supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  let supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL;
+  let supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
   let serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   let nvidiaApiKey = process.env.NVIDIA_NIM_API_KEY || '';
 
@@ -202,7 +208,7 @@ function loadEnv() {
   return { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey };
 }
 
-const { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey } = loadEnv();
+let { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey } = loadEnv();
 const activeKey = serviceRoleKey || supabaseAnonKey;
 
 const supabase = createClient(supabaseUrl, activeKey, {
@@ -211,6 +217,57 @@ const supabase = createClient(supabaseUrl, activeKey, {
     autoRefreshToken: true,
   },
 });
+
+// Simpan / update file .env lokal secara otomatis jika belum ada atau diperbarui dari server
+function saveLocalEnv(config) {
+  try {
+    const envPath = path.resolve(__dirname, '.env');
+    const content = [
+      '# Konfigurasi Koneksi Supabase & AI Nemotron (Auto-Generated)',
+      `NEXT_PUBLIC_SUPABASE_URL=${config.supabaseUrl || DEFAULT_SUPABASE_URL}`,
+      `NEXT_PUBLIC_SUPABASE_ANON_KEY=${config.supabaseAnonKey || DEFAULT_SUPABASE_ANON_KEY}`,
+      `NVIDIA_NIM_API_KEY=${config.nvidiaApiKey || ''}`,
+    ].join('\n') + '\n';
+    fs.writeFileSync(envPath, content, 'utf-8');
+    logEvent('[CONFIG] ✓ File .env lokal berhasil dibuat/disinkronkan secara otomatis.');
+  } catch (e) {
+    console.warn('⚠️ [CONFIG] Gagal menyimpan file .env lokal:', e.message);
+  }
+}
+
+// Sinkronisasi otomatis konfigurasi & NVIDIA_NIM_API_KEY dari Supabase
+let lastConfigSyncTime = 0;
+async function syncRemoteConfig() {
+  lastConfigSyncTime = Date.now();
+  try {
+    const { data: settingRow, error } = await supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', 'nvidia_nim_api_key')
+      .maybeSingle();
+
+    if (!error && settingRow?.value) {
+      const rawVal = settingRow.value;
+      const serverKey = (typeof rawVal === 'string' ? rawVal : JSON.stringify(rawVal))
+        .replace(/^"|"$/g, '')
+        .trim();
+
+      if (serverKey && serverKey !== nvidiaApiKey) {
+        nvidiaApiKey = serverKey;
+        logEvent(`[CONFIG] ✓ NVIDIA NIM API Key disinkronkan dari server (${nvidiaApiKey.slice(0, 10)}...)`);
+        saveLocalEnv({ supabaseUrl, supabaseAnonKey, nvidiaApiKey });
+      }
+    }
+  } catch (e) {
+    console.warn('⚠️ [CONFIG] Gagal menyinkronkan konfigurasi dari server:', e.message);
+  }
+
+  // Jika file .env lokal belum ada tapi kredensial tersedia, simpan otomatis
+  const envPath = path.resolve(__dirname, '.env');
+  if (!fs.existsSync(envPath) && nvidiaApiKey) {
+    saveLocalEnv({ supabaseUrl, supabaseAnonKey, nvidiaApiKey });
+  }
+}
 
 // Otomatis perbarui file sesi jika token Supabase diperbarui
 supabase.auth.onAuthStateChange((event, session) => {
@@ -229,9 +286,21 @@ supabase.auth.onAuthStateChange((event, session) => {
           2
         )
       );
-    } catch {}
+    } catch { }
   }
 });
+
+// Siarkan perubahan status tiket ke semua dashboard web yang sedang aktif
+async function broadcastTicketEvent(action = 'update', ticketId = null) {
+  try {
+    const ch = supabase.channel('tickets-realtime-feed');
+    await ch.send({
+      type: 'broadcast',
+      event: 'ticket_changed',
+      payload: { action, ticketId, timestamp: Date.now() },
+    });
+  } catch { }
+}
 
 // Utilitas Logging Bersih & Anti-Spam
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -295,20 +364,30 @@ function extractTicketOutcome(text) {
   if (!text) return null;
   const lower = text.toLowerCase();
 
-  // 1. Cek nomor tiket resmi alfanumerik (6 s/d 12 karakter, wajib ada angka)
-  const ticketRegex = /(?:id\s*tiket|nomor\s*tiket|no\.?\s*tiket|tiket|nomor\s*pelaporan|no\.?\s*pelaporan)\s*[:#]?\s*([A-Z0-9]{6,12})\b/i;
-  const match = text.match(ticketRegex);
-  if (match && match[1] && /\d/.test(match[1])) {
-    return { type: 'ticket', value: match[1].toUpperCase() };
+  const blacklist = new Set([
+    'ICONNET', 'WHATSAPP', 'INSTAGRAM', 'INTERNET', 'MODEMNYA',
+    'PELAPORAN', 'PELAPORANNYA', 'GANGGUAN', 'INFORMASI', 'PERANGKAT',
+    'PERBAIKAN', 'KENDALANYA', 'NOMORNYA', 'TERDAFTAR', 'PENGECEKAN',
+    'SEBELUMNYA', 'TERHUBUNG', 'TERPUTUS', 'MENUNGGU', 'BANTUAN'
+  ]);
+
+  // 1. Prioritas Utama: Cari nomor tiket yang didahului kata kunci penanda tiket
+  // Gunakan RegExp global (/gi) dan loop matchAll untuk memeriksa SEMUA kemunculan di teks
+  const prefixRegex = /(?:id\s*tiket|nomor\s*tiket|no\.?\s*tiket|tiket\s*(?:pelaporan)?|nomor\s*pelaporan|no\.?\s*pelaporan|id\s*pelaporan|nomor\s*laporan|no\.?\s*laporan|id\s*laporan)\s*[:#]?\s*(?:dengan\s*(?:nomor|no)\s*[:#]?)?\s*([A-Za-z0-9]{6,12})\b/gi;
+  for (const match of text.matchAll(prefixRegex)) {
+    const candidate = match[1].toUpperCase();
+    if (/\d/.test(candidate) && !blacklist.has(candidate)) {
+      return { type: 'ticket', value: candidate };
+    }
   }
 
-  // Standalone kode tiket (mis. A2000842, IN123456, R2J92BW3)
-  const standaloneMatch = text.match(/\b([A-Z][A-Z0-9]{6,10})\b/);
-  if (standaloneMatch && standaloneMatch[1] && /\d/.test(standaloneMatch[1])) {
-    const val = standaloneMatch[1].toUpperCase();
-    const blacklist = new Set(['ICONNET', 'WHATSAPP', 'INSTAGRAM', 'INTERNET', 'MODEMNYA', 'PELAPORAN']);
-    if (!blacklist.has(val)) {
-      return { type: 'ticket', value: val };
+  // 1b. Pola kedua: format alfanumerik khas tiket (6-10 karakter diawali huruf, wajib ada angka)
+  // Periksa SEMUA kata di teks dengan matchAll agar tidak terhenti di kata pertama
+  const standaloneRegex = /\b([A-Za-z][A-Za-z0-9]{6,9})\b/g;
+  for (const match of text.matchAll(standaloneRegex)) {
+    const candidate = match[1].toUpperCase();
+    if (/\d/.test(candidate) && !blacklist.has(candidate)) {
+      return { type: 'ticket', value: candidate };
     }
   }
 
@@ -323,17 +402,29 @@ function extractTicketOutcome(text) {
   }
 
   // 3. Cek perbaikan / restart dari sistem pusat
+  // Hati-hati: JANGAN cocokkan pertanyaan diagnostik CS ("Apakah sudah dibantu restart perangkat modem...")
+  const isModemRestartQuestion =
+    lower.includes('apakah sudah dibantu restart') ||
+    lower.includes('apakah sudah dicoba restart') ||
+    lower.includes('apakah sudah di restart') ||
+    lower.includes('restart perangkat modem') ||
+    lower.includes('melepas pasang adaptor') ||
+    lower.includes('adaptor listrik');
+
   if (
-    lower.includes('perbaikan melalui sistem') ||
-    lower.includes('perbaikan sistem') ||
-    lower.includes('restart dari sistem') ||
-    lower.includes('dibantu restart') ||
-    lower.includes('restart sistem') ||
-    lower.includes('refresh sistem') ||
-    lower.includes('5-10 menit') ||
-    lower.includes('5 hingga 10 menit') ||
-    lower.includes('menunggu 5') ||
-    lower.includes('10 menit setelah itu bisa mencoba')
+    !isModemRestartQuestion &&
+    (lower.includes('perbaikan melalui sistem') ||
+      lower.includes('perbaikan sistem') ||
+      lower.includes('restart dari sistem') ||
+      lower.includes('kami bantu restart') ||
+      lower.includes('restart sistem') ||
+      lower.includes('refresh sistem') ||
+      lower.includes('refresh jaringan') ||
+      lower.includes('refresh port') ||
+      lower.includes('5-10 menit') ||
+      lower.includes('5 hingga 10 menit') ||
+      lower.includes('menunggu 5') ||
+      lower.includes('10 menit setelah itu bisa mencoba'))
   ) {
     return { type: 'restart', value: 'Perbaikan Sistem (Tunggu 5-10 Menit)' };
   }
@@ -343,7 +434,7 @@ function extractTicketOutcome(text) {
     return { type: 'mass_outage', value: 'Gangguan Massal di Area' };
   }
 
-  // 5. Cek chat diakhiri oleh CS
+  // 5. Cek chat diakhiri oleh CS (hanya jika tidak ditemukan tiket atau output resolusi lain)
   if (lower.includes('chat akan kami akhiri') || lower.includes('percakapan kami akhiri') || lower.includes('sesi kami akhiri')) {
     return { type: 'closed_by_cs', value: 'Sesi Diakhiri oleh CS ICONNET' };
   }
@@ -379,6 +470,14 @@ async function generateAIReply(ticket, incomingMessage) {
   const statusIndikatorText = isLoss ? 'lampu indikator merah (LOS)' : 'tidak ada indikator merah';
   const timeContext = getWitaTimeContext();
 
+  // Ekstrak nama CS jika ada di pesan masuk (contoh: "dengan Nia yang akan membantu")
+  let csName = '';
+  const csMatch = (incomingMessage || '').match(/dengan\s+([A-Za-z]+)\s+yang\s+(?:akan\s+)?membantu/i);
+  if (csMatch && csMatch[1]) {
+    csName = csMatch[1].trim();
+  }
+  const csSalutation = csName ? `Kak ${csName}` : 'Kak';
+
   // Cek apakah tiket memiliki foto lampiran di Supabase
   let hasImages = false;
   try {
@@ -387,7 +486,7 @@ async function generateAIReply(ticket, incomingMessage) {
       .select('id')
       .eq('ticket_id', ticket.id);
     hasImages = Boolean(ticketImages && ticketImages.length > 0);
-  } catch {}
+  } catch { }
 
   const contactInfo = ticket.alt_phone
     ? `nomor alternatif di ${ticket.alt_phone} dan nomor WhatsApp di ${ticket.phone || '-'}`
@@ -397,78 +496,63 @@ async function generateAIReply(ticket, incomingMessage) {
     ? 'foto lampu indikator modem dan nomor SN di bagian belakang sudah kami kirimkan di atas ya Kak'
     : 'untuk foto saat ini belum dapat kami lampirkan';
 
-  const defaultSafeReply = `Baik Kak, ${photoInfo}. Untuk kendalanya ${statusIndikatorText}, dan untuk ${contactInfo}. Mohon bantuannya untuk dilakukan pengecekan Kak. Terima kasih.`;
+  const defaultSafeReply = `Baik ${csSalutation}, kendala ${ticket.complaint || 'internet'} (${statusIndikatorText}) terjadi sejak hari ini. Untuk ${contactInfo}, dan ${photoInfo}. Mohon bantuannya untuk diproses laporan gangguannya ya Kak. Terima kasih.`;
 
-  const prompt = `Kamu adalah PELAPOR / ADMIN PELANGGAN yang sedang berkomunikasi dengan CS ICONNET di Instagram Direct Message (DM).
-PENTING:
-- LAWAN BICARAMU: Petugas Customer Service ICONNET (sapa dengan "Kak" atau "Kak [Nama Agen CS]").
-- IDENTITAS KITA: Pihak pelapor yang mewakili pelanggan "${ticket.name}".
-- DILARANG KERAS menyapa "Kak ${ticket.name}" karena "${ticket.name}" adalah nama pihak kita sendiri/nama pelanggan kita!
-- DILARANG KERAS meminta foto, nomor telepon, atau data kepada CS! Tugasmu adalah MEMBERIKAN informasi kepada CS, bukan meminta ke CS.
-- DILARANG mengulang permintaan CS (misal jangan katakan "mohon bantuannya untuk mengirimkan lampiran")!
+  const prompt = `Kamu adalah PELAPOR / KONSUMEN (Pelanggan) yang sedang chat ke Customer Service (CS) ICONNET untuk meminta bantuan perbaikan gangguan internet pelanggan kita "${ticket.name}".
 
-WAKTU SEKARANG: ${timeContext.timeStr} (Salam penutup yang tepat: "${timeContext.greeting}")
+ATURAN PALING KRUSIAL:
+1. KAMU ADALAH PELANGGAN / PELAPOR, BUKAN CS ICONNET!
+   - DILARANG KERAS mengucapkan "terima kasih telah menjadi pelanggan setia ICONNET"!
+   - DILARANG KERAS meminta maaf atas kendala ("kami mohon maaf atas ketidaknyamanan")!
+   - DILARANG menyapa dengan nama akun IG pelapor kita sendiri (${myIgUsername ? `"Kak ${myIgUsername}", ` : ''}"Kak Artha", "Kak Semadi", dsb)!
+   - DILARANG mengulang atau menjiplak template salam pembuka CS!
+2. LAWAN BICARAMU ADALAH CS ICONNET:
+   - Sapa CS dengan: "${csSalutation}".
+3. TUGASMU ADALAH MEMBERIKAN DATA PELANGGAN:
+   - Pertanyaan sejak kapan kendala: Jawab "terjadi sejak hari ini / tadi siang".
+   - Pertanyaan nomor kontak alternatif: ${ticket.alt_phone ? `Jawab "ada nomor alternatif di ${ticket.alt_phone} dan nomor utama di ${ticket.phone}"` : `Jawab "tidak ada nomor alternatif, hanya ada nomor utama terdaftar di ${ticket.phone || '-'}"`}.
+   - Pertanyaan foto modem dan nomor SN: Jawab "${photoInfo}".
+   - Kondisi modem: Jawab "${statusIndikatorText}".
+   - Apakah sudah restart modem: Jawab "sudah dicoba matikan dan restart modem selama beberapa menit namun kendala tetap sama".
+   - Selalu akhiri dengan: "Mohon bantuannya untuk diproses laporan gangguannya ya Kak. Terima kasih."
 
-DATA TIKET KITA (Satu-satunya sumber fakta):
-- Nama Pelanggan: ${ticket.name}
+4. PENUTUPAN TIKET:
+   - Jika CS SUDAH MEMBERIKAN NOMOR TIKET RESMI (misal 8 karakter seperti "R2J9KM3E" atau "IN..."):
+     Set is_closing: true, ticket_number: "[KODE_TIKET]", dan jawab: "Baik ${csSalutation}, terima kasih banyak atas bantuannya. ${timeContext.greeting}!"
+   - Jika CS menginfokan gangguan massal / terisolir / perbaikan sistem:
+     Set is_closing: true, ticket_number: "[Keterangan]", dan beri ucapan terima kasih penutup.
+   - JIKA BELUM ADA NOMOR TIKET: DILARANG set is_closing: true dan DILARANG mengirim salam penutup!
+
+DATA PELANGGAN KITA:
+- Nama: ${ticket.name}
 - ID Pelanggan: ${ticket.customer_id}
 - No Telepon: ${ticket.phone || '-'}
-- No Telepon Alternatif: ${ticket.alt_phone || '-'}
+- No Telepon Alternatif: ${ticket.alt_phone || 'Tidak Ada'}
 - Keluhan: ${ticket.complaint}
 - Kondisi Indikator Modem: ${statusIndikatorText}
-- Status Foto Lampiran: ${hasImages ? 'SUDAH TERKIRIM DI CHAT SEBELUMNYA' : 'BELUM TERSEDIA'}
+- Foto Lampiran: ${hasImages ? 'SUDAH TERKIRIM' : 'BELUM TERSEDIA'}
 
-CONTOH KASUS & JAWABAN YANG BENAR:
-
-Contoh 1 (CS meminta lampiran / foto & no telepon):
-Pesan CS: "Mohon dibantu kirimkan foto modem depan indikator, foto SN belakang, dan no alternatif."
-Jawaban Kamu:
-"Baik Kak, ${photoInfo}. Untuk kendalanya ${statusIndikatorText}, dan untuk ${contactInfo}. Mohon bantuannya untuk dilakukan pengecekan Kak. Terima kasih."
-
-Contoh 2 (CS menanyakan apakah sudah restart):
-Pesan CS: "Apakah sudah dicoba mematikan modem 5-10 menit?"
-Jawaban Kamu:
-"Sudah kami coba matikan dan restart modem selama beberapa menit Kak, namun kendalanya masih tetap sama. Mohon dibantu pengecekannya Kak. Terima kasih."
-
-Contoh 3 (CS menanyakan konfirmasi data/perubahan wifi):
-Pesan CS: "Apakah bersedia untuk pergantian password / reset konfigurasi?"
-Jawaban Kamu:
-"Sudah sesuai Kak, kami bersedia untuk dibantu prosesnya. Terima kasih Kak."
-
-Contoh 4 (CS baru menyapa di awal chat):
-Pesan CS: "Halo Kak, dengan Jadug siap membantu. Ada yang bisa dibantu?"
-Jawaban Kamu:
-"Baik Kak Jadug, mohon bantuannya untuk penanganan kendala internet kami. Terima kasih."
-
-Contoh 5 (CS memberikan nomor tiket resmi):
-Pesan CS: "Laporan sudah dibuatkan dengan nomor tiket IN12345678. Petugas akan menghubungi."
-Jawaban Kamu:
-Set is_closing = true, ticket_number = "IN12345678", text = "Baik Kak, terima kasih banyak atas bantuannya. ${timeContext.greeting}!"
-
-Contoh 6 (CS melakukan perbaikan sistem / restart dari pusat):
-Pesan CS: "Sudah kami bantu perbaikan/refresh dari sistem kami, mohon tunggu 5-10 menit."
-Jawaban Kamu:
-Set is_closing = true, ticket_number = "Perbaikan Sistem (Tunggu 5-10 Menit)", text = "Baik Kak, terima kasih atas bantuannya. Kami tunggu prosesnya. ${timeContext.greeting}!"
-
-Contoh 7 (CS menginfokan layanan terisolir / ada tagihan tertunggak):
-Pesan CS: "Status layanan internet terisolir. Silakan dapat melakukan pembayaran agar dapat kami bantu tindak lanjut kendala yang dialami ya kak."
-Jawaban Kamu:
-Set is_closing = true, ticket_number = "Belum Bayar / Tagihan Tertunggak", text = "Baik Kak, terima kasih atas informasinya. Akan kami sampaikan ke pelanggan untuk melakukan pembayaran terlebih dahulu. Terima kasih atas bantuannya Kak. ${timeContext.greeting}!"
-
-Contoh 8 (CS menginfokan gangguan massal / pemeliharaan area):
-Pesan CS: "Saat ini sedang ada gangguan massal / pemeliharaan di area pelanggan."
-Jawaban Kamu:
-Set is_closing = true, ticket_number = "Gangguan Massal di Area", text = "Baik Kak, terima kasih atas informasinya. Kami tunggu proses normalisasi jaringannya Kak. Terima kasih bantuannya Kak. ${timeContext.greeting}!"
-
-PENTING: DILARANG KERAS MENGIRIM SALAM PENUTUP ATAU SET "is_closing": true KECUALI CS SUDAH MEMBERIKAN NOMOR TIKET RESMI ATAU TINDAKAN PENYELESAIAN JELAS (SEPERTI ISOLIR / GANGGUAN MASSAL / RESTART)!
-
-KELUARAN HANYA JSON VALID TANPA MARKDOWN:
+KELUARAN HANYA JSON VALID:
 {
   "action": "reply",
   "text": "isi balasan ke CS",
-  "ticket_number": "kode tiket atau null",
-  "is_closing": true/false
+  "ticket_number": null,
+  "is_closing": false
 }`;
+
+  if (!nvidiaApiKey) {
+    await syncRemoteConfig();
+  }
+
+  if (!nvidiaApiKey) {
+    console.warn('⚠️ [AI] NVIDIA_NIM_API_KEY belum tersedia di server maupun lokal.');
+    return {
+      action: 'reply',
+      text: defaultSafeReply,
+      is_closing: false,
+      ticket_number: null,
+    };
+  }
 
   try {
     const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
@@ -481,7 +565,10 @@ KELUARAN HANYA JSON VALID TANPA MARKDOWN:
         model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
         messages: [
           { role: 'system', content: prompt },
-          { role: 'user', content: incomingMessage.trim() },
+          {
+            role: 'user',
+            content: `Pesan/pertanyaan dari CS ICONNET kepada kita:\n"""\n${incomingMessage.trim()}\n"""\n\nTugasmu: Jawab pertanyaan CS di atas sebagai KONSUMEN / PELANGGAN ${ticket.name} (sapa CS dengan "${csSalutation}"). Berikan jawaban data kendala (${statusIndikatorText}), kontak (${contactInfo}), dan foto modem (${photoInfo}). JANGAN menyapa dengan nama akun pelapor sendiri dan JANGAN menjiplak salam/kata CS. Kembalikan format JSON saja.`,
+          },
         ],
         temperature: 0.1,
         max_tokens: 300,
@@ -503,23 +590,50 @@ KELUARAN HANYA JSON VALID TANPA MARKDOWN:
 
     // Post-processing Sanitizer untuk menjamin 100% akurasi respon
     if (parsed.text) {
-      // 1. Bersihkan jika LLM salah menyapa nama pelanggan sendiri (misal "Kak Suardana")
-      if (ticket.name) {
-        const escapedName = ticket.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const nameRegex = new RegExp(`\\b(?:Kak|Pak|Ibu|Bpk)?\\s*${escapedName}\\b`, 'gi');
-        parsed.text = parsed.text.replace(nameRegex, 'Kak').trim();
-      }
-
-      // 2. Cegah mirroring / parroting jika LLM mengulang permintaan lampiran CS
       const lower = parsed.text.toLowerCase();
-      if (
+      const lowerIncoming = incomingMessage.toLowerCase();
+
+      // 1. Deteksi jika LLM tersesat/parroting menjiplak pesan CS
+      const isParrotPhrase =
+        lower.includes('pelanggan setia') ||
+        lower.includes('mohon maaf atas ketidaknyamanan') ||
+        lower.includes('mohon melengkapi informasi data pendukung') ||
+        lower.includes('agar dapat dilakukan tindak lanjut') ||
+        lower.includes('apakah dapat diinformasikan sejak kapan') ||
+        lower.includes('apakah dapat dibantu informasikan nomor') ||
+        lower.includes('mohon dibantu mengirimkan foto perangkat') ||
         lower.includes('mohon bantuannya untuk mengirimkan lampiran') ||
         lower.includes('mohon bantuannya untuk kirimkan lampiran') ||
-        lower.includes('mohon dibantu untuk mengirimkan lampiran') ||
-        lower.includes('mohon bantuannya untuk mengirimkan nomor telepon') ||
-        lower.includes('mohon informasikan nomor telepon alternatif')
-      ) {
+        lower.includes('ada lagi yang dapat kami bantu') ||
+        lower.includes('kami masih menunggu jawaban') ||
+        lower.includes('menunggu jawaban kakak') ||
+        lower.includes('saat ini kami masih') ||
+        lower.includes('akan kami bantu buatkan') ||
+        lower.includes('id pelaporannya agar di lakukan') ||
+        lower.includes('mohon kesediaannya menunggu');
+
+      // Cek apakah LLM mengulang kalimat CS dengan panjang signifikan (> 40 karakter sama)
+      const isVerbatimEcho =
+        lowerIncoming.length > 50 &&
+        lower.length > 50 &&
+        (lowerIncoming.includes(lower.slice(0, 50)) || lower.includes(lowerIncoming.slice(0, 50)));
+
+      if (isParrotPhrase || isVerbatimEcho) {
+        logEvent('⚠️ [AI SANITIZER] Terdeteksi LLM menjiplak kalimat CS! Mengganti ke jawaban aman terstruktur.');
         parsed.text = defaultSafeReply;
+      }
+
+      // 2. Bersihkan jika LLM menyapa nama akun pelapor kita sendiri atau nama pelanggan
+      if (myIgUsername) {
+        const escapedIg = myIgUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        parsed.text = parsed.text.replace(new RegExp(`\\b(?:Kak|Pak|Ibu)?\\s*${escapedIg}\\b`, 'gi'), csSalutation);
+      }
+      parsed.text = parsed.text.replace(/\b(?:Kak|Pak|Ibu)?\s*(?:Artha|Semadi|Sanjaya)\b/gi, csSalutation);
+
+      if (ticket.name) {
+        const escapedName = ticket.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const nameRegex = new RegExp(`\\b(?:Kak|Pak|Ibu|Bpk)\\s+${escapedName}\\b`, 'gi');
+        parsed.text = parsed.text.replace(nameRegex, csSalutation).trim();
       }
 
       // 3. Rapikan spasi dan sapaan berulang ("Kak Kak")
@@ -544,6 +658,7 @@ KELUARAN HANYA JSON VALID TANPA MARKDOWN:
 async function ensureAuthenticated() {
   if (serviceRoleKey) {
     console.log('[AUTH] Menggunakan SUPABASE_SERVICE_ROLE_KEY.');
+    await syncRemoteConfig();
     return;
   }
 
@@ -558,22 +673,25 @@ async function ensureAuthenticated() {
           refresh_token: sessionData.refresh_token,
         });
         if (!error && data?.user) {
+          myUserEmail = data.user.email;
           console.log(`[AUTH] Sesi tersimpan aktif untuk: ${data.user.email}`);
+          await syncRemoteConfig();
           return;
         } else if (error) {
           console.log(`[AUTH] Sesi tersimpan sudah kedaluwarsa (${error.message}). Memerlukan login ulang...`);
           try {
             fs.unlinkSync(sessionFile);
-          } catch {}
+          } catch { }
         }
       }
-    } catch {}
+    } catch { }
   }
 
   console.log('\n======================================================');
-  console.log('  LOGIN KE SUPABASE UNTUK MENJALANKAN BOT LOKAL');
+  console.log('  SETUP PERANGKAT BARU: LOGIN SISTEM PIKET');
   console.log('======================================================');
-  console.log('Masukkan akun login Absensi Piket Anda (cukup sekali):');
+  console.log('Konfigurasi .env & Kunci AI akan otomatis diunduh dari server.');
+  console.log('Masukkan akun login Absensi Piket Anda (cukup 1 kali):');
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const ask = (q) => new Promise((resolve) => rl.question(q, resolve));
@@ -592,6 +710,7 @@ async function ensureAuthenticated() {
     process.exit(1);
   }
 
+  myUserEmail = data.user.email;
   fs.writeFileSync(
     sessionFile,
     JSON.stringify(
@@ -606,6 +725,7 @@ async function ensureAuthenticated() {
   );
 
   console.log(`✓ Berhasil login sebagai: ${data.user.email}\n`);
+  await syncRemoteConfig();
 }
 
 // Luncurkan Browser Chrome
@@ -643,7 +763,7 @@ async function scrollChatToBottom(page) {
         if (c) c.scrollTop = c.scrollHeight;
       }
     });
-  } catch {}
+  } catch { }
 }
 
 async function getDirectThreadPage() {
@@ -658,7 +778,7 @@ async function getDirectThreadPage() {
       }
     } catch {
       console.log('\n⚠️ Tab Chrome tidak responsif, me-restart browser...');
-      try { await persistentBrowser.close(); } catch {}
+      try { await persistentBrowser.close(); } catch { }
       persistentBrowser = null;
       persistentPage = null;
     }
@@ -688,7 +808,7 @@ async function getDirectThreadPage() {
         await new Promise((r) => setTimeout(r, 600));
       }
     }
-  } catch {}
+  } catch { }
 
   // Scroll ke paling bawah
   await scrollChatToBottom(persistentPage);
@@ -696,8 +816,19 @@ async function getDirectThreadPage() {
   return persistentPage;
 }
 
-// Ketikkan dan kirim pesan teks ke thread DM Instagram
+// Antrean Mutex & In-Memory Claim untuk Pengiriman Pesan (Anti-Typo & Anti-Balapan Keystroke)
+let typingChain = Promise.resolve();
+const currentlySendingMsgIds = new Set();
+
 async function sendMessageToDirectThread(page, text) {
+  // Serialkan semua panggilan pengiriman pesan sehingga tidak pernah ada 2 proses mengetik di waktu yang sama
+  const task = typingChain.then(() => _doSendMessage(page, text));
+  typingChain = task.catch(() => {});
+  return task;
+}
+
+// Ketikkan dan kirim pesan teks ke thread DM Instagram secara presisi (0% typo)
+async function _doSendMessage(page, text) {
   const messageInputSelector =
     'div[role="textbox"][contenteditable="true"], div[aria-label="Message"], div[aria-label="Pesan"]';
   const messageBox = await page.waitForSelector(messageInputSelector, { timeout: 15000 });
@@ -707,23 +838,108 @@ async function sendMessageToDirectThread(page, text) {
   }
 
   await messageBox.click();
-  await new Promise((r) => setTimeout(r, 400));
+  await new Promise((r) => setTimeout(r, 200));
 
-  for (const char of text) {
-    if (char === '\n') {
+  // 1. Bersihkan sisa isi kotak pesan terlebih dahulu
+  await page.evaluate(() => {
+    const el = document.querySelector(
+      'div[role="textbox"][contenteditable="true"], div[aria-label="Message"], div[aria-label="Pesan"]'
+    );
+    if (el) {
+      el.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('delete');
+    }
+  });
+  await new Promise((r) => setTimeout(r, 100));
+
+  // 2. Masukkan teks pesan secara instan, 100% presisi (0% typo) dengan format baris baru (Shift + Enter) yang rapi
+  let insertSuccess = true;
+  const lines = text.split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length > 0) {
+      const ok = await page.evaluate((val) => {
+        const el = document.querySelector(
+          'div[role="textbox"][contenteditable="true"], div[aria-label="Message"], div[aria-label="Pesan"]'
+        );
+        if (!el) return false;
+        el.focus();
+        return document.execCommand('insertText', false, val);
+      }, line);
+
+      if (!ok) {
+        insertSuccess = false;
+        break;
+      }
+    }
+
+    // Jika masih ada baris berikutnya, tekan Shift + Enter untuk membuat baris baru yang rapi di Instagram DM
+    if (i < lines.length - 1) {
       await page.keyboard.down('Shift');
       await page.keyboard.press('Enter');
       await page.keyboard.up('Shift');
-    } else {
-      await page.keyboard.sendCharacter(char);
+      await new Promise((r) => setTimeout(r, 40));
     }
-    const delay = Math.floor(Math.random() * (45 - 20 + 1)) + 20;
-    await new Promise((r) => setTimeout(r, delay));
   }
 
-  await new Promise((r) => setTimeout(r, 600));
+  // Fallback: Jika execCommand tidak didukung pada browser tertentu, bersihkan dan ketik dengan keyboard
+  if (!insertSuccess) {
+    await page.evaluate(() => {
+      const el = document.querySelector(
+        'div[role="textbox"][contenteditable="true"], div[aria-label="Message"], div[aria-label="Pesan"]'
+      );
+      if (el) {
+        el.focus();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('delete');
+      }
+    });
+
+    for (const char of text) {
+      if (char === '\n') {
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('Enter');
+        await page.keyboard.up('Shift');
+      } else {
+        await page.keyboard.sendCharacter(char);
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  }
+
+  await new Promise((r) => setTimeout(r, 400));
   await page.keyboard.press('Enter');
-  await new Promise((r) => setTimeout(r, 2500));
+  await new Promise((r) => setTimeout(r, 800));
+
+  // 3. Verifikasi apakah pesan terkirim; jika kotak masih berisi teks, klik tombol Send/Kirim
+  await page.evaluate(() => {
+    const el = document.querySelector(
+      'div[role="textbox"][contenteditable="true"], div[aria-label="Message"], div[aria-label="Pesan"]'
+    );
+    const remainingText = (el?.innerText || '').trim();
+    if (remainingText.length > 0) {
+      const buttons = Array.from(document.querySelectorAll('div[role="button"], button'));
+      for (const b of buttons) {
+        const btnText = (b.innerText || b.getAttribute('aria-label') || '').trim();
+        if (btnText === 'Send' || btnText === 'Kirim') {
+          b.click();
+          break;
+        }
+      }
+    }
+  });
+
+  await new Promise((r) => setTimeout(r, 1000));
 }
 
 // Eksekusi Kirim Tiket Baru ke Instagram (tiket sudah diklaim atomik sebelumnya!)
@@ -799,7 +1015,7 @@ async function dispatchTicket(ticket) {
         for (const p of tempPaths) {
           try {
             fs.unlinkSync(p);
-          } catch {}
+          } catch { }
         }
       }
     }
@@ -807,20 +1023,21 @@ async function dispatchTicket(ticket) {
     const now = new Date().toISOString();
     const updatePayload = multiBotSchemaReady
       ? {
-          status: 'in_conversation',
-          runner_id: MY_BOT_ID,
-          runner_ig_id: myIgUserId,
-          runner_label: getRunnerLabel(),
-          started_at: ticket.started_at || now,
-          updated_at: now,
-        }
+        status: 'in_conversation',
+        runner_id: MY_BOT_ID,
+        runner_ig_id: myIgUserId,
+        runner_label: getRunnerLabel(),
+        started_at: ticket.started_at || now,
+        updated_at: now,
+      }
       : {
-          status: 'in_conversation',
-          started_at: ticket.started_at || now,
-          updated_at: now,
-        };
+        status: 'in_conversation',
+        started_at: ticket.started_at || now,
+        updated_at: now,
+      };
 
     await supabase.from('tickets').update(updatePayload).eq('id', ticket.id);
+    await broadcastTicketEvent('update', ticket.id);
 
     await supabase.from('ticket_messages').insert({
       ticket_id: ticket.id,
@@ -837,17 +1054,18 @@ async function dispatchTicket(ticket) {
       try {
         const releasePayload = multiBotSchemaReady
           ? {
-              status: 'queued',
-              runner_id: null,
-              runner_ig_id: null,
-              runner_label: null,
-              started_at: null,
-              updated_at: new Date().toISOString(),
-            }
+            status: 'queued',
+            runner_id: null,
+            runner_ig_id: null,
+            runner_label: null,
+            started_at: null,
+            updated_at: new Date().toISOString(),
+          }
           : { status: 'queued', started_at: null, updated_at: new Date().toISOString() };
         await supabase.from('tickets').update(releasePayload).eq('id', ticket.id);
+        await broadcastTicketEvent('update', ticket.id);
         console.log(`↩️ [ROLLBACK] Tiket "${ticket.name}" dikembalikan ke antrean karena gagal kirim.`);
-      } catch {}
+      } catch { }
     }
   }
 }
@@ -867,20 +1085,34 @@ async function sendPendingOutboundMessages(page, activeTicket) {
     if (!pendingMsgs || pendingMsgs.length === 0) return;
 
     for (const msg of pendingMsgs) {
-      console.log(`\n📤 [KIRIM MANUAL WEB -> IG] Mengirim pesan admin ke DM Instagram: "${msg.body}"`);
-      await supabase
-        .from('ticket_messages')
-        .update({ ig_mid: `sending_${msg.id}` })
-        .eq('id', msg.id);
+      if (currentlySendingMsgIds.has(msg.id)) continue;
+      currentlySendingMsgIds.add(msg.id);
 
-      await sendMessageToDirectThread(page, msg.body);
+      try {
+        // Klaim secara atomik di database: hanya proses jika ig_mid masih 'pending%'
+        const { data: claimed, error: claimErr } = await supabase
+          .from('ticket_messages')
+          .update({ ig_mid: `sending_${msg.id}` })
+          .eq('id', msg.id)
+          .like('ig_mid', 'pending%')
+          .select('id');
 
-      await supabase
-        .from('ticket_messages')
-        .update({ ig_mid: `sent_${msg.id}` })
-        .eq('id', msg.id);
+        if (claimErr || !claimed || claimed.length === 0) {
+          continue; // Sudah diklaim oleh realtime listener
+        }
 
-      console.log(`   ✓ Pesan manual admin sukses terkirim ke Instagram DM.`);
+        console.log(`\n📤 [KIRIM MANUAL WEB -> IG] Mengirim pesan admin ke DM Instagram: "${msg.body}"`);
+        await sendMessageToDirectThread(page, msg.body);
+
+        await supabase
+          .from('ticket_messages')
+          .update({ ig_mid: `sent_${msg.id}` })
+          .eq('id', msg.id);
+
+        console.log(`   ✓ Pesan manual admin sukses terkirim ke Instagram DM.`);
+      } finally {
+        currentlySendingMsgIds.delete(msg.id);
+      }
     }
   } catch (err) {
     console.error('⚠️ Gagal mengirim pesan manual pending ke Instagram:', err.message);
@@ -980,6 +1212,9 @@ async function syncActiveChat(activeTicket) {
   try {
     const page = await getDirectThreadPage();
 
+    // Pastikan container selalu di-scroll ke bawah agar pesan terbaru dari CS ter-render oleh virtual scroller Instagram
+    await scrollChatToBottom(page);
+
     // 0. Cek dan kirim balasan manual dari Web Dashboard jika ada yang berstatus pending
     await sendPendingOutboundMessages(page, activeTicket);
 
@@ -1001,18 +1236,10 @@ async function syncActiveChat(activeTicket) {
           return true;
         }
 
-        // Abaikan seluruh isi kartu "Nomor telepon / Phone number + Pesan WhatsApp" otomatis dari Instagram
+        // Abaikan kartu tautan kontak otomatis Instagram (hanya jika ada link WhatsApp nyata)
         let cardCheck = el.parentElement;
         for (let step = 0; step < 6 && cardCheck && cardCheck !== document.body; step++) {
-          const cardText = (cardCheck.innerText || '').toLowerCase();
-          if (
-            cardText.length < 220 &&
-            (cardText.includes('pesan whatsapp') ||
-              cardText.includes('panggilan whatsapp') ||
-              cardText.includes('whatsapp message') ||
-              cardText.includes('whatsapp call')) &&
-            (cardText.includes('nomor telepon') || cardText.includes('phone number'))
-          ) {
+          if (cardCheck.querySelector && cardCheck.querySelector('a[href*="whatsapp.com"], a[href*="wa.me"]')) {
             return true;
           }
           cardCheck = cardCheck.parentElement;
@@ -1132,8 +1359,11 @@ async function syncActiveChat(activeTicket) {
       const chatBounds = inputBox ? inputBox.getBoundingClientRect() : null;
 
       function detectDirection(el) {
+        // 1. Cek warna bubble:
+        // - Pesan KELUAR (outgoing) berwarna biru/ungu khas Instagram (blue/purple)
+        // - Pesan MASUK (incoming) berwarna netral/abu-abu di Light Mode (rgb 239..245) maupun Dark Mode (rgb 38..50)
         let isBlue = false;
-        let isGray = false;
+        let isNeutralBubble = false;
         let c = el;
         for (let i = 0; i < 6 && c && c !== document.body; i++) {
           const bg = window.getComputedStyle(c).backgroundColor;
@@ -1144,13 +1374,13 @@ async function syncActiveChat(activeTicket) {
               const g = parseInt(rgb[2], 10);
               const b = parseInt(rgb[3], 10);
               // Bubble biru/ungu khas pesan keluar Instagram (outgoing)
-              if ((b > 150 && b > r + 30) || (b > 180 && g < 200)) {
+              if ((b > 140 && b > r + 20) || (b > 180 && g < 200) || (r > 120 && b > 200 && g < 150)) {
                 isBlue = true;
                 break;
               }
-              // Bubble abu-abu netral CS (incoming)
-              if (Math.abs(r - g) < 20 && Math.abs(g - b) < 20 && r < 200) {
-                isGray = true;
+              // Bubble abu-abu netral CS (incoming) - berlaku di Light Mode maupun Dark Mode!
+              if (Math.abs(r - g) < 25 && Math.abs(g - b) < 25) {
+                isNeutralBubble = true;
               }
             }
           }
@@ -1158,47 +1388,79 @@ async function syncActiveChat(activeTicket) {
         }
         if (isBlue) return 'out';
 
-        // Abaikan banner sistem terpusat (tanpa background bubble dan rata tengah, misal label Meta / divider)
+        // 2. Cek apakah di baris pesan ada avatar iconnet di sebelah kiri
+        // Di Instagram Web, pesan masuk CS selalu memiliki avatar profil di samping kiri
+        let hasAvatarNearLeft = false;
+        let rowAncestor = el;
+        for (let i = 0; i < 8 && rowAncestor && rowAncestor !== document.body; i++) {
+          if (rowAncestor.querySelector && rowAncestor.querySelector('img[alt*="iconnet" i], img[alt*="profile" i], img[src*="cdninstagram"]')) {
+            hasAvatarNearLeft = true;
+            break;
+          }
+          rowAncestor = rowAncestor.parentElement;
+        }
+        if (hasAvatarNearLeft) return 'in';
+
+        const textLen = (el.innerText || '').trim().length;
+
+        // 3. Deteksi banner sistem terpusat (HANYA teks pendek < 70 karakter tanpa bubble)
         const selfStyle = window.getComputedStyle(el);
         const parentStyle = el.parentElement ? window.getComputedStyle(el.parentElement) : null;
-        if (
-          !isBlue &&
-          !isGray &&
-          (selfStyle.textAlign === 'center' || parentStyle?.textAlign === 'center')
-        ) {
+        const isCenteredText = selfStyle.textAlign === 'center' || parentStyle?.textAlign === 'center';
+        if (!isNeutralBubble && isCenteredText && textLen < 70) {
           return 'ignore';
         }
 
+        // 4. Deteksi Posisi Geometris Bubble (Kiri = Incoming CS, Kanan = Outgoing Admin)
+        if (chatBounds && chatBounds.width > 0) {
+          const r = el.getBoundingClientRect();
+          const chatLeft = chatBounds.left;
+          const chatRight = chatBounds.left + chatBounds.width;
+          const distFromLeft = r.left - chatLeft;
+          const distFromRight = chatRight - r.right;
+
+          // Banner sistem terpusat: tepat di tengah dan pendek
+          const chatMid = chatLeft + (chatBounds.width / 2);
+          const bubbleCenter = (r.left + r.right) / 2;
+          if (!isNeutralBubble && textLen < 70 && Math.abs(bubbleCenter - chatMid) < 35 && distFromLeft > 80 && distFromRight > 80) {
+            return 'ignore';
+          }
+
+          // Jika menempel ke kanan -> pesan keluar kita
+          if (distFromRight < 90 && distFromLeft > 120) {
+            return 'out';
+          }
+
+          // Jika menempel ke kiri (dekat avatar) -> pesan masuk CS
+          if (distFromLeft < 150) {
+            return 'in';
+          }
+
+          // Fallback perbandingan jarak dari tepi
+          if (distFromLeft < distFromRight) {
+            return 'in';
+          } else {
+            return 'out';
+          }
+        }
+
+        // 5. Fallback Flexbox Ancestor Alignment
         let isFlexEnd = false;
         let isFlexStart = false;
         let cp = el.parentElement;
-        for (let i = 0; i < 8 && cp && cp !== document.body; i++) {
+        for (let i = 0; i < 6 && cp && cp !== document.body; i++) {
           const style = window.getComputedStyle(cp);
           const jc = style.justifyContent;
-          const ai = style.alignItems;
           const as = style.alignSelf;
-          if (jc === 'flex-end' || jc === 'end' || ai === 'flex-end' || as === 'flex-end') {
+          if (jc === 'flex-end' || jc === 'end' || as === 'flex-end') {
             isFlexEnd = true;
           }
-          if (jc === 'flex-start' || jc === 'start' || ai === 'flex-start' || as === 'flex-start') {
+          if (jc === 'flex-start' || jc === 'start' || as === 'flex-start') {
             isFlexStart = true;
           }
           cp = cp.parentElement;
         }
         if (isFlexEnd && !isFlexStart) return 'out';
-
-        if (chatBounds && chatBounds.width > 0) {
-          const r = el.getBoundingClientRect();
-          const chatMid = chatBounds.left + (chatBounds.width / 2);
-          const bubbleCenter = (r.left + r.right) / 2;
-          // Jika tidak ada background bubble dan berada di tengah-tengah kolom chat -> banner sistem, abaikan!
-          if (!isBlue && !isGray && Math.abs(bubbleCenter - chatMid) < 45) {
-            return 'ignore';
-          }
-          if (bubbleCenter > chatMid && !isGray && !isFlexStart) {
-            return 'out';
-          }
-        }
 
         return 'in';
       }
@@ -1283,9 +1545,9 @@ async function syncActiveChat(activeTicket) {
         item.direction === 'out' &&
         text.includes(activeTicket.customer_id) &&
         (text.includes('ID Pelanggan') ||
-         text.includes('Nama Pelanggan') ||
-         text.includes('Keluhan:') ||
-         text.includes('izin melaporkan'));
+          text.includes('Nama Pelanggan') ||
+          text.includes('Keluhan:') ||
+          text.includes('izin melaporkan'));
       if (isOurOpeningReport) {
         openingMsgIndex = i;
         break;
@@ -1443,12 +1705,6 @@ async function syncActiveChat(activeTicket) {
         lowerM === 'kemarin' ||
         lowerM.includes('auto-detected') ||
         lowerM.includes('outcome') ||
-        lowerM.includes('seluruh agent') ||
-        lowerM.includes('melayani pelanggan lain') ||
-        lowerM.includes('menunggu dengan menyampaikan') ||
-        lowerM.includes('antrean') ||
-        lowerM.includes('antrian') ||
-        lowerM.includes('menunggu antrian') ||
         lowerM.startsWith('+55 ') ||
         lowerM.startsWith('phone number') ||
         lowerM.includes('business account') ||
@@ -1564,6 +1820,7 @@ async function syncActiveChat(activeTicket) {
           updated_at: now,
         })
         .eq('id', activeTicket.id);
+      await broadcastTicketEvent('update', activeTicket.id);
 
       if (!multiBotSchemaReady) {
         await supabase
@@ -1606,9 +1863,9 @@ async function syncActiveChat(activeTicket) {
         combinedCsText.toLowerCase().includes('sesi kami akhiri') ||
         (combinedCsText.toLowerCase().includes('terima kasih telah menghubungi') &&
           (combinedCsText.toLowerCase().includes('selamat pagi') ||
-           combinedCsText.toLowerCase().includes('selamat siang') ||
-           combinedCsText.toLowerCase().includes('selamat sore') ||
-           combinedCsText.toLowerCase().includes('selamat malam')));
+            combinedCsText.toLowerCase().includes('selamat siang') ||
+            combinedCsText.toLowerCase().includes('selamat sore') ||
+            combinedCsText.toLowerCase().includes('selamat malam')));
 
       if (!hasSentAck && !isAlreadyClosedByCs) {
         const timeCtx = getWitaTimeContext();
@@ -1647,6 +1904,7 @@ async function syncActiveChat(activeTicket) {
           updated_at: now,
         })
         .eq('id', activeTicket.id);
+      await broadcastTicketEvent('update', activeTicket.id);
 
       if (!multiBotSchemaReady) {
         await supabase
@@ -1661,22 +1919,33 @@ async function syncActiveChat(activeTicket) {
 
     // 3. DETEKSI APAKAH SESI TELAH DITUTUP OLEH CS (misal: "chat akan kami akhiri", "tidak ada jawaban", dll)
     const lowerCombined = combinedCsText.toLowerCase();
+
+    // Hitung durasi tiket aktif sejak started_at
+    const ticketAgeMs = activeTicket.started_at ? (Date.now() - new Date(activeTicket.started_at).getTime()) : 0;
+    // Jika pesan menyebutkan 'tidak ada jawaban' tetapi tiket baru berjalan < 3 menit, itu pesan basi dari sesi CS sebelumnya!
+    const isStaleTimeoutMessage = lowerCombined.includes('tidak ada jawaban') && ticketAgeMs < 180000;
+
     const isClosedByCs =
-      lowerCombined.includes('chat akan kami akhiri') ||
-      lowerCombined.includes('percakapan kami akhiri') ||
-      lowerCombined.includes('sesi kami akhiri') ||
-      (lowerCombined.includes('terima kasih telah menghubungi') &&
-        (lowerCombined.includes('selamat pagi') ||
-         lowerCombined.includes('selamat siang') ||
-         lowerCombined.includes('selamat sore') ||
-         lowerCombined.includes('selamat malam')));
+      !isStaleTimeoutMessage &&
+      (lowerCombined.includes('chat akan kami akhiri') ||
+        lowerCombined.includes('percakapan kami akhiri') ||
+        lowerCombined.includes('sesi kami akhiri') ||
+        (lowerCombined.includes('terima kasih telah menghubungi') &&
+          (lowerCombined.includes('selamat pagi') ||
+            lowerCombined.includes('selamat siang') ||
+            lowerCombined.includes('selamat sore') ||
+            lowerCombined.includes('selamat malam'))));
 
     if (isClosedByCs) {
       console.log(`\n🏁 [SESI DITUTUP OLEH CS] CS ICONNET telah menutup percakapan.`);
       const finalNow = new Date().toISOString();
-      const isActualTicket = activeTicket.ticket_number && /^[A-Z0-9]{8}$/.test(activeTicket.ticket_number);
+      const resolvedNumber =
+        (directOutcome && directOutcome.type === 'ticket' ? directOutcome.value : null) ||
+        activeTicket.ticket_number ||
+        directOutcome?.value;
+      const isActualTicket = resolvedNumber && /^[A-Z0-9]{8}$/.test(resolvedNumber);
       const finalStatus = isActualTicket ? 'ticket_issued' : 'closed';
-      const finalOutcome = activeTicket.ticket_number || directOutcome?.value || 'Sesi Diakhiri CS (Selesai)';
+      const finalOutcome = resolvedNumber || 'Sesi Diakhiri CS (Selesai)';
 
       await supabase
         .from('tickets')
@@ -1688,6 +1957,7 @@ async function syncActiveChat(activeTicket) {
           updated_at: finalNow,
         })
         .eq('id', activeTicket.id);
+      await broadcastTicketEvent('update', activeTicket.id);
 
       if (!multiBotSchemaReady) {
         await supabase
@@ -1703,6 +1973,20 @@ async function syncActiveChat(activeTicket) {
     // 4. BALASAN AI / ESCALATION UNTUK PERTANYAAN CS (JIKA CHAT BELUM BERAKHIR)
     const recentCsBubbles = csBubbles.slice(-4);
     const lastCsMessage = recentCsBubbles.join('\n');
+
+    // Jika pesan CS HANYA berisi pesan antrean otomatis ("seluruh agent sedang melayani"),
+    // jangan dibalas AI, biarkan tercatat di history chat dan tunggu sampai agent manusia menyapa/bertanya
+    const lowerCs = (lastCsMessage || '').toLowerCase();
+    const isQueueWaitingOnly =
+      (lowerCs.includes('seluruh agent') || lowerCs.includes('melayani pelanggan lain')) &&
+      !lowerCs.includes('yang akan membantu') &&
+      !lowerCs.includes('apakah dapat') &&
+      !lowerCs.includes('nomor tiket') &&
+      !lowerCs.includes('bisa dibantu');
+
+    if (isQueueWaitingOnly) {
+      return;
+    }
 
     if (
       lastCsMessage &&
@@ -1791,75 +2075,75 @@ async function syncActiveChat(activeTicket) {
           await sendMessageToDirectThread(page, aiReply.text);
 
           // Rekam ke ticket_messages dan update ai_turns
-            await supabase.from('ticket_messages').insert({
-              ticket_id: activeTicket.id,
-              direction: 'out',
-              sender: 'ai',
-              body: aiReply.text,
-            });
+          await supabase.from('ticket_messages').insert({
+            ticket_id: activeTicket.id,
+            direction: 'out',
+            sender: 'ai',
+            body: aiReply.text,
+          });
+
+          await supabase
+            .from('tickets')
+            .update({
+              ai_turns: (activeTicket.ai_turns || 0) + 1,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', activeTicket.id);
+
+          lastAnsweredMessage = lastCsMessage;
+          console.log(`✅ [AI TERKIRIM] Berhasil membalas ke CS ICONNET: "${aiReply.text}"\n`);
+
+          // Cek apakah percakapan mencapai akhir sesi (closing / nomor tiket keluar / kesimpulan hasil)
+          const fallbackOutcome = extractTicketOutcome(lastCsMessage);
+          const detectedOutcome =
+            aiReply.ticket_number || (fallbackOutcome ? fallbackOutcome.value : null);
+
+          // KUNCI PENGAMAN: Sesi HANYA boleh ditutup jika SUDAH ADA nomor tiket resmi atau output resolusi!
+          const hasFinalOutcome = Boolean(detectedOutcome) || Boolean(activeTicket.ticket_number);
+          const isClosing = hasFinalOutcome && (aiReply.is_closing || Boolean(detectedOutcome));
+
+          if (detectedOutcome && detectedOutcome !== activeTicket.ticket_number) {
+            console.log(`🎉 [OUTPUT / KESIMPULAN TIKET] Terdeteksi Output: "${detectedOutcome}"!`);
+            await supabase
+              .from('tickets')
+              .update({ ticket_number: detectedOutcome })
+              .eq('id', activeTicket.id);
+          }
+
+          if (isClosing) {
+            console.log(`🏁 [SESI PENUTUPAN] AI telah menyampaikan salam penutup / merangkum resolusi sesi chat.`);
+            console.log(`⏳ Memberi jeda 40 detik agar CS menutup sesi chat sebelum memproses tiket antrean berikutnya...`);
+
+            await new Promise((r) => setTimeout(r, 40000));
+
+            const finalNow = new Date().toISOString();
+            const isActualTicket = detectedOutcome && /^[A-Z0-9]{8}$/.test(detectedOutcome);
+            const finalStatus = isActualTicket ? 'ticket_issued' : 'closed';
 
             await supabase
               .from('tickets')
               .update({
-                ai_turns: (activeTicket.ai_turns || 0) + 1,
-                updated_at: new Date().toISOString(),
+                status: finalStatus,
+                ticket_issued_at: isActualTicket ? finalNow : null,
+                updated_at: finalNow,
+                ticket_number: detectedOutcome || activeTicket.ticket_number,
+                ...(multiBotSchemaReady ? { pending_ai_reply: null } : {}),
               })
               .eq('id', activeTicket.id);
 
-            lastAnsweredMessage = lastCsMessage;
-            console.log(`✅ [AI TERKIRIM] Berhasil membalas ke CS ICONNET: "${aiReply.text}"\n`);
-
-            // Cek apakah percakapan mencapai akhir sesi (closing / nomor tiket keluar / kesimpulan hasil)
-            const fallbackOutcome = extractTicketOutcome(lastCsMessage);
-            const detectedOutcome =
-              aiReply.ticket_number || (fallbackOutcome ? fallbackOutcome.value : null);
-            
-            // KUNCI PENGAMAN: Sesi HANYA boleh ditutup jika SUDAH ADA nomor tiket resmi atau output resolusi!
-            const hasFinalOutcome = Boolean(detectedOutcome) || Boolean(activeTicket.ticket_number);
-            const isClosing = hasFinalOutcome && (aiReply.is_closing || Boolean(detectedOutcome));
-
-            if (detectedOutcome && detectedOutcome !== activeTicket.ticket_number) {
-              console.log(`🎉 [OUTPUT / KESIMPULAN TIKET] Terdeteksi Output: "${detectedOutcome}"!`);
+            if (!multiBotSchemaReady) {
               await supabase
-                .from('tickets')
-                .update({ ticket_number: detectedOutcome })
-                .eq('id', activeTicket.id);
+                .from('ticketing_settings')
+                .delete()
+                .eq('key', 'pending_ai_reply');
             }
 
-            if (isClosing) {
-              console.log(`🏁 [SESI PENUTUPAN] AI telah menyampaikan salam penutup / merangkum resolusi sesi chat.`);
-              console.log(`⏳ Memberi jeda 40 detik agar CS menutup sesi chat sebelum memproses tiket antrean berikutnya...`);
-
-              await new Promise((r) => setTimeout(r, 40000));
-
-              const finalNow = new Date().toISOString();
-              const isActualTicket = detectedOutcome && /^[A-Z0-9]{8}$/.test(detectedOutcome);
-              const finalStatus = isActualTicket ? 'ticket_issued' : 'closed';
-
-              await supabase
-                .from('tickets')
-                .update({
-                  status: finalStatus,
-                  ticket_issued_at: isActualTicket ? finalNow : null,
-                  updated_at: finalNow,
-                  ticket_number: detectedOutcome || activeTicket.ticket_number,
-                  ...(multiBotSchemaReady ? { pending_ai_reply: null } : {}),
-                })
-                .eq('id', activeTicket.id);
-
-              if (!multiBotSchemaReady) {
-                await supabase
-                  .from('ticketing_settings')
-                  .delete()
-                  .eq('key', 'pending_ai_reply');
-              }
-
-              console.log(`✅ [SESI TUNTAS] Tiket "${activeTicket.name}" resmi ${finalStatus} dengan output: "${detectedOutcome || activeTicket.ticket_number}". Antrean baru aman diproses!\n`);
-              return;
-            }
+            console.log(`✅ [SESI TUNTAS] Tiket "${activeTicket.name}" resmi ${finalStatus} dengan output: "${detectedOutcome || activeTicket.ticket_number}". Antrean baru aman diproses!\n`);
+            return;
           }
         }
       }
+    }
   } catch (err) {
     console.error('   ⚠️ Error sync chat:', err.message);
   }
@@ -1934,7 +2218,7 @@ async function syncWorkerAndCheckConflict(activeTicketId = null) {
         },
         updated_at: nowIso,
       });
-    } catch {}
+    } catch { }
 
     if (!multiBotSchemaReady) {
       return { ok: true };
@@ -1984,7 +2268,7 @@ async function syncWorkerAndCheckConflict(activeTicketId = null) {
           status: 'paused',
           last_heartbeat: nowIso,
         });
-      } catch {}
+      } catch { }
 
       let conflictMsg = '';
       if (igConflict) {
@@ -2044,7 +2328,7 @@ async function setWorkerOffline() {
       },
       updated_at: nowIso,
     });
-  } catch {}
+  } catch { }
 }
 
 // Pasang listener realtime agar respon manual admin dari Web langsung terkirim seketika
@@ -2064,6 +2348,9 @@ function setupRealtimeOutboundListener() {
         async (payload) => {
           const msg = payload.new;
           if (msg && msg.sender === 'admin' && typeof msg.ig_mid === 'string' && msg.ig_mid.startsWith('pending')) {
+            if (currentlySendingMsgIds.has(msg.id)) return;
+            currentlySendingMsgIds.add(msg.id);
+
             try {
               // Pastikan tiket ini memang milik akun IG bot ini (anti-salah kirim antar laptop!)
               if (multiBotSchemaReady && myIgUserId && msg.ticket_id) {
@@ -2081,14 +2368,21 @@ function setupRealtimeOutboundListener() {
               // Jangan kirim jika bot sedang dijeda akibat bentrok akun
               if (lastConflictLog) return;
 
+              // Klaim secara atomik di database: hanya proses jika ig_mid masih 'pending%'
+              const { data: claimed, error: claimErr } = await supabase
+                .from('ticket_messages')
+                .update({ ig_mid: `sending_${msg.id}` })
+                .eq('id', msg.id)
+                .like('ig_mid', 'pending%')
+                .select('id');
+
+              if (claimErr || !claimed || claimed.length === 0) {
+                return; // Sudah diklaim oleh polling loop
+              }
+
               const page = await getDirectThreadPage();
               if (page) {
                 console.log(`\n⚡ [REALTIME WEB -> IG] Mengirim pesan manual admin: "${msg.body}"`);
-                await supabase
-                  .from('ticket_messages')
-                  .update({ ig_mid: `sending_${msg.id}` })
-                  .eq('id', msg.id);
-
                 await sendMessageToDirectThread(page, msg.body);
 
                 await supabase
@@ -2100,6 +2394,8 @@ function setupRealtimeOutboundListener() {
               }
             } catch (e) {
               console.warn('⚠️ Realtime outbound tertunda, akan dikirim pada siklus periksa berikutnya:', e.message);
+            } finally {
+              currentlySendingMsgIds.delete(msg.id);
             }
           }
         }
@@ -2245,6 +2541,92 @@ async function claimNextQueuedTicket() {
   return null;
 }
 
+// Pemeriksaan & Pemicu Otomatis Rekapan Absensi Harian (Backup Cloud Vercel Cron)
+let lastRecapCheckTime = 0;
+async function checkAndTriggerDailyAttendanceRecap() {
+  if (Date.now() - lastRecapCheckTime < 60000) return; // Maksimal cek 1 menit sekali
+  lastRecapCheckTime = Date.now();
+
+  try {
+    // 1. Hitung waktu WITA (UTC+8)
+    const nowUtc = Date.now() + new Date().getTimezoneOffset() * 60000;
+    const wita = new Date(nowUtc + 8 * 3600000);
+    const dayOfWeek = wita.getDay() === 0 ? 7 : wita.getDay(); // 1=Senin, 7=Minggu
+    if (dayOfWeek === 6 || dayOfWeek === 7) return; // Libur akhir pekan
+
+    const yyyy = wita.getFullYear();
+    const mm = String(wita.getMonth() + 1).padStart(2, '0');
+    const dd = String(wita.getDate()).padStart(2, '0');
+    const todayWitaStr = `${yyyy}-${mm}-${dd}`;
+
+    // 2. Baca pengaturan rekapan harian dari ticketing_settings
+    const { data: settingRow } = await supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', 'daily_recap_email_settings')
+      .maybeSingle();
+
+    const val = (settingRow?.value && typeof settingRow.value === 'object' ? settingRow.value : {}) || {};
+    const dailyIsActive = val.dailyIsActive ?? true;
+    if (!dailyIsActive) return;
+
+    // Cek apakah hari ini sudah pernah berhasil dikirim otomatis
+    const isAlreadySentToday = Boolean(val.dailyAutoLastSentDate === todayWitaStr);
+    if (isAlreadySentToday) return;
+
+    // Anti-bentrok jika baru dicoba < 90 detik lalu
+    if (val.dailyLastAttemptAt) {
+      const elapsedMs = Date.now() - new Date(val.dailyLastAttemptAt).getTime();
+      if (!Number.isNaN(elapsedMs) && elapsedMs >= 0 && elapsedMs < 90000) {
+        return;
+      }
+    }
+
+    // Cek apakah jam sekarang sudah mencapai target pengiriman (default 18:00 WITA)
+    const [targetHour, targetMin] = (val.dailySendTime || '18:00').split(':').map(Number);
+    const targetMinutes = targetHour * 60 + (targetMin || 0);
+    const currentMinutes = wita.getHours() * 60 + wita.getMinutes();
+
+    if (currentMinutes < targetMinutes) return;
+
+    // Cek apakah hari ini tanggal merah
+    const { data: holidayData } = await supabase
+      .from('holidays')
+      .select('name')
+      .eq('holiday_date', todayWitaStr)
+      .maybeSingle();
+
+    if (holidayData) {
+      return; // Libur nasional, lewati
+    }
+
+    logEvent(`\n[REKAP ABSEN] ⏰ Waktu pengiriman rekapan absen harian (${val.dailySendTime || '18:00'} WITA) tercapai! Memproses pengiriman...`);
+
+    const sess = await supabase.auth.getSession();
+    const token = sess?.data?.session?.access_token;
+    const endpoint = 'https://www.magang-iconnet.online/api/cron/send-recap';
+
+    const res = await fetch(endpoint, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+    const result = await res.json().catch(() => null);
+    const harianResult = Array.isArray(result?.results)
+      ? result.results.find((r) => r.type === 'harian')
+      : null;
+
+    if (res.ok && result?.success && (!harianResult || harianResult.success !== false)) {
+      logEvent(`[REKAP ABSEN] ✓ Rekap absen harian berhasil diproses otomatis oleh Bot Runner!`);
+    } else {
+      const errDetail =
+        harianResult?.error || result?.error || result?.message || res.statusText || 'Unknown error';
+      console.warn(`[REKAP ABSEN] ⚠️ Gagal mengirim rekapan:`, errDetail);
+    }
+  } catch (err) {
+    console.warn(`[REKAP ABSEN] ⚠️ Gagal memeriksa jadwal rekapan:`, err.message);
+  }
+}
+
 // Loop Utama Bot
 async function startBotLoop() {
   console.log('=======================================================');
@@ -2286,6 +2668,27 @@ async function startBotLoop() {
       if (!isAuthValid) {
         updateStatusLine('⚠️ [SESI EXPIRED] Sesi login Supabase habis. Tutup dan buka kembali bot untuk login!');
         return;
+      }
+
+      // Cek sinkronisasi konfigurasi AI berkala (~5 menit sekali)
+      if (Date.now() - lastConfigSyncTime > 300000) {
+        await syncRemoteConfig();
+      }
+
+      // Cek dan picu pengiriman rekapan absensi harian otomatis jika waktu target tiba (~1 menit sekali)
+      await checkAndTriggerDailyAttendanceRecap();
+
+      // Cek pembaruan bot otomatis dari GitHub (~15 menit sekali, hanya saat antrean idle)
+      if (!currentActiveTicketId && Date.now() - lastUpdateCheckTime > 900000) {
+        lastUpdateCheckTime = Date.now();
+        try {
+          const updateRes = await checkForUpdates(true);
+          if (updateRes?.updated) {
+            logEvent('\n🚀 [UPDATE] Bot telah diperbarui ke versi terbaru dari GitHub! Memuat ulang bot...');
+            await new Promise((r) => setTimeout(r, 2000));
+            process.exit(42);
+          }
+        } catch { }
       }
 
       // Pastikan identitas IG (ds_user_id) sudah terdeteksi
@@ -2346,9 +2749,9 @@ const cleanup = async () => {
   console.log('\n🛑 Menutup bot dan melepas kunci akun...');
   try {
     await setWorkerOffline();
-  } catch {}
+  } catch { }
   if (persistentBrowser) {
-    try { await persistentBrowser.close(); } catch {}
+    try { await persistentBrowser.close(); } catch { }
   }
   process.exit(0);
 };
