@@ -9,23 +9,36 @@ function extractTicketOutcome(text: string): { type: string; value: string } | n
     'ICONNET', 'WHATSAPP', 'INSTAGRAM', 'INTERNET', 'MODEMNYA',
     'PELAPORAN', 'PELAPORANNYA', 'GANGGUAN', 'INFORMASI', 'PERANGKAT',
     'PERBAIKAN', 'KENDALANYA', 'NOMORNYA', 'TERDAFTAR', 'PENGECEKAN',
-    'SEBELUMNYA', 'TERHUBUNG', 'TERPUTUS', 'MENUNGGU', 'BANTUAN'
+    'SEBELUMNYA', 'TERHUBUNG', 'TERPUTUS', 'MENUNGGU', 'BANTUAN',
+    'BERIKUT', 'DIBAWAH', 'DIATAS', 'TERSEBUT', 'DENGAN', 'UNTUK',
+    'ADALAH', 'YAITU', 'SUDAH', 'TELAH', 'SILAKAN', 'MOHON',
+    'DITERUSKAN', 'MELALUI', 'DENPASAR', 'MATARAM', 'TABANAN',
+    'GIANYAR', 'BADUNG', 'BULELENG', 'JEMBRANA', 'KLUNGKUNG',
+    'BANGLI', 'KARANGASEM', 'SINGARAJA'
   ]);
 
   // 1. Prioritas Utama: Cari nomor tiket yang didahului kata kunci penanda tiket
+  // Mendukung kode alfanumerik maupun kode huruf kapital murni (contoh: RPHJLQEZ, RPHJKWHA)
   const prefixRegex = /(?:id\s*tiket|nomor\s*tiket|no\.?\s*tiket|tiket\s*(?:pelaporan)?|nomor\s*pelaporan|no\.?\s*pelaporan|id\s*pelaporan|nomor\s*laporan|no\.?\s*laporan|id\s*laporan)\s*[:#]?\s*(?:dengan\s*(?:nomor|no)\s*[:#]?)?\s*([A-Za-z0-9]{6,12})\b/gi;
   for (const match of text.matchAll(prefixRegex)) {
-    const candidate = match[1].toUpperCase();
-    if (/\d/.test(candidate) && !blacklist.has(candidate)) {
+    const raw = match[1];
+    const candidate = raw.toUpperCase();
+    const isAllUpperCode = raw === candidate && /^[A-Z]{6,12}$/.test(raw);
+    if ((/\d/.test(candidate) || isAllUpperCode) && !blacklist.has(candidate)) {
       return { type: 'ticket', value: candidate };
     }
   }
 
-  // 1b. Pola kedua: format alfanumerik khas tiket (6-10 karakter diawali huruf, wajib ada angka)
+  // 1b. Pola kedua: format 6-10 karakter (punya angka, atau pola 8 huruf kapital khas kode tiket R.../IN...)
   const standaloneRegex = /\b([A-Za-z][A-Za-z0-9]{6,9})\b/g;
   for (const match of text.matchAll(standaloneRegex)) {
-    const candidate = match[1].toUpperCase();
-    if (/\d/.test(candidate) && !blacklist.has(candidate)) {
+    const raw = match[1];
+    const candidate = raw.toUpperCase();
+    const looksLikeIconnetTicketPrefix =
+      raw === candidate &&
+      candidate.length === 8 &&
+      /^(?:R|IN)[A-Z]{6,7}$/.test(candidate);
+    if ((/\d/.test(candidate) || looksLikeIconnetTicketPrefix) && !blacklist.has(candidate)) {
       return { type: 'ticket', value: candidate };
     }
   }
@@ -76,9 +89,11 @@ function extractTicketOutcome(text: string): { type: string; value: string } | n
   // 5. Cek penutupan sepihak oleh CS
   if (
     lower.includes('chat akan kami akhiri') ||
+    lower.includes('chat kami akan akhiri') ||
     lower.includes('percakapan kami akhiri') ||
     lower.includes('sesi kami akhiri') ||
-    (lower.includes('terima kasih telah menghubungi') &&
+    ((lower.includes('terima kasih telah menghubungi') ||
+      lower.includes('terima kasih telah mengubungi')) &&
       (lower.includes('selamat pagi') || lower.includes('selamat siang') || lower.includes('selamat sore') || lower.includes('selamat malam')))
   ) {
     return { type: 'closed_by_cs', value: 'Sesi Diakhiri oleh CS ICONNET' };
