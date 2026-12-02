@@ -1,4 +1,4 @@
-import { TicketStatus, TicketMode } from './types';
+import { TicketStatus, TicketMode, Ticket, BotStatusResponse, BotWorkerInfo } from './types';
 
 export function getStatusLabel(status: TicketStatus): string {
   switch (status) {
@@ -71,4 +71,61 @@ export function formatTimeWITA(isoString?: string | null): string {
   } catch {
     return '';
   }
+}
+
+export interface TicketRunnerStatus {
+  hasBotRunner: boolean;
+  isOffline: boolean;
+  worker: BotWorkerInfo | null;
+}
+
+/**
+ * Mengecek apakah bot yang sedang menjalankan tiket aktif sedang offline/mati.
+ * Mengembalikan isOffline = false jika botStatus belum selesai dimuat (null) agar tidak berkedip palsu.
+ */
+export function getTicketRunnerStatus(
+  ticket: Pick<Ticket, 'status' | 'runner_id' | 'runner_ig_id' | 'runner_label'>,
+  botStatus: BotStatusResponse | null
+): TicketRunnerStatus {
+  const isActiveTicket = ticket.status === 'in_conversation' || ticket.status === 'needs_admin';
+  const hasBotRunner = Boolean(ticket.runner_id || ticket.runner_ig_id || ticket.runner_label);
+
+  if (!isActiveTicket || !hasBotRunner || !botStatus) {
+    return { hasBotRunner, isOffline: false, worker: null };
+  }
+
+  const onlineWorkers = botStatus.workers || [];
+  const allWorkers = botStatus.all_workers || onlineWorkers;
+
+  const isLegacyMode = onlineWorkers.some((w) => w.bot_id === 'legacy');
+  if (isLegacyMode) {
+    return {
+      hasBotRunner: true,
+      isOffline: !botStatus.online,
+      worker: onlineWorkers[0] || null,
+    };
+  }
+
+  const matchedOnline = onlineWorkers.find(
+    (w) =>
+      (ticket.runner_id && w.bot_id === ticket.runner_id) ||
+      (ticket.runner_ig_id && w.ig_user_id === ticket.runner_ig_id)
+  );
+
+  if (matchedOnline) {
+    return { hasBotRunner: true, isOffline: false, worker: matchedOnline };
+  }
+
+  const matchedKnown =
+    allWorkers.find(
+      (w) =>
+        (ticket.runner_id && w.bot_id === ticket.runner_id) ||
+        (ticket.runner_ig_id && w.ig_user_id === ticket.runner_ig_id)
+    ) || null;
+
+  return {
+    hasBotRunner: true,
+    isOffline: true,
+    worker: matchedKnown,
+  };
 }

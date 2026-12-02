@@ -4,8 +4,8 @@ import { useEffect, useState, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import type { Ticket, TicketStatus, PendingAiReplyDraft } from '@/lib/ticketing/types';
-import { getStatusBadgeClass, getStatusLabel, getModeLabel, formatDateWITA } from '@/lib/ticketing/format';
+import type { Ticket, TicketStatus, PendingAiReplyDraft, BotStatusResponse } from '@/lib/ticketing/types';
+import { getStatusBadgeClass, getStatusLabel, getModeLabel, formatDateWITA, getTicketRunnerStatus } from '@/lib/ticketing/format';
 import { TicketStatsCards } from '@/components/ticketing/ticket-stats-cards';
 import { TicketControlSwitches } from '@/components/ticketing/ticket-control-switches';
 import { TicketAiApprovalBanner } from '@/components/ticketing/ticket-ai-approval-banner';
@@ -69,6 +69,7 @@ export default function TicketingDashboardPage() {
   const [isNewTicketModalOpen, setIsNewTicketModalOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string } | null>(null);
   const [requeuingId, setRequeuingId] = useState<string | null>(null);
+  const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
 
   const handleRequeueTicket = async (ticket: Ticket) => {
     const confirmRequeue = await showConfirm(
@@ -246,8 +247,16 @@ export default function TicketingDashboardPage() {
     }
   }, []);
 
+  const fetchBotStatus = useCallback(() => {
+    fetch('/api/ticketing/bot-status')
+      .then((r) => r.json())
+      .then((d) => setBotStatus(d as BotStatusResponse))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     fetchTickets();
+    fetchBotStatus();
 
     // Supabase Realtime WebSocket subscription (Broadcast + Postgres changes)
     const supabase = createClient();
@@ -282,17 +291,26 @@ export default function TicketingDashboardPage() {
           fetchTickets();
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bot_workers' },
+        () => {
+          fetchBotStatus();
+        }
+      )
       .subscribe();
 
     // Background polling setiap 3.5 detik sebagai backup jika koneksi WebSocket terputus/idle
     const pollInterval = setInterval(() => {
       fetchTickets();
+      fetchBotStatus();
     }, 3500);
 
     // Segera perbarui saat tab/jendela kembali aktif (misal switch tab atau buka layar HP)
     const handleSyncOnFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         fetchTickets();
+        fetchBotStatus();
       }
     };
     window.addEventListener('focus', handleSyncOnFocus);
@@ -304,7 +322,7 @@ export default function TicketingDashboardPage() {
       document.removeEventListener('visibilitychange', handleSyncOnFocus);
       supabase.removeChannel(channel);
     };
-  }, [fetchTickets]);
+  }, [fetchTickets, fetchBotStatus]);
 
   // Automated background polling for sync when active ticket exists
   useEffect(() => {
@@ -777,6 +795,7 @@ export default function TicketingDashboardPage() {
             const isQueued = ticket.status === 'queued';
             const hasTicketNo = !!ticket.ticket_number;
             const globalIndex = startIndex + index;
+            const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
 
             return (
               <div
@@ -845,8 +864,19 @@ export default function TicketingDashboardPage() {
                         )}
 
                         {ticket.runner_label && (ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
-                          <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-1">
-                            <span>🤖 {ticket.runner_label}</span>
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+                              runnerStatus.isOffline
+                                ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800/80'
+                                : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                            }`}
+                            title={
+                              runnerStatus.isOffline
+                                ? 'Device bot sedang mati/offline. Akan otomatis lanjut saat nyala kembali.'
+                                : 'Bot aktif online'
+                            }
+                          >
+                            <span>{runnerStatus.isOffline ? `⚠️ Bot Off • ${ticket.runner_label}` : `🤖 ${ticket.runner_label}`}</span>
                           </span>
                         )}
 
@@ -1013,50 +1043,75 @@ export default function TicketingDashboardPage() {
                 </div>
 
                 {/* OUTPUT / KESIMPULAN / NOMOR TIKET */}
-                {hasTicketNo && (
-                  <div
-                    className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between gap-3 ${
-                      /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/80 text-emerald-950 dark:text-emerald-100'
-                        : ticket.ticket_number!.toLowerCase().includes('bayar')
-                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-100'
-                        : 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/80 text-blue-950 dark:text-blue-100'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="text-[10px] font-bold uppercase tracking-wider block opacity-70">
-                        {/^[A-Z0-9]{8}$/.test(ticket.ticket_number!) ? 'Nomor Tiket Resmi' : 'Output / Kesimpulan Tiket'}
-                      </span>
-                      <span
-                        className={`font-bold text-sm sm:text-base block mt-0.5 break-words ${
-                          /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
-                            ? 'font-mono text-emerald-700 dark:text-emerald-300 tracking-wider'
-                            : 'text-slate-900 dark:text-white'
-                        }`}
-                      >
-                        {ticket.ticket_number}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => handleCopyTicketNumber(ticket.ticket_number!, ticket.id, e)}
-                      className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs shrink-0"
-                      title="Salin Output"
+                {hasTicketNo ? (
+                  <div className="space-y-2">
+                    <div
+                      className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                        /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/80 text-emerald-950 dark:text-emerald-100'
+                          : ticket.ticket_number!.toLowerCase().includes('bayar')
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-100'
+                          : 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/80 text-blue-950 dark:text-blue-100'
+                      }`}
                     >
-                      {copiedId === ticket.id ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          <span className="text-emerald-600">Tersalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>Salin</span>
-                        </>
-                      )}
-                    </button>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider block opacity-70">
+                          {/^[A-Z0-9]{8}$/.test(ticket.ticket_number!) ? 'Nomor Tiket Resmi' : 'Output / Kesimpulan Tiket'}
+                        </span>
+                        <span
+                          className={`font-bold text-sm sm:text-base block mt-0.5 break-words ${
+                            /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
+                              ? 'font-mono text-emerald-700 dark:text-emerald-300 tracking-wider'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {ticket.ticket_number}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => handleCopyTicketNumber(ticket.ticket_number!, ticket.id, e)}
+                        className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs shrink-0"
+                        title="Salin Output"
+                      >
+                        {copiedId === ticket.id ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            <span className="text-emerald-600">Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Salin</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {runnerStatus.isOffline && (
+                      <div className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-xs font-medium flex items-center gap-2">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span>
+                          <strong>Bot sedang Off / Device Mati</strong> ({ticket.runner_label || 'Perangkat Bot'}) — Penuntasan sesi akan otomatis dilanjutkan saat bot nyala lagi.
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
+                ) : runnerStatus.isOffline ? (
+                  <div className="p-3.5 sm:p-4 rounded-2xl border bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800/80 text-rose-950 dark:text-rose-100 flex items-start gap-3">
+                    <AlertCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider block text-rose-600 dark:text-rose-400">
+                        Output / Status Bot
+                      </span>
+                      <span className="font-bold text-sm block mt-0.5 text-rose-800 dark:text-rose-200">
+                        Bot Sedang Off / Device Mati
+                      </span>
+                      <p className="text-xs text-rose-700/90 dark:text-rose-300/90 mt-0.5 leading-relaxed">
+                        Perangkat <strong>{ticket.runner_label || 'Bot'}</strong> terputus atau mati saat memproses tiket ini. Saat bot kembali online, tiket akan otomatis dilanjutkan seperti biasa.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -1079,6 +1134,7 @@ export default function TicketingDashboardPage() {
               const isQueued = ticket.status === 'queued';
               const hasTicketNo = !!ticket.ticket_number;
               const globalIndex = startIndex + index;
+              const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
 
               return (
                 <div
@@ -1093,13 +1149,19 @@ export default function TicketingDashboardPage() {
                       className={`w-2 h-2 rounded-full shrink-0 ${
                         ticket.status === 'closed' || ticket.status === 'ticket_issued'
                           ? 'bg-emerald-500'
+                          : runnerStatus.isOffline
+                          ? 'bg-rose-500'
                           : ticket.status === 'in_conversation'
                           ? 'bg-blue-500 animate-pulse'
                           : ticket.status === 'needs_admin'
                           ? 'bg-amber-500 animate-pulse'
                           : 'bg-gray-400'
                       }`}
-                      title={getStatusLabel(ticket.status as TicketStatus)}
+                      title={
+                        runnerStatus.isOffline
+                          ? 'Bot sedang Off / Device Mati'
+                          : getStatusLabel(ticket.status as TicketStatus)
+                      }
                     />
 
                     {isQueued && statusFilter === 'queued' && (
@@ -1171,6 +1233,10 @@ export default function TicketingDashboardPage() {
                           )}
                         </button>
                       </div>
+                    ) : runnerStatus.isOffline ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300">
+                        ⚠️ Bot Off
+                      </span>
                     ) : (
                       <span className="text-gray-400 text-xs">-</span>
                     )}

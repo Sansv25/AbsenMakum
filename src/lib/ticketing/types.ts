@@ -31,6 +31,17 @@ export interface BotWorkerInfo {
   status: 'online' | 'paused' | 'offline';
   last_heartbeat: string;
   seconds_ago?: number;
+  is_online?: boolean;
+}
+
+export interface BotStatusResponse {
+  online: boolean;
+  online_count?: number;
+  workers?: BotWorkerInfo[];
+  all_workers?: BotWorkerInfo[];
+  user_email?: string | null;
+  hostname?: string | null;
+  seconds_ago?: number | null;
 }
 
 export interface Ticket {

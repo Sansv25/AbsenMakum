@@ -7,34 +7,37 @@ export async function GET() {
   try {
     const supabase = await createClient();
     const nowMs = Date.now();
-    const thresholdIso = new Date(nowMs - 45000).toISOString();
 
-    // 1. Utamakan tabel multi-bot public.bot_workers
+    // 1. Utamakan tabel multi-bot public.bot_workers (ambil semua worker agar status online & offline per tiket akurat)
     const { data: workerRows, error: workersErr } = await supabase
       .from('bot_workers')
       .select('bot_id, ig_user_id, ig_username, user_email, hostname, active_ticket_id, status, last_heartbeat')
-      .eq('status', 'online')
-      .gte('last_heartbeat', thresholdIso)
       .order('last_heartbeat', { ascending: false });
 
     if (!workersErr && Array.isArray(workerRows)) {
-      const activeWorkers = workerRows.map((w) => {
+      const allWorkers = workerRows.map((w) => {
         const diffMs = nowMs - new Date(w.last_heartbeat).getTime();
+        const secondsAgo = Math.max(0, Math.floor(diffMs / 1000));
+        const isOnline = w.status === 'online' && diffMs < 45000;
         return {
           ...w,
-          seconds_ago: Math.max(0, Math.floor(diffMs / 1000)),
+          is_online: isOnline,
+          seconds_ago: secondsAgo,
         };
       });
 
-      if (activeWorkers.length > 0) {
+      const activeWorkers = allWorkers.filter((w) => w.is_online);
+
+      if (allWorkers.length > 0) {
         return NextResponse.json({
-          online: true,
+          online: activeWorkers.length > 0,
           online_count: activeWorkers.length,
           workers: activeWorkers,
-          user_email: activeWorkers[0].user_email,
-          hostname: activeWorkers[0].hostname,
-          last_seen: activeWorkers[0].last_heartbeat,
-          seconds_ago: activeWorkers[0].seconds_ago,
+          all_workers: allWorkers,
+          user_email: activeWorkers[0]?.user_email || null,
+          hostname: activeWorkers[0]?.hostname || null,
+          last_seen: activeWorkers[0]?.last_heartbeat || null,
+          seconds_ago: activeWorkers[0]?.seconds_ago ?? null,
         });
       }
     }

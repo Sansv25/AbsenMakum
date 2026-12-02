@@ -4,8 +4,8 @@ import { useEffect, useState, Suspense, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
-import type { Ticket, TicketStatus, TicketImage, Message } from '@/lib/ticketing/types';
-import { formatDateWITA, getStatusLabel, getStatusBadgeClass, getModeLabel } from '@/lib/ticketing/format';
+import type { Ticket, TicketStatus, TicketImage, Message, BotStatusResponse } from '@/lib/ticketing/types';
+import { formatDateWITA, getStatusLabel, getStatusBadgeClass, getModeLabel, getTicketRunnerStatus } from '@/lib/ticketing/format';
 import { compressImage, formatFileSize } from '@/lib/ticketing/compressImage';
 import { buildFirstMessage } from '@/lib/ticketing/buildFirstMessage';
 import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
@@ -72,6 +72,7 @@ function TicketDetailContent() {
   const [closingTicket, setClosingTicket] = useState(false);
   const [releasingTicket, setReleasingTicket] = useState(false);
   const [requeuingTicket, setRequeuingTicket] = useState(false);
+  const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [copiedTicketNo, setCopiedTicketNo] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -211,9 +212,17 @@ function TicketDetailContent() {
     } catch {}
   }, [ticketId]);
 
+  const fetchBotStatus = useCallback(() => {
+    fetch('/api/ticketing/bot-status')
+      .then((r) => r.json())
+      .then((d) => setBotStatus(d as BotStatusResponse))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     loadTicketAndImages();
-  }, [loadTicketAndImages]);
+    fetchBotStatus();
+  }, [loadTicketAndImages, fetchBotStatus]);
 
   // Realtime subscription for ticket, messages, and pending reply
   useEffect(() => {
@@ -225,6 +234,13 @@ function TicketDetailContent() {
         { event: '*', schema: 'public', table: 'tickets', filter: `id=eq.${ticketId}` },
         () => {
           loadTicketAndImages();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bot_workers' },
+        () => {
+          fetchBotStatus();
         }
       )
       .on(
@@ -262,7 +278,7 @@ function TicketDetailContent() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [ticketId, loadTicketAndImages, fetchPendingDraft]);
+  }, [ticketId, loadTicketAndImages, fetchPendingDraft, fetchBotStatus]);
 
   // Auto-sync aktif berkala (Polling 2.5s) agar chat & draf AI PASTI update live tanpa perlu refresh manual
   useEffect(() => {
@@ -274,6 +290,7 @@ function TicketDetailContent() {
       isPolling = true;
 
       try {
+        fetchBotStatus();
         const supabase = createClient();
 
         // 1. Ambil pesan chat terbaru langsung dari database
@@ -328,7 +345,7 @@ function TicketDetailContent() {
     }, 2500);
 
     return () => clearInterval(interval);
-  }, [ticketId, ticket, fetchPendingDraft]);
+  }, [ticketId, ticket, fetchPendingDraft, fetchBotStatus]);
 
   // Handle Start Ticket (Manual Send in HP)
   const handleStartTicket = async () => {
@@ -639,6 +656,7 @@ function TicketDetailContent() {
   }
 
   const firstMessageText = buildFirstMessage(ticket);
+  const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
   const cleanPhone = ticket.phone ? ticket.phone.replace(/[^0-9]/g, '') : '';
   const waUrl = cleanPhone
     ? `https://wa.me/${cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone}`
@@ -719,8 +737,14 @@ function TicketDetailContent() {
               {getStatusLabel(ticket.status)}
             </span>
             {ticket.runner_label && (ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
-              <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                🤖 {ticket.runner_label}
+              <span
+                className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                  runnerStatus.isOffline
+                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                }`}
+              >
+                {runnerStatus.isOffline ? `⚠️ Bot Off • ${ticket.runner_label}` : `🤖 ${ticket.runner_label}`}
               </span>
             )}
           </div>
@@ -964,8 +988,34 @@ function TicketDetailContent() {
         </div>
       )}
 
-      {/* Jika Belum Ada Nomor Tiket: Tombol Input Manual Output */}
-      {!ticket.ticket_number && (
+      {/* Jika Belum Ada Nomor Tiket: Status Bot Off atau Tombol Input Manual Output */}
+      {!ticket.ticket_number && runnerStatus.isOffline && (
+        <div className="p-4 rounded-2xl border-2 border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 block">
+                Output / Status Bot Piket
+              </span>
+              <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+                Bot Sedang Off / Device Mati ({ticket.runner_label || 'Perangkat Bot'})
+              </h3>
+              <p className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">
+                Perangkat bot terputus saat menjalankan tiket ini. Saat bot kembali menyala (online), proses tiket akan otomatis dilanjutkan seperti biasa.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setIsEditModalOpen(true)}
+            className="px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs whitespace-nowrap self-start sm:self-center"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Input Output Manual</span>
+          </button>
+        </div>
+      )}
+
+      {!ticket.ticket_number && !runnerStatus.isOffline && (
         <div className="p-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="text-xs text-slate-600 dark:text-slate-400">
             <span>Nomor tiket / output belum tercatat. Anda dapat memasukkan atau mengedit output secara manual jika diperlukan.</span>
@@ -1110,20 +1160,34 @@ function TicketDetailContent() {
 
       {/* Active Conversation Control Panel */}
       {(ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border-2 border-blue-400 dark:border-blue-600 shadow-sm p-6 space-y-4">
+        <div
+          className={`bg-white dark:bg-slate-900 rounded-3xl border-2 shadow-sm p-6 space-y-4 ${
+            runnerStatus.isOffline
+              ? 'border-rose-400 dark:border-rose-700'
+              : 'border-blue-400 dark:border-blue-600'
+          }`}
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2.5">
-                <span className="relative flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500" />
-                </span>
+                {runnerStatus.isOffline ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                ) : (
+                  <span className="relative flex h-3 w-3">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500" />
+                  </span>
+                )}
                 <h2 className="font-bold text-slate-900 dark:text-white text-base">
-                  Tiket Sedang Aktif ({getStatusLabel(ticket.status)})
+                  {runnerStatus.isOffline
+                    ? `Bot Off / Device Mati (${getStatusLabel(ticket.status)})`
+                    : `Tiket Sedang Aktif (${getStatusLabel(ticket.status)})`}
                 </h2>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Percakapan dengan ICONNET sedang berlangsung. Sistem otomatis memantau balasan nomor tiket setiap 15 detik.
+                {runnerStatus.isOffline
+                  ? `Perangkat ${ticket.runner_label || 'bot'} sedang offline. Nyalakan kembali bot untuk melanjutkan otomatis, atau klik "Lepas dari Bot" agar diambil perangkat lain.`
+                  : 'Percakapan dengan ICONNET sedang berlangsung. Sistem otomatis memantau balasan nomor tiket setiap 15 detik.'}
               </p>
             </div>
 
@@ -1455,12 +1519,21 @@ function TicketDetailContent() {
             )}
 
             {(ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
-              <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
-                <p className="font-bold">Percakapan Aktif:</p>
-                <p className="text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                  Sistem sedang memantau percakapan. Jika nomor tiket 8 karakter terbit, tiket akan otomatis berstatus Terbit.
-                </p>
-              </div>
+              runnerStatus.isOffline ? (
+                <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl text-xs text-rose-900 dark:text-rose-200 space-y-1">
+                  <p className="font-bold">⚠️ Bot Sedang Off / Device Mati:</p>
+                  <p className="text-rose-800 dark:text-rose-300 leading-relaxed">
+                    Perangkat bot terputus atau mati. Saat bot kembali online, tiket ini akan dilanjutkan secara otomatis seperti biasa.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+                  <p className="font-bold">Percakapan Aktif:</p>
+                  <p className="text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                    Sistem sedang memantau percakapan. Jika nomor tiket 8 karakter terbit, tiket akan otomatis berstatus Terbit.
+                  </p>
+                </div>
+              )
             )}
           </div>
         </div>
