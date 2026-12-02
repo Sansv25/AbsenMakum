@@ -5,11 +5,12 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import type { Ticket, TicketStatus, TicketImage, Message, BotStatusResponse } from '@/lib/ticketing/types';
-import { formatDateWITA, getStatusLabel, getStatusBadgeClass, getModeLabel, getTicketRunnerStatus } from '@/lib/ticketing/format';
+import { formatDateWITA, getStatusLabel, getStatusBadgeClass, getModeLabel, getTicketRunnerStatus, getCsWaitStatus } from '@/lib/ticketing/format';
 import { compressImage, formatFileSize } from '@/lib/ticketing/compressImage';
 import { buildFirstMessage } from '@/lib/ticketing/buildFirstMessage';
 import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
 import { DeleteTicketModal } from '@/components/ticketing/delete-ticket-modal';
+import { TicketAiApprovalBanner } from '@/components/ticketing/ticket-ai-approval-banner';
 import { broadcastTicketChange } from '@/lib/ticketing/realtime';
 import { showConfirm } from '@/lib/swal';
 import {
@@ -32,7 +33,6 @@ import {
   Send,
   X,
   ExternalLink,
-  CheckCheck,
   Pencil,
   Trash2,
   RotateCcw,
@@ -73,6 +73,7 @@ function TicketDetailContent() {
   const [releasingTicket, setReleasingTicket] = useState(false);
   const [requeuingTicket, setRequeuingTicket] = useState(false);
   const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [copiedTicketNo, setCopiedTicketNo] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -344,7 +345,14 @@ function TicketDetailContent() {
       }
     }, 2500);
 
-    return () => clearInterval(interval);
+    const clockInterval = setInterval(() => {
+      setNowMs(Date.now());
+    }, 10000);
+
+    return () => {
+      clearInterval(interval);
+      clearInterval(clockInterval);
+    };
   }, [ticketId, ticket, fetchPendingDraft, fetchBotStatus]);
 
   // Handle Start Ticket (Manual Send in HP)
@@ -657,6 +665,7 @@ function TicketDetailContent() {
 
   const firstMessageText = buildFirstMessage(ticket);
   const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
+  const csWait = getCsWaitStatus(ticket, messages, nowMs);
   const cleanPhone = ticket.phone ? ticket.phone.replace(/[^0-9]/g, '') : '';
   const waUrl = cleanPhone
     ? `https://wa.me/${cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone}`
@@ -745,6 +754,11 @@ function TicketDetailContent() {
                 }`}
               >
                 {runnerStatus.isOffline ? `⚠️ Bot Off • ${ticket.runner_label}` : `🤖 ${ticket.runner_label}`}
+              </span>
+            )}
+            {csWait.isOver5Min && (
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600 text-white border border-rose-700 animate-pulse">
+                🔴 Belum Ada Respon CS ({csWait.elapsedMinutes} mnt)
               </span>
             )}
           </div>
@@ -844,94 +858,32 @@ function TicketDetailContent() {
         </div>
       )}
 
-      {/* Monitoring Mode: Pending Reply Approval Banner */}
+      {/* Monitoring Mode: Pending Reply Approval Compact Row + Popup Modal */}
       {pendingDraft &&
         pendingDraft.ticket_id === ticket.id &&
         ticket.status !== 'ticket_issued' &&
         ticket.status !== 'closed' &&
         ticket.status !== 'failed' &&
         !ticket.ticket_number && (
-        <div className="p-5 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-orange-500/10 border-2 border-amber-400 dark:border-amber-600 rounded-3xl shadow-md space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200 dark:border-amber-800/80 pb-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-black shadow-md shadow-amber-500/20">
-                AI
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Draf Balasan AI Menunggu Persetujuan (Mode Monitoring)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Pelanggan: <strong className="font-bold text-slate-800 dark:text-slate-200">{pendingDraft.customer_name}</strong>
-                </p>
-              </div>
-            </div>
-            <span className="self-start sm:self-auto text-[11px] font-bold px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300">
-              Perlu Approval
-            </span>
-          </div>
-
-          <div className="space-y-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-amber-200 dark:border-amber-800/60 shadow-2xs">
-            <div>
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                Pesan Masuk dari CS ICONNET:
-              </span>
-              <div className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 italic">
-                &ldquo;{pendingDraft.incoming_text}&rdquo;
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  Draf Balasan AI (Bisa diedit sebelum disetujui):
-                </span>
-                <span className="text-[10px] text-slate-400">Cek kebenaran data</span>
-              </div>
-              <textarea
-                value={editedDraftText}
-                onChange={(e) => setEditedDraftText(e.target.value)}
-                rows={3}
-                className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
-                placeholder="Tulis balasan..."
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
-            <button
-              onClick={handleRejectDraft}
-              disabled={processingDraft}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold transition shadow-2xs"
-            >
-              ✕ Tolak Draf
-            </button>
-            <button
-              onClick={handleApproveDraft}
-              disabled={processingDraft}
-              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center gap-2"
-            >
-              {processingDraft ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Mengirim ke IG...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCheck className="w-4 h-4" />
-                  <span>Setujui & Kirim ke Instagram</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
+          <TicketAiApprovalBanner
+            draft={pendingDraft}
+            ticket={ticket}
+            editedText={editedDraftText}
+            onTextChange={setEditedDraftText}
+            onApprove={handleApproveDraft}
+            onReject={handleRejectDraft}
+            processing={processingDraft}
+            hideTicketLink
+          />
+        )}
 
       {/* Ticket Number / Output Card */}
       {ticket.ticket_number && (
         <div
           className={`p-6 rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-4 border shadow-sm ${
-            /^[A-Z0-9]{8}$/.test(ticket.ticket_number)
+            csWait.isOver5Min
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-500 dark:border-rose-600'
+              : /^[A-Z0-9]{8}$/.test(ticket.ticket_number)
               ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
               : ticket.ticket_number.toLowerCase().includes('bayar')
               ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
@@ -939,15 +891,30 @@ function TicketDetailContent() {
           }`}
         >
           <div className="space-y-1 text-center sm:text-left">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-              {/^[A-Z0-9]{8}$/.test(ticket.ticket_number)
+            <span
+              className={`text-[11px] font-bold uppercase tracking-wider block ${
+                csWait.isOver5Min ? 'text-rose-700 dark:text-rose-300' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {csWait.isOver5Min
+                ? `${/^[A-Z0-9]{8}$/.test(ticket.ticket_number) ? 'Nomor Tiket Resmi ICONNET' : 'Output ICONNET'} • ⚠️ CS Belum Menutup (> ${csWait.elapsedMinutes} Menit)`
+                : /^[A-Z0-9]{8}$/.test(ticket.ticket_number)
                 ? 'Nomor Tiket Resmi ICONNET'
                 : 'Output / Kesimpulan ICONNET'}
             </span>
-            <div className="font-mono text-3xl sm:text-4xl font-black tracking-wider text-slate-900 dark:text-white flex items-center justify-center sm:justify-start gap-3">
-              <span>{/^[A-Z0-9]{8}$/.test(ticket.ticket_number) ? '🎫' : 'ℹ️'}</span>
+            <div
+              className={`font-mono text-3xl sm:text-4xl font-black tracking-wider flex items-center justify-center sm:justify-start gap-3 ${
+                csWait.isOver5Min ? 'text-rose-700 dark:text-rose-300' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              <span>{csWait.isOver5Min ? '🔴' : /^[A-Z0-9]{8}$/.test(ticket.ticket_number) ? '🎫' : 'ℹ️'}</span>
               <span>{ticket.ticket_number}</span>
             </div>
+            {csWait.isOver5Min && (
+              <p className="text-xs font-semibold text-rose-700 dark:text-rose-300 pt-1">
+                Belum ada respon / salam penutup dari CS lebih dari 5 menit. Bot tetap menunggu CS menutup sesi.
+              </p>
+            )}
             {ticket.ticket_issued_at && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Terbit pada: {formatDateWITA(ticket.ticket_issued_at)}
@@ -1015,7 +982,33 @@ function TicketDetailContent() {
         </div>
       )}
 
-      {!ticket.ticket_number && !runnerStatus.isOffline && (
+      {!ticket.ticket_number && !runnerStatus.isOffline && csWait.isOver5Min && (
+        <div className="p-4 rounded-2xl border-2 border-rose-500 dark:border-rose-600 bg-rose-50 dark:bg-rose-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 block">
+                Output / Status Respon CS
+              </span>
+              <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+                Belum Ada Respon CS Lebih Dari 5 Menit ({csWait.elapsedMinutes} Menit)
+              </h3>
+              <p className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">
+                Sudah lebih dari 5 menit belum ada balasan atau penutupan dari CS ICONNET. Bot tetap menunggu respon resmi dari CS.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setIsEditModalOpen(true)}
+            className="px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs whitespace-nowrap self-start sm:self-center"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Input Output Manual</span>
+          </button>
+        </div>
+      )}
+
+      {!ticket.ticket_number && !runnerStatus.isOffline && !csWait.isOver5Min && (
         <div className="p-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="text-xs text-slate-600 dark:text-slate-400">
             <span>Nomor tiket / output belum tercatat. Anda dapat memasukkan atau mengedit output secara manual jika diperlukan.</span>
@@ -1162,7 +1155,7 @@ function TicketDetailContent() {
       {(ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
         <div
           className={`bg-white dark:bg-slate-900 rounded-3xl border-2 shadow-sm p-6 space-y-4 ${
-            runnerStatus.isOffline
+            runnerStatus.isOffline || csWait.isOver5Min
               ? 'border-rose-400 dark:border-rose-700'
               : 'border-blue-400 dark:border-blue-600'
           }`}
@@ -1170,7 +1163,7 @@ function TicketDetailContent() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2.5">
-                {runnerStatus.isOffline ? (
+                {runnerStatus.isOffline || csWait.isOver5Min ? (
                   <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                 ) : (
                   <span className="relative flex h-3 w-3">
@@ -1181,12 +1174,16 @@ function TicketDetailContent() {
                 <h2 className="font-bold text-slate-900 dark:text-white text-base">
                   {runnerStatus.isOffline
                     ? `Bot Off / Device Mati (${getStatusLabel(ticket.status)})`
+                    : csWait.isOver5Min
+                    ? `Belum Ada Respon CS > 5 Menit (${csWait.elapsedMinutes} mnt)`
                     : `Tiket Sedang Aktif (${getStatusLabel(ticket.status)})`}
                 </h2>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {runnerStatus.isOffline
                   ? `Perangkat ${ticket.runner_label || 'bot'} sedang offline. Nyalakan kembali bot untuk melanjutkan otomatis, atau klik "Lepas dari Bot" agar diambil perangkat lain.`
+                  : csWait.isOver5Min
+                  ? 'CS ICONNET belum merespon atau mengirim salam penutup lebih dari 5 menit. Bot tetap menunggu salam penutup resmi.'
                   : 'Percakapan dengan ICONNET sedang berlangsung. Sistem otomatis memantau balasan nomor tiket setiap 15 detik.'}
               </p>
             </div>

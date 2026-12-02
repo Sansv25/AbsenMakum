@@ -129,3 +129,94 @@ export function getTicketRunnerStatus(
     worker: matchedKnown,
   };
 }
+
+export interface CsWaitMessageSummary {
+  direction: string;
+  created_at: string;
+  ig_mid?: string | null;
+}
+
+export interface CsWaitStatus {
+  isOver5Min: boolean;
+  isWaitingClosing: boolean;
+  elapsedMinutes: number;
+  waitingSince: string | null;
+}
+
+const FIVE_MINUTES_MS = 5 * 60 * 1000;
+
+/**
+ * Mengecek apakah tiket sedang menunggu respon / penutupan dari CS ICONNET lebih dari 5 menit.
+ */
+export function getCsWaitStatus(
+  ticket: Pick<Ticket, 'status' | 'ticket_number' | 'started_at' | 'updated_at'>,
+  messages: CsWaitMessageSummary[] = [],
+  nowMs: number = Date.now()
+): CsWaitStatus {
+  if (ticket.status !== 'in_conversation') {
+    return { isOver5Min: false, isWaitingClosing: false, elapsedMinutes: 0, waitingSince: null };
+  }
+
+  let lastOut: CsWaitMessageSummary | null = null;
+  let lastIn: CsWaitMessageSummary | null = null;
+  let closingOut: CsWaitMessageSummary | null = null;
+
+  for (const m of messages) {
+    const t = new Date(m.created_at).getTime();
+    if (Number.isNaN(t)) continue;
+
+    if (m.direction === 'out') {
+      if (!lastOut || t > new Date(lastOut.created_at).getTime()) {
+        lastOut = m;
+      }
+      if ((m.ig_mid || '').startsWith('closing_')) {
+        if (!closingOut || t > new Date(closingOut.created_at).getTime()) {
+          closingOut = m;
+        }
+      }
+    } else if (m.direction === 'in') {
+      if (!lastIn || t > new Date(lastIn.created_at).getTime()) {
+        lastIn = m;
+      }
+    }
+  }
+
+  const isWaitingClosing = Boolean(ticket.ticket_number || closingOut);
+  let waitingSince: string | null = null;
+
+  if (lastOut) {
+    const lastOutMs = new Date(lastOut.created_at).getTime();
+    const lastInMs = lastIn ? new Date(lastIn.created_at).getTime() : 0;
+
+    if (isWaitingClosing) {
+      waitingSince = closingOut?.created_at || lastOut.created_at;
+    } else if (lastOutMs >= lastInMs) {
+      waitingSince = lastOut.created_at;
+    } else {
+      // CS sudah membalas dan giliran bot/AI yang memproses
+      return { isOver5Min: false, isWaitingClosing: false, elapsedMinutes: 0, waitingSince: null };
+    }
+  } else {
+    waitingSince = ticket.started_at || ticket.updated_at || null;
+  }
+
+  if (!waitingSince) {
+    return { isOver5Min: false, isWaitingClosing, elapsedMinutes: 0, waitingSince: null };
+  }
+
+  const sinceMs = new Date(waitingSince).getTime();
+  if (Number.isNaN(sinceMs)) {
+    return { isOver5Min: false, isWaitingClosing, elapsedMinutes: 0, waitingSince: null };
+  }
+
+  const elapsedMs = Math.max(0, nowMs - sinceMs);
+  const elapsedMinutes = Math.floor(elapsedMs / 60000);
+  const isOver5Min = elapsedMs >= FIVE_MINUTES_MS;
+
+  return {
+    isOver5Min,
+    isWaitingClosing,
+    elapsedMinutes,
+    waitingSince,
+  };
+}
