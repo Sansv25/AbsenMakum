@@ -112,7 +112,11 @@ function addSectionTable(
     noCell.value = idx + 1;
     nameCell.value = member.name;
     styleHeaderCell(noCell, 'FFFFFF', '0F172A', false);
-    styleHeaderCell(nameCell, 'FFFFFF', '0F172A', true);
+    const nameBg = member.nameBgColor ? member.nameBgColor.replace('#', '').toUpperCase() : 'FFFFFF';
+    const nameFg = member.nameBgColor
+      ? (member.nameTextColor || '#FFFFFF').replace('#', '').toUpperCase()
+      : '0F172A';
+    styleHeaderCell(nameCell, nameBg, nameFg, true);
     nameCell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
 
     let m2Count = 0;

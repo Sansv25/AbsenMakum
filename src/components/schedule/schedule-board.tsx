@@ -105,6 +105,11 @@ export function ScheduleBoard({
     section: 'magang' | 'freelance';
     id: string;
   } | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<{
+    section: 'magang' | 'freelance';
+    rowIdx: number;
+    dateStr: string;
+  } | null>(null);
 
   // Custom shift legend state
   const [shiftLegend, setShiftLegend] = useState<ShiftCodeMeta[]>(SHIFT_OPTIONS);
@@ -113,9 +118,16 @@ export function ScheduleBoard({
     item: ShiftCodeMeta;
   } | null>(null);
 
-  // Add member modal
+  // Add / edit member modal (nama + warna kelompok)
   const [addTargetSection, setAddTargetSection] = useState<'magang' | 'freelance' | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
+  const [memberEditor, setMemberEditor] = useState<{
+    section: 'magang' | 'freelance';
+    id: string;
+    name: string;
+    nameBgColor: string;
+    nameTextColor: string;
+  } | null>(null);
 
   // Excel import/export state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -487,6 +499,41 @@ export function ScheduleBoard({
     await persistSchedule(nextData, `Urutan ${moved.name} dipindahkan`);
   };
 
+  const handleSaveMemberStyle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memberEditor || !editUnlocked) return;
+    const cleanName = memberEditor.name.trim();
+    if (!cleanName) return;
+
+    const patchList = (rows: ScheduleMember[]) =>
+      rows.map((m) =>
+        m.id === memberEditor.id
+          ? {
+              ...m,
+              name: cleanName,
+              nameBgColor: memberEditor.nameBgColor || undefined,
+              nameTextColor: memberEditor.nameBgColor
+                ? memberEditor.nameTextColor || '#FFFFFF'
+                : undefined,
+            }
+          : m
+      );
+
+    const nextData: MonthlyScheduleData = {
+      ...data,
+      magangRows:
+        memberEditor.section === 'magang' ? patchList(data.magangRows) : data.magangRows,
+      freelanceRows:
+        memberEditor.section === 'freelance' ? patchList(data.freelanceRows) : data.freelanceRows,
+    };
+
+    const labelNotice = memberEditor.nameBgColor
+      ? `Warna & nama ${cleanName} disimpan`
+      : `Nama ${cleanName} diperbarui`;
+    setMemberEditor(null);
+    await persistSchedule(nextData, labelNotice);
+  };
+
   const handleToggleRedDate = async (dateStr: string) => {
     if (!editUnlocked) return;
     const exists = data.redDates.includes(dateStr);
@@ -641,9 +688,43 @@ export function ScheduleBoard({
   const renderMatrixTable = (
     section: 'magang' | 'freelance',
     title: string,
-    subtitle: string,
     rows: ScheduleMember[]
   ) => {
+    const footerConfigs =
+      section === 'magang'
+        ? [
+            {
+              key: 'sum-m2',
+              label: 'Jumlah M2 (Piket Marketer) per hari',
+              textColor: 'text-purple-700 dark:text-purple-300',
+              codes: new Set(['M2']),
+              sourceRows: data.magangRows,
+            },
+            {
+              key: 'sum-q2',
+              label: 'Jumlah Q2 (Piket Qontak) per hari',
+              textColor: 'text-blue-800 dark:text-blue-300',
+              codes: new Set(['Q2']),
+              sourceRows: data.magangRows,
+            },
+          ]
+        : [
+            {
+              key: 'sum-fq',
+              label: 'Jumlah Qontak (Q1/Q2/Q1-2) per hari',
+              textColor: 'text-sky-700 dark:text-sky-300',
+              codes: new Set(['Q1', 'Q2', 'Q1-2']),
+              sourceRows: data.freelanceRows,
+            },
+            {
+              key: 'sum-ft',
+              label: 'Jumlah Ticket (T1-2/T2) per hari',
+              textColor: 'text-emerald-700 dark:text-emerald-300',
+              codes: new Set(['T1', 'T2', 'T1-2']),
+              sourceRows: data.freelanceRows,
+            },
+          ];
+
     return (
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         {/* Table Section Banner */}
@@ -660,7 +741,6 @@ export function ScheduleBoard({
                 {rows.length} orang
               </span>
             </h2>
-            <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">{subtitle}</p>
           </div>
 
           {editUnlocked && (
@@ -680,19 +760,22 @@ export function ScheduleBoard({
 
         {/* Scrollable Excel-style Matrix */}
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[11px] select-none">
+          <table
+            onMouseLeave={() => setHoveredCell(null)}
+            className="w-full border-separate border-spacing-0 text-[11px] select-none"
+          >
             <thead>
               {/* Row 1: Month header */}
               <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200">
                 <th
                   rowSpan={3}
-                  className="sticky left-0 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-1.5 w-9 text-center font-bold"
+                  className="sticky left-0 z-20 box-border w-[38px] min-w-[38px] max-w-[38px] bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-1 py-1.5 text-center font-bold"
                 >
                   No
                 </th>
                 <th
                   rowSpan={3}
-                  className="sticky left-9 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 min-w-[130px] text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                  className="sticky left-[38px] z-20 box-border bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-3 py-1.5 min-w-[135px] text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                 >
                   Nama
                 </th>
@@ -761,16 +844,20 @@ export function ScheduleBoard({
               <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
                 {columns.map((col) => {
                   const isToday = col.dateStr === todayStr;
+                  const isHoveredCol =
+                    hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
                   return (
                     <th
                       key={`day-${section}-${col.dateStr}`}
-                      className={`border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold min-w-[44px] ${
+                      className={`border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold min-w-[44px] transition-colors ${
                         isToday
                           ? 'bg-pink-200 dark:bg-pink-900/70 text-pink-950 dark:text-pink-100'
                           : col.isRedDate
                           ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                          : isHoveredCol
+                          ? 'bg-sky-100 dark:bg-sky-900/50 text-sky-900 dark:text-sky-100'
                           : ''
-                      }`}
+                      } ${isHoveredCol ? 'ring-2 ring-inset ring-sky-400 brightness-110' : ''}`}
                     >
                       {col.shortDay}
                     </th>
@@ -782,6 +869,8 @@ export function ScheduleBoard({
               <tr>
                 {columns.map((col) => {
                   const isToday = col.dateStr === todayStr;
+                  const isHoveredCol =
+                    hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
                   return (
                     <th
                       key={`num-${section}-${col.dateStr}`}
@@ -791,15 +880,17 @@ export function ScheduleBoard({
                           ? `Klik untuk ubah status tanggal merah (${col.dateStr})`
                           : col.dateStr
                       }
-                      className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold ${
+                      className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
                         editUnlocked ? 'cursor-pointer hover:opacity-85' : ''
                       } ${
                         isToday
-                          ? 'bg-pink-300 dark:bg-pink-700 text-pink-950 dark:text-white ring-1 ring-inset ring-pink-500'
+                          ? `bg-pink-300 dark:bg-pink-700 text-pink-950 dark:text-white ${
+                              isHoveredCol ? '' : 'ring-1 ring-inset ring-pink-500'
+                            }`
                           : col.isRedDate
                           ? 'bg-red-600 text-white'
                           : 'bg-yellow-300 dark:bg-amber-400/90 text-slate-900'
-                      }`}
+                      } ${isHoveredCol ? 'ring-2 ring-inset ring-sky-400 brightness-110' : ''}`}
                     >
                       {col.dayNum}
                     </th>
@@ -845,6 +936,8 @@ export function ScheduleBoard({
                     dragOverRowInfo?.section === section &&
                     dragOverRowInfo?.id === member.id &&
                     dragRowInfo?.id !== member.id;
+                  const isHoveredRow =
+                    hoveredCell?.section === section && hoveredCell?.rowIdx === idx;
 
                   return (
                     <tr
@@ -862,7 +955,7 @@ export function ScheduleBoard({
                         if (!editUnlocked || !dragRowInfo || dragRowInfo.section !== section) return;
                         await handleReorderMember(section, dragRowInfo.id, member.id);
                       }}
-                      className={`hover:bg-blue-50/30 dark:hover:bg-slate-800/30 transition-colors ${
+                      className={`transition-colors ${
                         isDraggingRow ? 'opacity-45' : ''
                       } ${
                         isDragOverRow
@@ -870,14 +963,56 @@ export function ScheduleBoard({
                           : ''
                       }`}
                     >
-                      <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-1.5 text-center font-semibold text-slate-500">
+                      <td
+                        onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                        className={`sticky left-0 z-10 box-border w-[38px] min-w-[38px] max-w-[38px] border-r border-b border-slate-200 dark:border-slate-800 px-1 py-1.5 text-center font-semibold text-slate-500 transition-colors ${
+                          isHoveredRow
+                            ? 'bg-sky-50 dark:bg-slate-800 text-sky-700 dark:text-sky-300'
+                            : 'bg-white dark:bg-slate-900'
+                        }`}
+                      >
                         {idx + 1}
                       </td>
-                      <td className="sticky left-9 z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                      <td
+                        onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                        onClick={() => {
+                          if (!editUnlocked) return;
+                          setMemberEditor({
+                            section,
+                            id: member.id,
+                            name: member.name,
+                            nameBgColor: member.nameBgColor || '',
+                            nameTextColor: member.nameTextColor || '#FFFFFF',
+                          });
+                        }}
+                        title={
+                          editUnlocked
+                            ? `Klik nama "${member.name}" untuk atur warna kelompok / ubah nama`
+                            : member.name
+                        }
+                        style={
+                          member.nameBgColor
+                            ? {
+                                backgroundColor: member.nameBgColor,
+                                color: member.nameTextColor || '#FFFFFF',
+                              }
+                            : undefined
+                        }
+                        className={`sticky left-[38px] z-10 box-border border-r border-b border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition ${
+                          member.nameBgColor
+                            ? isHoveredRow
+                              ? 'brightness-110 ring-1 ring-inset ring-sky-400/70'
+                              : ''
+                            : isHoveredRow
+                            ? 'bg-sky-50 dark:bg-slate-800 text-sky-900 dark:text-sky-100'
+                            : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100'
+                        } ${editUnlocked ? 'cursor-pointer hover:brightness-110' : ''}`}
+                      >
                         <div className="flex items-center gap-1.5">
                           {editUnlocked && (
                             <span
                               draggable
+                              onClick={(e) => e.stopPropagation()}
                               onDragStart={(e) => {
                                 setDragRowInfo({ section, id: member.id });
                                 e.dataTransfer.effectAllowed = 'move';
@@ -892,7 +1027,11 @@ export function ScheduleBoard({
                                 setDragOverRowInfo(null);
                               }}
                               title="Tahan & geser untuk ubah urutan"
-                              className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 p-0.5 rounded transition shrink-0"
+                              className={`cursor-grab active:cursor-grabbing p-0.5 rounded transition shrink-0 ${
+                                member.nameBgColor
+                                  ? 'opacity-80 hover:opacity-100'
+                                  : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
+                              }`}
                             >
                               <GripVertical className="w-3.5 h-3.5" />
                             </span>
@@ -913,6 +1052,10 @@ export function ScheduleBoard({
                             t.dateStr === col.dateStr
                         );
                         const isSelected = isMultiSelected || isPickerTarget;
+                        const isToday = col.dateStr === todayStr;
+                        const isHoveredCol =
+                          hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
+                        const isActiveHover = isHoveredRow && isHoveredCol;
 
                         return (
                           <td
@@ -930,6 +1073,13 @@ export function ScheduleBoard({
                               };
                             }}
                             onMouseEnter={() => {
+                              setHoveredCell((prev) =>
+                                prev?.section === section &&
+                                prev?.rowIdx === idx &&
+                                prev?.dateStr === col.dateStr
+                                  ? prev
+                                  : { section, rowIdx: idx, dateStr: col.dateStr }
+                              );
                               const drag = dragStateRef.current;
                               if (!drag?.active || drag.section !== section) return;
                               if (drag.startRowIdx !== idx || drag.startColIdx !== colIdx) {
@@ -1004,18 +1154,26 @@ export function ScheduleBoard({
                                 : undefined
                             }
                             className={`border border-slate-200 dark:border-slate-800 p-0 text-center transition ${
-                              editUnlocked
-                                ? 'cursor-pointer hover:brightness-110 hover:ring-2 hover:ring-inset hover:ring-blue-400'
-                                : ''
-                            } ${
-                              !meta && col.dateStr === todayStr
-                                ? 'bg-pink-50/40 dark:bg-pink-950/20'
-                                : ''
+                              editUnlocked ? 'cursor-pointer' : ''
                             } ${
                               isSelected
                                 ? !meta
                                   ? 'ring-2 ring-inset ring-amber-400 bg-amber-100/60 dark:bg-amber-900/40'
                                   : 'ring-2 ring-inset ring-amber-300 brightness-110'
+                                : meta
+                                ? isActiveHover
+                                  ? 'ring-2 ring-inset ring-sky-400 brightness-110'
+                                  : isHoveredCol || isHoveredRow
+                                  ? 'ring-1 ring-inset ring-sky-400/50'
+                                  : ''
+                                : isActiveHover
+                                ? 'bg-sky-100/90 dark:bg-sky-800/45 ring-2 ring-inset ring-sky-400'
+                                : isHoveredCol || isHoveredRow
+                                ? 'bg-sky-50/85 dark:bg-sky-900/25'
+                                : isToday
+                                ? 'bg-pink-50/60 dark:bg-pink-950/35'
+                                : col.isRedDate
+                                ? 'bg-rose-50/75 dark:bg-rose-950/30'
                                 : ''
                             }`}
                           >
@@ -1034,32 +1192,67 @@ export function ScheduleBoard({
 
                       {section === 'magang' ? (
                         <>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-purple-50/60 dark:bg-purple-950/20 text-purple-800 dark:text-purple-200">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-purple-50/60 dark:bg-purple-950/20 text-purple-800 dark:text-purple-200 ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {m2Count}
                           </td>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-blue-50/60 dark:bg-blue-950/20 text-blue-900 dark:text-blue-200">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-blue-50/60 dark:bg-blue-950/20 text-blue-900 dark:text-blue-200 ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {q2Count}
                           </td>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-black bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-black bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {m2Count + q2Count}
                           </td>
                         </>
                       ) : (
                         <>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-black bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-black bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {totalWorkDays}
                           </td>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-rose-50/50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-rose-50/50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300 ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {weekendOrRedDays}
                           </td>
-                          <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300">
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
                             {weekdayWorkDays}
                           </td>
                         </>
                       )}
 
                       {editUnlocked && (
-                        <td className="border border-slate-200 dark:border-slate-800 px-1.5 py-1 text-center">
+                        <td
+                          onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                          className={`border border-slate-200 dark:border-slate-800 px-1.5 py-1 text-center ${
+                            isHoveredRow ? 'bg-sky-50/70 dark:bg-sky-900/20' : ''
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => handleDeleteMember(section, member)}
@@ -1078,103 +1271,44 @@ export function ScheduleBoard({
 
             {/* Daily Summary Rows (Matching Excel footer) */}
             <tfoot>
-              {section === 'magang' ? (
-                <>
-                  <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
-                    <td
-                      colSpan={2}
-                      className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      Jumlah M2 (Piket Marketer) per hari
-                    </td>
-                    {columns.map((col) => {
-                      const count = data.magangRows.filter(
-                        (r) => (r.cells[col.dateStr] || '').trim().toUpperCase() === 'M2'
-                      ).length;
-                      return (
-                        <td
-                          key={`sum-m2-${col.dateStr}`}
-                          className="border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold text-purple-700 dark:text-purple-300"
-                        >
-                          {count > 0 ? count : ''}
-                        </td>
-                      );
-                    })}
-                    <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
-                  </tr>
-                  <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
-                    <td
-                      colSpan={2}
-                      className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      Jumlah Q2 (Piket Qontak) per hari
-                    </td>
-                    {columns.map((col) => {
-                      const count = data.magangRows.filter(
-                        (r) => (r.cells[col.dateStr] || '').trim().toUpperCase() === 'Q2'
-                      ).length;
-                      return (
-                        <td
-                          key={`sum-q2-${col.dateStr}`}
-                          className="border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold text-blue-800 dark:text-blue-300"
-                        >
-                          {count > 0 ? count : ''}
-                        </td>
-                      );
-                    })}
-                    <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
-                  </tr>
-                </>
-              ) : (
-                <>
-                  <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
-                    <td
-                      colSpan={2}
-                      className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      Jumlah Qontak (Q1/Q2/Q1-2) per hari
-                    </td>
-                    {columns.map((col) => {
-                      const count = data.freelanceRows.filter((r) => {
-                        const c = (r.cells[col.dateStr] || '').trim().toUpperCase();
-                        return c === 'Q1' || c === 'Q2' || c === 'Q1-2';
-                      }).length;
-                      return (
-                        <td
-                          key={`sum-fq-${col.dateStr}`}
-                          className="border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold text-sky-700 dark:text-sky-300"
-                        >
-                          {count > 0 ? count : ''}
-                        </td>
-                      );
-                    })}
-                    <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
-                  </tr>
-                  <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
-                    <td
-                      colSpan={2}
-                      className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      Jumlah Ticket (T1-2/T2) per hari
-                    </td>
-                    {columns.map((col) => {
-                      const count = data.freelanceRows.filter((r) => {
-                        const c = (r.cells[col.dateStr] || '').trim().toUpperCase();
-                        return c === 'T1' || c === 'T2' || c === 'T1-2';
-                      }).length;
-                      return (
-                        <td
-                          key={`sum-ft-${col.dateStr}`}
-                          className="border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold text-emerald-700 dark:text-emerald-300"
-                        >
-                          {count > 0 ? count : ''}
-                        </td>
-                      );
-                    })}
-                    <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
-                  </tr>
-                </>
-              )}
+              {footerConfigs.map((cfg) => (
+                <tr
+                  key={cfg.key}
+                  className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  <td
+                    colSpan={2}
+                    className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                  >
+                    {cfg.label}
+                  </td>
+                  {columns.map((col) => {
+                    const count = cfg.sourceRows.filter((r) =>
+                      cfg.codes.has((r.cells[col.dateStr] || '').trim().toUpperCase())
+                    ).length;
+                    const isToday = col.dateStr === todayStr;
+                    const isHoveredCol =
+                      hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
+                    return (
+                      <td
+                        key={`${cfg.key}-${col.dateStr}`}
+                        className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold ${cfg.textColor} transition-colors ${
+                          isHoveredCol
+                            ? 'bg-sky-100/70 dark:bg-sky-900/35'
+                            : isToday
+                            ? 'bg-pink-50/60 dark:bg-pink-950/30'
+                            : col.isRedDate
+                            ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                            : ''
+                        }`}
+                      >
+                        {count > 0 ? count : ''}
+                      </td>
+                    );
+                  })}
+                  <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
+                </tr>
+              ))}
             </tfoot>
           </table>
         </div>
@@ -1376,20 +1510,10 @@ export function ScheduleBoard({
       ) : (
         <div className="space-y-6">
           {(sectionFilter === 'all' || sectionFilter === 'magang') &&
-            renderMatrixTable(
-              'magang',
-              'D. PIKET SORE ANAK MAGANG',
-              'M2 = Piket Marketer (hari kerja 2 orang; Sabtu/Minggu/libur 1 orang), Q2 = Piket Qontak (Sabtu/Minggu/libur 1 orang).',
-              filteredMagang
-            )}
+            renderMatrixTable('magang', 'D. PIKET SORE ANAK MAGANG', filteredMagang)}
 
           {(sectionFilter === 'all' || sectionFilter === 'freelance') &&
-            renderMatrixTable(
-              'freelance',
-              'E. FREELANCE',
-              'Kadek Dwi = Marketer (M1-2), Gusdika & Degus = Qontak (Q1 / Q2 / Q1-2), Yoga = Ticket (T1-2), Degus + T2 (Ticket shift sore) di hari kerja.',
-              filteredFreelance
-            )}
+            renderMatrixTable('freelance', 'E. FREELANCE', filteredFreelance)}
         </div>
       )}
 
@@ -1946,6 +2070,208 @@ export function ScheduleBoard({
                   Simpan Warna
                 </button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Atur Nama & Warna Kelompok Anggota */}
+      {memberEditor && (
+        <div
+          onClick={() => setMemberEditor(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleSaveMemberStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-blue-500" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Atur Nama &amp; Warna Kelompok
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMemberEditor(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Live Preview */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Preview di kolom Nama:
+                </span>
+                <div
+                  style={
+                    memberEditor.nameBgColor
+                      ? {
+                          backgroundColor: memberEditor.nameBgColor,
+                          color: memberEditor.nameTextColor || '#FFFFFF',
+                        }
+                      : undefined
+                  }
+                  className={`px-4 py-1.5 min-w-[110px] text-center font-bold text-xs border border-slate-200 dark:border-slate-700 ${
+                    memberEditor.nameBgColor
+                      ? ''
+                      : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {memberEditor.name.trim() || 'Nama'}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nama Anggota
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={memberEditor.name}
+                  onChange={(e) =>
+                    setMemberEditor((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Warna Kelompok / Background
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={memberEditor.nameBgColor || '#2563EB'}
+                      onChange={(e) =>
+                        setMemberEditor((prev) =>
+                          prev
+                            ? { ...prev, nameBgColor: e.target.value.toUpperCase() }
+                            : null
+                        )
+                      }
+                      className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemberEditor((prev) => (prev ? { ...prev, nameBgColor: '' } : null))
+                      }
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      Tanpa Warna
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { hex: '#9333EA', label: 'Ungu (Marketer)' },
+                    { hex: '#15803D', label: 'Hijau (Ticket)' },
+                    { hex: '#1D4ED8', label: 'Biru (Collection)' },
+                    { hex: '#0284C7', label: 'Cyan' },
+                    { hex: '#D97706', label: 'Amber / Kuning' },
+                    { hex: '#DC2626', label: 'Merah' },
+                    { hex: '#DB2777', label: 'Pink' },
+                    { hex: '#4F46E5', label: 'Indigo' },
+                    { hex: '#0F766E', label: 'Teal' },
+                    { hex: '#475569', label: 'Abu-abu' },
+                  ].map((sw) => (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={sw.label}
+                      onClick={() =>
+                        setMemberEditor((prev) =>
+                          prev ? { ...prev, nameBgColor: sw.hex } : null
+                        )
+                      }
+                      style={{ backgroundColor: sw.hex }}
+                      className={`w-7 h-7 rounded-full cursor-pointer transition ${
+                        memberEditor.nameBgColor.toUpperCase() === sw.hex
+                          ? 'ring-2 ring-offset-2 ring-blue-500 scale-110'
+                          : 'hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                {memberEditor.nameBgColor && (
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Warna Teks Nama
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMemberEditor((prev) =>
+                            prev ? { ...prev, nameTextColor: '#FFFFFF' } : null
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                          memberEditor.nameTextColor === '#FFFFFF'
+                            ? 'bg-slate-900 text-white border-blue-500'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        Putih
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMemberEditor((prev) =>
+                            prev ? { ...prev, nameTextColor: '#0F172A' } : null
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                          memberEditor.nameTextColor === '#0F172A'
+                            ? 'bg-white text-slate-900 border-blue-500'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        Hitam
+                      </button>
+                      <input
+                        type="color"
+                        value={memberEditor.nameTextColor || '#FFFFFF'}
+                        onChange={(e) =>
+                          setMemberEditor((prev) =>
+                            prev
+                              ? { ...prev, nameTextColor: e.target.value.toUpperCase() }
+                              : null
+                          )
+                        }
+                        className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
+              <button
+                type="button"
+                onClick={() => setMemberEditor(null)}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Simpan
+              </button>
             </div>
           </form>
         </div>

@@ -3,6 +3,8 @@ export interface ScheduleMember {
   name: string;
   roleOrArea: string;
   cells: Record<string, string>;
+  nameBgColor?: string;
+  nameTextColor?: string;
 }
 
 export interface MonthlyScheduleData {
