@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { getPrevYearMonth, type MonthlyScheduleData, type ScheduleMember } from '@/lib/schedule/types';
+import type { MonthlyScheduleData, ScheduleMember } from '@/lib/schedule/types';
 
 function cellToText(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
@@ -27,16 +27,22 @@ function resolveDateHeaderMap(
 ): Map<number, string> {
   // Cari baris angka tanggal (1..31) di sekitar headerRowIdx..headerRowIdx+4
   let dayNumRow = -1;
+  let startDateCol = 3;
   for (let r = headerRowIdx; r <= Math.min(ws.rowCount, headerRowIdx + 4); r++) {
     const row = ws.getRow(r);
     let numericDayCount = 0;
-    for (let c = 4; c <= Math.min(ws.columnCount, 45); c++) {
+    let firstCol = -1;
+    for (let c = 3; c <= Math.min(ws.columnCount, 45); c++) {
       const txt = cellToText(row.getCell(c).value);
       const n = Number(txt);
-      if (Number.isInteger(n) && n >= 1 && n <= 31) numericDayCount++;
+      if (Number.isInteger(n) && n >= 1 && n <= 31) {
+        numericDayCount++;
+        if (firstCol === -1) firstCol = c;
+      }
     }
     if (numericDayCount >= 15) {
       dayNumRow = r;
+      if (firstCol !== -1) startDateCol = firstCol;
       break;
     }
   }
@@ -45,20 +51,19 @@ function resolveDateHeaderMap(
   if (dayNumRow === -1) return colMap;
 
   const row = ws.getRow(dayNumRow);
-  const prevYm = getPrevYearMonth(targetYearMonth);
   let seenDayOne = false;
 
-  for (let c = 4; c <= Math.min(ws.columnCount, 45); c++) {
+  for (let c = startDateCol; c <= Math.min(ws.columnCount, 45); c++) {
     const txt = cellToText(row.getCell(c).value);
     const n = Number(txt);
     if (!Number.isInteger(n) || n < 1 || n > 31) {
-      // Berhenti kalau sudah masuk kolom summary di kanan
       if (seenDayOne) break;
       continue;
     }
     if (n === 1) seenDayOne = true;
-    const ym = seenDayOne ? targetYearMonth : prevYm;
-    colMap.set(c, `${ym}-${String(n).padStart(2, '0')}`);
+    // Hanya impor tanggal di bulan target (abaikan kolom sisa bulan sebelumnya)
+    if (!seenDayOne) continue;
+    colMap.set(c, `${targetYearMonth}-${String(n).padStart(2, '0')}`);
   }
 
   return colMap;

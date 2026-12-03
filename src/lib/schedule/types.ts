@@ -18,19 +18,23 @@ export interface ShiftCodeMeta {
   code: string;
   label: string;
   shortDesc: string;
-  cellClass: string;
+  bgColor: string;
+  textColor: string;
   excelFillHex: string;
   excelFontHex: string;
   category: 'marketer' | 'qontak' | 'ticket' | 'off' | 'other';
 }
+
+export const SHIFT_LEGEND_SETTING_KEY = 'piket_schedule_shift_legend';
 
 export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
     code: 'M2',
     label: 'Piket Marketer Sore',
     shortDesc: '14:00 - 22:00',
-    cellClass: 'bg-purple-600 text-white border-purple-700',
-    excelFillHex: '9900FF',
+    bgColor: '#9333EA',
+    textColor: '#FFFFFF',
+    excelFillHex: '9333EA',
     excelFontHex: 'FFFFFF',
     category: 'marketer',
   },
@@ -38,8 +42,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'M1',
     label: 'Marketer Pagi',
     shortDesc: '08:00 - 17:00',
-    cellClass: 'bg-blue-800 text-white border-blue-900',
-    excelFillHex: '1C4587',
+    bgColor: '#1D4ED8',
+    textColor: '#FFFFFF',
+    excelFillHex: '1D4ED8',
     excelFontHex: 'FFFFFF',
     category: 'marketer',
   },
@@ -47,8 +52,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'M1-2',
     label: 'Marketer Full',
     shortDesc: '08:00 - 22:00',
-    cellClass: 'bg-violet-700 text-white border-violet-800',
-    excelFillHex: '674EA7',
+    bgColor: '#6D28D9',
+    textColor: '#FFFFFF',
+    excelFillHex: '6D28D9',
     excelFontHex: 'FFFFFF',
     category: 'marketer',
   },
@@ -56,7 +62,8 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'Q1',
     label: 'Piket Qontak Pagi',
     shortDesc: '08:00 - 17:00',
-    cellClass: 'bg-sky-500 text-white border-sky-600',
+    bgColor: '#00B0F0',
+    textColor: '#FFFFFF',
     excelFillHex: '00B0F0',
     excelFontHex: 'FFFFFF',
     category: 'qontak',
@@ -65,7 +72,8 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'Q2',
     label: 'Piket Qontak Sore',
     shortDesc: '14:00 - 22:00',
-    cellClass: 'bg-blue-900 text-white border-blue-950',
+    bgColor: '#1C4587',
+    textColor: '#FFFFFF',
     excelFillHex: '1C4587',
     excelFontHex: 'FFFFFF',
     category: 'qontak',
@@ -74,8 +82,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'Q1-2',
     label: 'Qontak Full',
     shortDesc: '08:00 - 22:00',
-    cellClass: 'bg-cyan-600 text-white border-cyan-700',
-    excelFillHex: '0097A7',
+    bgColor: '#0284C7',
+    textColor: '#FFFFFF',
+    excelFillHex: '0284C7',
     excelFontHex: 'FFFFFF',
     category: 'qontak',
   },
@@ -83,8 +92,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'T1',
     label: 'Ticket Pagi',
     shortDesc: '08:00 - 17:00',
-    cellClass: 'bg-emerald-700 text-white border-emerald-800',
-    excelFillHex: '38761D',
+    bgColor: '#15803D',
+    textColor: '#FFFFFF',
+    excelFillHex: '15803D',
     excelFontHex: 'FFFFFF',
     category: 'ticket',
   },
@@ -92,8 +102,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'T2',
     label: 'Ticket Sore',
     shortDesc: '14:00 - 22:00',
-    cellClass: 'bg-green-800 text-white border-green-900',
-    excelFillHex: '274E13',
+    bgColor: '#38761D',
+    textColor: '#FFFFFF',
+    excelFillHex: '38761D',
     excelFontHex: 'FFFFFF',
     category: 'ticket',
   },
@@ -101,8 +112,9 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'T1-2',
     label: 'Ticket Full',
     shortDesc: '08:00 - 22:00',
-    cellClass: 'bg-green-700 text-white border-green-800',
-    excelFillHex: '38761D',
+    bgColor: '#166534',
+    textColor: '#FFFFFF',
+    excelFillHex: '166534',
     excelFontHex: 'FFFFFF',
     category: 'ticket',
   },
@@ -110,28 +122,68 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
     code: 'L',
     label: 'Libur / Off',
     shortDesc: 'Tidak bertugas',
-    cellClass: 'bg-slate-200 text-slate-600 border-slate-300 dark:bg-slate-700/80 dark:text-slate-300 dark:border-slate-600',
-    excelFillHex: 'EDEDED',
-    excelFontHex: '475569',
+    bgColor: '#475569',
+    textColor: '#FFFFFF',
+    excelFillHex: '475569',
+    excelFontHex: 'FFFFFF',
     category: 'off',
   },
 ];
 
-const SHIFT_MAP = new Map<string, ShiftCodeMeta>(
-  SHIFT_OPTIONS.map((opt) => [opt.code.toUpperCase(), opt])
-);
+function normalizeHex(hex: unknown, fallback: string): string {
+  const s = String(hex || '').trim().toUpperCase();
+  if (/^#[0-9A-F]{6}$/.test(s)) return s;
+  if (/^[0-9A-F]{6}$/.test(s)) return `#${s}`;
+  return fallback;
+}
 
-export function getShiftMeta(rawCode?: string | null): ShiftCodeMeta | null {
+export function parseShiftLegendSetting(raw: unknown): ShiftCodeMeta[] {
+  if (!Array.isArray(raw) || raw.length === 0) return SHIFT_OPTIONS;
+  const cleaned: ShiftCodeMeta[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const code = String(obj.code || '').trim().toUpperCase().slice(0, 12);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const bgColor = normalizeHex(obj.bgColor || obj.excelFillHex, '#D97706');
+    const textColor = normalizeHex(obj.textColor || obj.excelFontHex, '#FFFFFF');
+    const catRaw = String(obj.category || 'other');
+    const category = (['marketer', 'qontak', 'ticket', 'off', 'other'].includes(catRaw)
+      ? catRaw
+      : 'other') as ShiftCodeMeta['category'];
+    cleaned.push({
+      code,
+      label: String(obj.label || `Kode ${code}`).trim() || `Kode ${code}`,
+      shortDesc: String(obj.shortDesc || '').trim(),
+      bgColor,
+      textColor,
+      excelFillHex: bgColor.slice(1),
+      excelFontHex: textColor.slice(1),
+      category,
+    });
+  }
+  return cleaned.length > 0 ? cleaned : SHIFT_OPTIONS;
+}
+
+export function getShiftMeta(
+  rawCode?: string | null,
+  customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
+): ShiftCodeMeta | null {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) return null;
-  const known = SHIFT_MAP.get(code);
+  const known =
+    customLegend.find((opt) => opt.code.toUpperCase() === code) ||
+    SHIFT_OPTIONS.find((opt) => opt.code.toUpperCase() === code);
   if (known) return known;
   return {
     code,
     label: `Kode ${code}`,
     shortDesc: 'Custom',
-    cellClass: 'bg-amber-500 text-white border-amber-600',
-    excelFillHex: 'F59E0B',
+    bgColor: '#D97706',
+    textColor: '#FFFFFF',
+    excelFillHex: 'D97706',
     excelFontHex: 'FFFFFF',
     category: 'other',
   };

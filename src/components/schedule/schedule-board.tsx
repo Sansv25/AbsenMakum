@@ -19,18 +19,24 @@ import {
   Briefcase,
   Loader2,
   AlertTriangle,
+  GripVertical,
+  Palette,
+  Pencil,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import {
   MonthlyScheduleData,
   ScheduleMember,
+  ShiftCodeMeta,
   SHIFT_OPTIONS,
+  SHIFT_LEGEND_SETTING_KEY,
   buildScheduleColumns,
   formatMonthTitleID,
   getNextYearMonth,
   getPrevYearMonth,
   getScheduleSettingKey,
   getShiftMeta,
+  parseShiftLegendSetting,
 } from '@/lib/schedule/types';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
 import { showConfirm } from '@/lib/swal';
@@ -67,18 +73,49 @@ export function ScheduleBoard({
 
   // Filters & view controls
   const [editUnlocked, setEditUnlocked] = useState(canEdit);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [sectionFilter, setSectionFilter] = useState<'all' | 'magang' | 'freelance'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [showPrevOverflow, setShowPrevOverflow] = useState(true);
 
-  // Interactive cell picker modal
-  const [activeCell, setActiveCell] = useState<ActiveCellTarget | null>(null);
+  // Single & multi-cell selection + drag select state
+  const [pickerTargets, setPickerTargets] = useState<ActiveCellTarget[]>([]);
+  const [selectedCells, setSelectedCells] = useState<Record<string, ActiveCellTarget>>({});
+  const [selectionAnchor, setSelectionAnchor] = useState<{
+    section: 'magang' | 'freelance';
+    rowIdx: number;
+    colIdx: number;
+  } | null>(null);
+  const dragStateRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    section: 'magang' | 'freelance';
+    startRowIdx: number;
+    startColIdx: number;
+    rows: ScheduleMember[];
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
   const [customCode, setCustomCode] = useState('');
+
+  // Row drag-and-drop reorder state (via grip handle)
+  const [dragRowInfo, setDragRowInfo] = useState<{
+    section: 'magang' | 'freelance';
+    id: string;
+  } | null>(null);
+  const [dragOverRowInfo, setDragOverRowInfo] = useState<{
+    section: 'magang' | 'freelance';
+    id: string;
+  } | null>(null);
+
+  // Custom shift legend state
+  const [shiftLegend, setShiftLegend] = useState<ShiftCodeMeta[]>(SHIFT_OPTIONS);
+  const [legendEditor, setLegendEditor] = useState<{
+    index: number | null;
+    item: ShiftCodeMeta;
+  } | null>(null);
 
   // Add member modal
   const [addTargetSection, setAddTargetSection] = useState<'magang' | 'freelance' | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState('');
 
   // Excel import/export state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -122,6 +159,9 @@ export function ScheduleBoard({
   }, []);
 
   useEffect(() => {
+    setSelectedCells({});
+    setPickerTargets([]);
+    setSelectionAnchor(null);
     loadMonthSchedule(selectedMonth);
   }, [selectedMonth, loadMonthSchedule]);
 
@@ -158,6 +198,112 @@ export function ScheduleBoard({
     };
   }, [selectedMonth]);
 
+  // Load & sync custom legenda kode & warna shift secara global
+  useEffect(() => {
+    const supabase = createClient();
+    let mounted = true;
+
+    supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', SHIFT_LEGEND_SETTING_KEY)
+      .maybeSingle()
+      .then(({ data: row }) => {
+        if (mounted && row?.value) {
+          setShiftLegend(parseShiftLegendSetting(row.value));
+        }
+      });
+
+    const legendChannel = supabase
+      .channel('schedule-shift-legend-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${SHIFT_LEGEND_SETTING_KEY}` },
+        (payload) => {
+          const val = (payload.new as { value?: unknown } | null)?.value;
+          if (mounted && val) {
+            setShiftLegend(parseShiftLegendSetting(val));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      mounted = false;
+      supabase.removeChannel(legendChannel);
+    };
+  }, []);
+
+  const persistShiftLegend = useCallback(async (nextLegend: ShiftCodeMeta[], notice = 'Legenda warna disimpan') => {
+    setSaving(true);
+    setErrorMsg(null);
+    const cleaned = parseShiftLegendSetting(nextLegend);
+    setShiftLegend(cleaned);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('ticketing_settings').upsert({
+        key: SHIFT_LEGEND_SETTING_KEY,
+        value: cleaned,
+        updated_at: new Date().toISOString(),
+      });
+      if (error) throw new Error(error.message);
+      setSaveNotice(notice);
+      setTimeout(() => setSaveNotice(null), 2500);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan legenda kode shift');
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
+  const handleSaveLegendItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!legendEditor || !editUnlocked) return;
+    const cleanCode = legendEditor.item.code.trim().toUpperCase().slice(0, 12);
+    if (!cleanCode) {
+      setErrorMsg('Kode shift tidak boleh kosong.');
+      return;
+    }
+
+    const normalizedBg = legendEditor.item.bgColor.startsWith('#')
+      ? legendEditor.item.bgColor.toUpperCase()
+      : `#${legendEditor.item.bgColor}`.toUpperCase();
+    const normalizedText = legendEditor.item.textColor.startsWith('#')
+      ? legendEditor.item.textColor.toUpperCase()
+      : `#${legendEditor.item.textColor}`.toUpperCase();
+
+    const updatedItem: ShiftCodeMeta = {
+      ...legendEditor.item,
+      code: cleanCode,
+      label: legendEditor.item.label.trim() || `Kode ${cleanCode}`,
+      shortDesc: legendEditor.item.shortDesc.trim(),
+      bgColor: normalizedBg,
+      textColor: normalizedText,
+      excelFillHex: normalizedBg.replace('#', ''),
+      excelFontHex: normalizedText.replace('#', ''),
+    };
+
+    const nextList = [...shiftLegend];
+    if (legendEditor.index !== null && nextList[legendEditor.index]) {
+      nextList[legendEditor.index] = updatedItem;
+    } else {
+      const existingIdx = nextList.findIndex((x) => x.code.toUpperCase() === cleanCode);
+      if (existingIdx >= 0) nextList[existingIdx] = updatedItem;
+      else nextList.push(updatedItem);
+    }
+
+    setLegendEditor(null);
+    await persistShiftLegend(nextList, `Warna & kode ${cleanCode} disimpan`);
+  };
+
+  const handleDeleteLegendItem = async (idx: number) => {
+    if (!editUnlocked || shiftLegend.length <= 1) return;
+    const target = shiftLegend[idx];
+    const nextList = shiftLegend.filter((_, i) => i !== idx);
+    setLegendEditor(null);
+    await persistShiftLegend(nextList, `Kode ${target?.code || ''} dihapus dari legenda`);
+  };
+
   const persistSchedule = useCallback(
     async (nextData: MonthlyScheduleData, noticeText = 'Tersimpan') => {
       setSaving(true);
@@ -189,33 +335,156 @@ export function ScheduleBoard({
     [userName]
   );
 
-  const columns = buildScheduleColumns(selectedMonth, data.redDates, showPrevOverflow);
+  const columns = buildScheduleColumns(selectedMonth, data.redDates, false);
 
-  const handleSelectCellCode = async (rawCode: string) => {
-    if (!activeCell || !editUnlocked) return;
+  const makeCellKey = (section: 'magang' | 'freelance', memberId: string, dateStr: string) =>
+    `${section}::${memberId}::${dateStr}`;
+
+  const buildRectangleSelection = useCallback(
+    (
+      section: 'magang' | 'freelance',
+      rows: ScheduleMember[],
+      r1: number,
+      c1: number,
+      r2: number,
+      c2: number
+    ) => {
+      const minR = Math.max(0, Math.min(r1, r2));
+      const maxR = Math.min(rows.length - 1, Math.max(r1, r2));
+      const minC = Math.max(0, Math.min(c1, c2));
+      const maxC = Math.min(columns.length - 1, Math.max(c1, c2));
+
+      const nextMap: Record<string, ActiveCellTarget> = {};
+      for (let r = minR; r <= maxR; r++) {
+        const member = rows[r];
+        if (!member) continue;
+        for (let c = minC; c <= maxC; c++) {
+          const col = columns[c];
+          if (!col) continue;
+          const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
+          nextMap[makeCellKey(section, member.id, col.dateStr)] = {
+            section,
+            memberId: member.id,
+            memberName: member.name,
+            dateStr: col.dateStr,
+            currentCode: code,
+          };
+        }
+      }
+      return nextMap;
+    },
+    [columns]
+  );
+
+  // Akhiri drag-select saat mouseup di mana saja + tombol Esc untuk batal seleksi
+  useEffect(() => {
+    const handleGlobalMouseUp = () => {
+      if (dragStateRef.current?.active) {
+        const wasMoved = dragStateRef.current.moved;
+        dragStateRef.current = null;
+        if (wasMoved) {
+          suppressNextClickRef.current = true;
+          setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 80);
+        }
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pickerTargets.length > 0) {
+          setPickerTargets([]);
+        } else {
+          setSelectedCells({});
+        }
+      }
+    };
+    window.addEventListener('mouseup', handleGlobalMouseUp);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mouseup', handleGlobalMouseUp);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pickerTargets.length]);
+
+  const selectedList = Object.values(selectedCells);
+
+  const applyCodeToTargets = async (targets: ActiveCellTarget[], rawCode: string) => {
+    if (!editUnlocked || targets.length === 0) return;
     const code = rawCode.trim().toUpperCase();
-    const updateRows = (rows: ScheduleMember[]) =>
-      rows.map((row) => {
-        if (row.id !== activeCell.memberId) return row;
+
+    const magangUpdates = new Map<string, Set<string>>();
+    const freelanceUpdates = new Map<string, Set<string>>();
+
+    for (const t of targets) {
+      const map = t.section === 'magang' ? magangUpdates : freelanceUpdates;
+      if (!map.has(t.memberId)) map.set(t.memberId, new Set());
+      map.get(t.memberId)!.add(t.dateStr);
+    }
+
+    const patchRows = (rows: ScheduleMember[], updateMap: Map<string, Set<string>>) => {
+      if (updateMap.size === 0) return rows;
+      return rows.map((row) => {
+        const dateSet = updateMap.get(row.id);
+        if (!dateSet) return row;
         const nextCells = { ...row.cells };
-        if (code) nextCells[activeCell.dateStr] = code;
-        else delete nextCells[activeCell.dateStr];
+        for (const ds of dateSet) {
+          if (code) nextCells[ds] = code;
+          else delete nextCells[ds];
+        }
         return { ...row, cells: nextCells };
       });
+    };
 
     const nextData: MonthlyScheduleData = {
       ...data,
-      magangRows: activeCell.section === 'magang' ? updateRows(data.magangRows) : data.magangRows,
-      freelanceRows:
-        activeCell.section === 'freelance' ? updateRows(data.freelanceRows) : data.freelanceRows,
+      magangRows: patchRows(data.magangRows, magangUpdates),
+      freelanceRows: patchRows(data.freelanceRows, freelanceUpdates),
     };
 
-    setActiveCell(null);
+    setPickerTargets([]);
+    setSelectedCells({});
     setCustomCode('');
-    await persistSchedule(
-      nextData,
-      code ? `${activeCell.memberName} (${activeCell.dateStr.slice(-2)}) -> ${code}` : 'Sel dikosongkan'
-    );
+
+    const notice =
+      targets.length === 1
+        ? code
+          ? `${targets[0].memberName} (${targets[0].dateStr.slice(-2)}) -> ${code}`
+          : 'Sel dikosongkan'
+        : code
+        ? `${targets.length} kotak -> ${code}`
+        : `${targets.length} kotak dikosongkan`;
+
+    await persistSchedule(nextData, notice);
+  };
+
+  const handleReorderMember = async (
+    section: 'magang' | 'freelance',
+    sourceId: string,
+    targetId: string
+  ) => {
+    setDragRowInfo(null);
+    setDragOverRowInfo(null);
+    if (!editUnlocked || !sourceId || !targetId || sourceId === targetId) return;
+
+    const list = section === 'magang' ? [...data.magangRows] : [...data.freelanceRows];
+    const fromIdx = list.findIndex((m) => m.id === sourceId);
+    const toIdx = list.findIndex((m) => m.id === targetId);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+
+    setSelectedCells({});
+    setSelectionAnchor(null);
+
+    const nextData: MonthlyScheduleData = {
+      ...data,
+      magangRows: section === 'magang' ? list : data.magangRows,
+      freelanceRows: section === 'freelance' ? list : data.freelanceRows,
+    };
+
+    await persistSchedule(nextData, `Urutan ${moved.name} dipindahkan`);
   };
 
   const handleToggleRedDate = async (dateStr: string) => {
@@ -239,8 +508,7 @@ export function ScheduleBoard({
     const newMember: ScheduleMember = {
       id: `${addTargetSection}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
-      roleOrArea:
-        newMemberRole.trim() || (addTargetSection === 'freelance' ? 'Freelance' : 'Collection'),
+      roleOrArea: addTargetSection === 'freelance' ? 'Freelance' : 'Magang',
       cells: {},
     };
 
@@ -254,7 +522,6 @@ export function ScheduleBoard({
 
     setAddTargetSection(null);
     setNewMemberName('');
-    setNewMemberRole('');
     await persistSchedule(nextData, `${cleanName} ditambahkan`);
   };
 
@@ -340,7 +607,7 @@ export function ScheduleBoard({
       const res = await fetch('/api/schedule/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ...data, shiftLegend }),
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
@@ -365,11 +632,7 @@ export function ScheduleBoard({
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filterMembers = (rows: ScheduleMember[]) => {
     if (!normalizedQuery) return rows;
-    return rows.filter(
-      (r) =>
-        r.name.toLowerCase().includes(normalizedQuery) ||
-        r.roleOrArea.toLowerCase().includes(normalizedQuery)
-    );
+    return rows.filter((r) => r.name.toLowerCase().includes(normalizedQuery));
   };
 
   const filteredMagang = filterMembers(data.magangRows);
@@ -381,9 +644,6 @@ export function ScheduleBoard({
     subtitle: string,
     rows: ScheduleMember[]
   ) => {
-    const prevColsCount = columns.filter((c) => c.isPrevMonthOverflow).length;
-    const currColsCount = columns.length - prevColsCount;
-
     return (
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         {/* Table Section Banner */}
@@ -409,7 +669,6 @@ export function ScheduleBoard({
               onClick={() => {
                 setAddTargetSection(section);
                 setNewMemberName('');
-                setNewMemberRole(section === 'freelance' ? 'Freelance' : 'Collection');
               }}
               className="self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition cursor-pointer"
             >
@@ -423,7 +682,7 @@ export function ScheduleBoard({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[11px] select-none">
             <thead>
-              {/* Row 1: Group month headers */}
+              {/* Row 1: Month header */}
               <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200">
                 <th
                   rowSpan={3}
@@ -433,27 +692,13 @@ export function ScheduleBoard({
                 </th>
                 <th
                   rowSpan={3}
-                  className="sticky left-9 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 min-w-[120px] text-left font-bold"
+                  className="sticky left-9 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 min-w-[130px] text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                 >
                   Nama
                 </th>
-                <th
-                  rowSpan={3}
-                  className="sticky left-[156px] z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 min-w-[100px] text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                >
-                  Wilayah / Fungsi
-                </th>
 
-                {prevColsCount > 0 && (
-                  <th
-                    colSpan={prevColsCount}
-                    className="border border-slate-200 dark:border-slate-700 px-2 py-1 text-center font-bold bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200"
-                  >
-                    {columns[0]?.monthLabel}
-                  </th>
-                )}
                 <th
-                  colSpan={currColsCount}
+                  colSpan={columns.length}
                   className="border border-slate-200 dark:border-slate-700 px-2 py-1 text-center font-bold bg-blue-100 dark:bg-blue-950/70 text-blue-900 dark:text-blue-200"
                 >
                   {formatMonthTitleID(selectedMonth).toUpperCase()}
@@ -519,7 +764,7 @@ export function ScheduleBoard({
                   return (
                     <th
                       key={`day-${section}-${col.dateStr}`}
-                      className={`border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold min-w-[38px] ${
+                      className={`border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold min-w-[44px] ${
                         isToday
                           ? 'bg-pink-200 dark:bg-pink-900/70 text-pink-950 dark:text-pink-100'
                           : col.isRedDate
@@ -567,7 +812,7 @@ export function ScheduleBoard({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={3 + columns.length + 3 + (editUnlocked ? 1 : 0)}
+                    colSpan={2 + columns.length + 3 + (editUnlocked ? 1 : 0)}
                     className="p-6 text-center text-xs text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-800"
                   >
                     Tidak ada anggota yang cocok dengan pencarian.
@@ -594,64 +839,192 @@ export function ScheduleBoard({
                     }
                   });
 
+                  const isDraggingRow =
+                    dragRowInfo?.section === section && dragRowInfo?.id === member.id;
+                  const isDragOverRow =
+                    dragOverRowInfo?.section === section &&
+                    dragOverRowInfo?.id === member.id &&
+                    dragRowInfo?.id !== member.id;
+
                   return (
                     <tr
                       key={member.id}
-                      className="hover:bg-blue-50/30 dark:hover:bg-slate-800/30 transition-colors"
+                      onDragOver={(e) => {
+                        if (!editUnlocked || !dragRowInfo || dragRowInfo.section !== section) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverRowInfo?.id !== member.id || dragOverRowInfo?.section !== section) {
+                          setDragOverRowInfo({ section, id: member.id });
+                        }
+                      }}
+                      onDrop={async (e) => {
+                        e.preventDefault();
+                        if (!editUnlocked || !dragRowInfo || dragRowInfo.section !== section) return;
+                        await handleReorderMember(section, dragRowInfo.id, member.id);
+                      }}
+                      className={`hover:bg-blue-50/30 dark:hover:bg-slate-800/30 transition-colors ${
+                        isDraggingRow ? 'opacity-45' : ''
+                      } ${
+                        isDragOverRow
+                          ? 'ring-2 ring-inset ring-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+                          : ''
+                      }`}
                     >
                       <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-1.5 text-center font-semibold text-slate-500">
                         {idx + 1}
                       </td>
-                      <td className="sticky left-9 z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {member.name}
-                      </td>
-                      <td className="sticky left-[156px] z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-slate-600 dark:text-slate-300 whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
-                        {member.roleOrArea}
+                      <td className="sticky left-9 z-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                        <div className="flex items-center gap-1.5">
+                          {editUnlocked && (
+                            <span
+                              draggable
+                              onDragStart={(e) => {
+                                setDragRowInfo({ section, id: member.id });
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', member.id);
+                                const trEl = e.currentTarget.closest('tr');
+                                if (trEl) {
+                                  e.dataTransfer.setDragImage(trEl, 30, 16);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDragRowInfo(null);
+                                setDragOverRowInfo(null);
+                              }}
+                              title="Tahan & geser untuk ubah urutan"
+                              className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 p-0.5 rounded transition shrink-0"
+                            >
+                              <GripVertical className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                          <span>{member.name}</span>
+                        </div>
                       </td>
 
-                      {columns.map((col) => {
+                      {columns.map((col, colIdx) => {
                         const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
-                        const meta = getShiftMeta(code);
-                        const isSelected =
-                          activeCell?.memberId === member.id &&
-                          activeCell?.dateStr === col.dateStr &&
-                          activeCell?.section === section;
+                        const meta = getShiftMeta(code, shiftLegend);
+                        const key = makeCellKey(section, member.id, col.dateStr);
+                        const isMultiSelected = Boolean(selectedCells[key]);
+                        const isPickerTarget = pickerTargets.some(
+                          (t) =>
+                            t.section === section &&
+                            t.memberId === member.id &&
+                            t.dateStr === col.dateStr
+                        );
+                        const isSelected = isMultiSelected || isPickerTarget;
 
                         return (
                           <td
                             key={`${member.id}-${col.dateStr}`}
-                            onClick={() => {
+                            onMouseDown={(e) => {
+                              if (!editUnlocked || e.button !== 0) return;
+                              if (e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode) return;
+                              dragStateRef.current = {
+                                active: true,
+                                moved: false,
+                                section,
+                                startRowIdx: idx,
+                                startColIdx: colIdx,
+                                rows,
+                              };
+                            }}
+                            onMouseEnter={() => {
+                              const drag = dragStateRef.current;
+                              if (!drag?.active || drag.section !== section) return;
+                              if (drag.startRowIdx !== idx || drag.startColIdx !== colIdx) {
+                                drag.moved = true;
+                              }
+                              if (drag.moved) {
+                                setSelectedCells(
+                                  buildRectangleSelection(
+                                    section,
+                                    drag.rows,
+                                    drag.startRowIdx,
+                                    drag.startColIdx,
+                                    idx,
+                                    colIdx
+                                  )
+                                );
+                                setSelectionAnchor({
+                                  section,
+                                  rowIdx: drag.startRowIdx,
+                                  colIdx: drag.startColIdx,
+                                });
+                              }
+                            }}
+                            onClick={(e) => {
                               if (!editUnlocked) return;
-                              setActiveCell({
+                              if (suppressNextClickRef.current) return;
+
+                              const targetObj: ActiveCellTarget = {
                                 section,
                                 memberId: member.id,
                                 memberName: member.name,
                                 dateStr: col.dateStr,
                                 currentCode: code,
-                              });
+                              };
+
+                              // Shift + Klik -> Pilih rentang kotak persegi dari titik awal ke kotak ini
+                              if (e.shiftKey && selectionAnchor && selectionAnchor.section === section) {
+                                const rectMap = buildRectangleSelection(
+                                  section,
+                                  rows,
+                                  selectionAnchor.rowIdx,
+                                  selectionAnchor.colIdx,
+                                  idx,
+                                  colIdx
+                                );
+                                setSelectedCells(rectMap);
+                                return;
+                              }
+
+                              // Ctrl/Cmd + Klik atau Mode Pilih Banyak -> Tambah/hapus sel satuan
+                              if (e.ctrlKey || e.metaKey || multiSelectMode) {
+                                setSelectionAnchor({ section, rowIdx: idx, colIdx });
+                                setSelectedCells((prev) => {
+                                  const next = { ...prev };
+                                  if (next[key]) delete next[key];
+                                  else next[key] = targetObj;
+                                  return next;
+                                });
+                                return;
+                              }
+
+                              // Klik normal -> ingat titik anchor untuk Shift+Klik berikutnya & buka picker 1 kotak
+                              setSelectionAnchor({ section, rowIdx: idx, colIdx });
+                              setSelectedCells({});
+                              setPickerTargets([targetObj]);
                               setCustomCode(code);
                             }}
-                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong (Klik untuk isi)'}`}
-                            className={`border border-slate-200 dark:border-slate-800 p-0.5 text-center transition ${
+                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
+                            style={
+                              meta
+                                ? { backgroundColor: meta.bgColor, color: meta.textColor }
+                                : undefined
+                            }
+                            className={`border border-slate-200 dark:border-slate-800 p-0 text-center transition ${
                               editUnlocked
-                                ? 'cursor-pointer hover:ring-2 hover:ring-inset hover:ring-blue-500'
+                                ? 'cursor-pointer hover:brightness-110 hover:ring-2 hover:ring-inset hover:ring-blue-400'
                                 : ''
                             } ${
-                              col.isPrevMonthOverflow
-                                ? 'bg-slate-50/60 dark:bg-slate-950/60'
-                                : col.dateStr === todayStr
+                              !meta && col.dateStr === todayStr
                                 ? 'bg-pink-50/40 dark:bg-pink-950/20'
                                 : ''
-                            } ${isSelected ? 'ring-2 ring-inset ring-amber-400' : ''}`}
+                            } ${
+                              isSelected
+                                ? !meta
+                                  ? 'ring-2 ring-inset ring-amber-400 bg-amber-100/60 dark:bg-amber-900/40'
+                                  : 'ring-2 ring-inset ring-amber-300 brightness-110'
+                                : ''
+                            }`}
                           >
                             {meta ? (
-                              <span
-                                className={`inline-flex items-center justify-center w-full min-h-[24px] px-1 rounded-md font-extrabold text-[10px] tracking-tight border shadow-2xs ${meta.cellClass}`}
-                              >
+                              <span className="inline-flex items-center justify-center w-full min-h-[26px] px-1 font-extrabold text-[10px] whitespace-nowrap tracking-tight">
                                 {meta.code}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center justify-center w-full min-h-[24px] text-slate-300 dark:text-slate-700 text-[10px]">
+                              <span className="inline-flex items-center justify-center w-full min-h-[26px] text-slate-300 dark:text-slate-700 text-[10px]">
                                 {editUnlocked ? '·' : ''}
                               </span>
                             )}
@@ -709,7 +1082,7 @@ export function ScheduleBoard({
                 <>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
                     <td
-                      colSpan={3}
+                      colSpan={2}
                       className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                     >
                       Jumlah M2 (Piket Marketer) per hari
@@ -731,7 +1104,7 @@ export function ScheduleBoard({
                   </tr>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
                     <td
-                      colSpan={3}
+                      colSpan={2}
                       className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                     >
                       Jumlah Q2 (Piket Qontak) per hari
@@ -756,7 +1129,7 @@ export function ScheduleBoard({
                 <>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
                     <td
-                      colSpan={3}
+                      colSpan={2}
                       className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                     >
                       Jumlah Qontak (Q1/Q2/Q1-2) per hari
@@ -779,7 +1152,7 @@ export function ScheduleBoard({
                   </tr>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300">
                     <td
-                      colSpan={3}
+                      colSpan={2}
                       className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                     >
                       Jumlah Ticket (T1-2/T2) per hari
@@ -893,20 +1266,10 @@ export function ScheduleBoard({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama / divisi..."
+                placeholder="Cari nama..."
                 className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 w-44"
               />
             </div>
-
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1">
-              <input
-                type="checkbox"
-                checked={showPrevOverflow}
-                onChange={(e) => setShowPrevOverflow(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <span>3 Hari Bulan Lalu</span>
-            </label>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -914,7 +1277,11 @@ export function ScheduleBoard({
               <>
                 <button
                   type="button"
-                  onClick={() => setEditUnlocked((prev) => !prev)}
+                  onClick={() => {
+                    setEditUnlocked((prev) => !prev);
+                    setSelectedCells({});
+                    setMultiSelectMode(false);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
                     editUnlocked
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -932,6 +1299,21 @@ export function ScheduleBoard({
                       <span>Terkunci (Baca Saja)</span>
                     </>
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!editUnlocked}
+                  onClick={() => setMultiSelectMode((prev) => !prev)}
+                  title="Tahan Shift+Klik atau geser mouse untuk memilih beberapa kotak sekaligus"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition disabled:opacity-50 cursor-pointer ${
+                    multiSelectMode
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/30'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{multiSelectMode ? 'Pilih Banyak: ON' : 'Pilih Banyak'}</span>
                 </button>
 
                 <input
@@ -1011,46 +1393,149 @@ export function ScheduleBoard({
         </div>
       )}
 
-      {/* Legenda Kode */}
+      {/* Legenda Kode Shift (Bisa Custom Kode & Warna) */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-            Legenda Kode Shift
-          </h3>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-blue-500" />
+              <span>Legenda Kode Shift</span>
+            </h3>
+            {editUnlocked && (
+              <span className="text-[11px] text-slate-400">
+                • Klik kode untuk atur warna/nama • <strong>Shift+Klik</strong> / <strong>Drag</strong> = pilih banyak kotak.
+              </span>
+            )}
+          </div>
+
           {editUnlocked && (
-            <span className="text-[11px] text-slate-400">
-              Tips: Klik kotak tanggal untuk memilih shift • Klik nomor tanggal di header untuk menandai Tanggal Merah.
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => persistShiftLegend(SHIFT_OPTIONS, 'Warna legenda direset ke bawaan')}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                Reset Warna
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setLegendEditor({
+                    index: null,
+                    item: {
+                      code: '',
+                      label: '',
+                      shortDesc: '',
+                      bgColor: '#2563EB',
+                      textColor: '#FFFFFF',
+                      excelFillHex: '2563EB',
+                      excelFontHex: 'FFFFFF',
+                      category: 'other',
+                    },
+                  })
+                }
+                className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Tambah Kode</span>
+              </button>
+            </div>
           )}
         </div>
+
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-          {SHIFT_OPTIONS.map((opt) => (
-            <div
-              key={opt.code}
-              className="flex items-center gap-2 p-2 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40"
+          {shiftLegend.map((opt, idx) => (
+            <button
+              key={`${opt.code}-${idx}`}
+              type="button"
+              onClick={() => {
+                if (!editUnlocked) return;
+                setLegendEditor({ index: idx, item: { ...opt } });
+              }}
+              title={editUnlocked ? `Klik untuk custom warna & keterangan ${opt.code}` : opt.label}
+              className={`group flex items-center gap-2.5 p-2 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-left transition ${
+                editUnlocked
+                  ? 'cursor-pointer hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/40 dark:hover:bg-slate-900'
+                  : 'cursor-default'
+              }`}
             >
               <span
-                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border shrink-0 min-w-[38px] text-center ${opt.cellClass}`}
+                style={{ backgroundColor: opt.bgColor, color: opt.textColor }}
+                className="px-2 py-1 text-[10px] font-extrabold shrink-0 min-w-[40px] text-center whitespace-nowrap rounded-sm"
               >
                 {opt.code}
               </span>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate">
                   {opt.label}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  {opt.shortDesc}
+                  {opt.shortDesc || 'Custom'}
                 </p>
               </div>
-            </div>
+              {editUnlocked && (
+                <Pencil className="w-3 h-3 text-slate-400 opacity-0 group-hover:opacity-100 shrink-0 transition" />
+              )}
+            </button>
           ))}
         </div>
       </div>
 
-      {/* Modal Pemilih Shift Saat Kotak Dipencet */}
-      {activeCell && (
+      {/* Floating Action Bar saat Multi-Select Aktif */}
+      {editUnlocked && selectedList.length > 0 && pickerTargets.length === 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-2xl bg-slate-900 dark:bg-slate-800 text-white border border-amber-400/60 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold">
+            <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-black">
+              {selectedList.length} kotak dipilih
+            </span>
+            <span className="text-slate-300 hidden sm:inline">Pilih shift untuk semua kotak:</span>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {shiftLegend.slice(0, 5).map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => applyCodeToTargets(selectedList, opt.code)}
+                style={{ backgroundColor: opt.bgColor, color: opt.textColor }}
+                className="px-2.5 py-1.5 rounded-md text-[11px] font-extrabold cursor-pointer transition hover:brightness-110"
+              >
+                {opt.code}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setCustomCode('');
+                setPickerTargets(selectedList);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              Shift Lainnya...
+            </button>
+            <button
+              type="button"
+              onClick={() => applyCodeToTargets(selectedList, '')}
+              className="px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              Kosongkan
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedCells({})}
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-700 transition cursor-pointer"
+              title="Batal pilih (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pemilih Shift Saat 1 atau Banyak Kotak Dipilih */}
+      {pickerTargets.length > 0 && (
         <div
-          onClick={() => setActiveCell(null)}
+          onClick={() => setPickerTargets([])}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
         >
           <div
@@ -1060,21 +1545,31 @@ export function ScheduleBoard({
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Pilih Jadwal Piket
+                  {pickerTargets.length > 1
+                    ? `Isi ${pickerTargets.length} Kotak Sekaligus`
+                    : 'Pilih Jadwal Piket'}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  <strong className="text-slate-800 dark:text-slate-200">{activeCell.memberName}</strong> •{' '}
-                  <span className="font-mono">{activeCell.dateStr}</span>
-                  {activeCell.currentCode && (
-                    <span className="ml-1.5 text-blue-600 dark:text-blue-400 font-bold">
-                      (Saat ini: {activeCell.currentCode})
-                    </span>
-                  )}
-                </p>
+                {pickerTargets.length === 1 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {pickerTargets[0].memberName}
+                    </strong>{' '}
+                    • <span className="font-mono">{pickerTargets[0].dateStr}</span>
+                    {pickerTargets[0].currentCode && (
+                      <span className="ml-1.5 text-blue-600 dark:text-blue-400 font-bold">
+                        (Saat ini: {pickerTargets[0].currentCode})
+                      </span>
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Semua {pickerTargets.length} kotak terpilih akan diubah menjadi kode shift yang dipilih.
+                  </p>
+                )}
               </div>
               <button
                 type="button"
-                onClick={() => setActiveCell(null)}
+                onClick={() => setPickerTargets([])}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-4 h-4" />
@@ -1082,14 +1577,15 @@ export function ScheduleBoard({
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-2">
-                {SHIFT_OPTIONS.map((opt) => {
-                  const isCurrent = activeCell.currentCode === opt.code;
+              <div className="grid grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto pr-0.5">
+                {shiftLegend.map((opt) => {
+                  const isCurrent =
+                    pickerTargets.length === 1 && pickerTargets[0].currentCode === opt.code;
                   return (
                     <button
                       key={opt.code}
                       type="button"
-                      onClick={() => handleSelectCellCode(opt.code)}
+                      onClick={() => applyCodeToTargets(pickerTargets, opt.code)}
                       className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer ${
                         isCurrent
                           ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 ring-2 ring-blue-500/30'
@@ -1097,7 +1593,8 @@ export function ScheduleBoard({
                       }`}
                     >
                       <span
-                        className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border shrink-0 min-w-[40px] text-center ${opt.cellClass}`}
+                        style={{ backgroundColor: opt.bgColor, color: opt.textColor }}
+                        className="px-2 py-1 rounded-sm text-[11px] font-extrabold shrink-0 min-w-[40px] text-center whitespace-nowrap"
                       >
                         {opt.code}
                       </span>
@@ -1126,7 +1623,7 @@ export function ScheduleBoard({
                 />
                 <button
                   type="button"
-                  onClick={() => handleSelectCellCode(customCode)}
+                  onClick={() => applyCodeToTargets(pickerTargets, customCode)}
                   disabled={!customCode.trim()}
                   className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
                 >
@@ -1134,7 +1631,7 @@ export function ScheduleBoard({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSelectCellCode('')}
+                  onClick={() => applyCodeToTargets(pickerTargets, '')}
                   className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-bold transition cursor-pointer"
                 >
                   Kosongkan
@@ -1183,18 +1680,6 @@ export function ScheduleBoard({
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Wilayah / Fungsi
-                </label>
-                <input
-                  type="text"
-                  value={newMemberRole}
-                  onChange={(e) => setNewMemberRole(e.target.value)}
-                  placeholder={addTargetSection === 'freelance' ? 'Freelance' : 'Marketer / Ticket / Collection'}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
             </div>
             <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
               <button
@@ -1210,6 +1695,257 @@ export function ScheduleBoard({
               >
                 Tambahkan
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Custom Kode & Warna Legenda Shift */}
+      {legendEditor && (
+        <div
+          onClick={() => setLegendEditor(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleSaveLegendItem}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-blue-500" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {legendEditor.index !== null
+                    ? `Atur Warna & Kode "${legendEditor.item.code}"`
+                    : 'Tambah Kode Shift Baru'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLegendEditor(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Preview */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Tampilan di kotak tabel:
+                </span>
+                <div
+                  style={{
+                    backgroundColor: legendEditor.item.bgColor,
+                    color: legendEditor.item.textColor,
+                  }}
+                  className="px-4 py-1.5 min-w-[60px] text-center font-extrabold text-xs whitespace-nowrap"
+                >
+                  {legendEditor.item.code.trim().toUpperCase() || 'KODE'}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Kode Shift
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={12}
+                    value={legendEditor.item.code}
+                    onChange={(e) =>
+                      setLegendEditor((prev) =>
+                        prev
+                          ? { ...prev, item: { ...prev.item, code: e.target.value.toUpperCase() } }
+                          : null
+                      )
+                    }
+                    placeholder="Contoh: M2, OB"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Jam / Catatan
+                  </label>
+                  <input
+                    type="text"
+                    value={legendEditor.item.shortDesc}
+                    onChange={(e) =>
+                      setLegendEditor((prev) =>
+                        prev ? { ...prev, item: { ...prev.item, shortDesc: e.target.value } } : null
+                      )
+                    }
+                    placeholder="14:00 - 22:00"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nama / Keterangan
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={legendEditor.item.label}
+                  onChange={(e) =>
+                    setLegendEditor((prev) =>
+                      prev ? { ...prev, item: { ...prev.item, label: e.target.value } } : null
+                    )
+                  }
+                  placeholder="Contoh: Piket Marketer Sore"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Color Pickers + Swatches */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Warna Background Kotak
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={legendEditor.item.bgColor}
+                      onChange={(e) =>
+                        setLegendEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                item: { ...prev.item, bgColor: e.target.value.toUpperCase() },
+                              }
+                            : null
+                        )
+                      }
+                      className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {legendEditor.item.bgColor}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    '#9333EA',
+                    '#1D4ED8',
+                    '#00B0F0',
+                    '#1C4587',
+                    '#38761D',
+                    '#15803D',
+                    '#DC2626',
+                    '#D97706',
+                    '#DB2777',
+                    '#475569',
+                  ].map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() =>
+                        setLegendEditor((prev) =>
+                          prev ? { ...prev, item: { ...prev.item, bgColor: hex } } : null
+                        )
+                      }
+                      style={{ backgroundColor: hex }}
+                      className={`w-6 h-6 rounded-full cursor-pointer transition ${
+                        legendEditor.item.bgColor.toUpperCase() === hex
+                          ? 'ring-2 ring-offset-2 ring-blue-500 scale-110'
+                          : 'hover:scale-105'
+                      }`}
+                      title={hex}
+                    />
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Warna Teks
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLegendEditor((prev) =>
+                          prev ? { ...prev, item: { ...prev.item, textColor: '#FFFFFF' } } : null
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        legendEditor.item.textColor === '#FFFFFF'
+                          ? 'bg-slate-900 text-white border-blue-500'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      Putih
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLegendEditor((prev) =>
+                          prev ? { ...prev, item: { ...prev.item, textColor: '#0F172A' } } : null
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        legendEditor.item.textColor === '#0F172A'
+                          ? 'bg-white text-slate-900 border-blue-500'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      Hitam
+                    </button>
+                    <input
+                      type="color"
+                      value={legendEditor.item.textColor}
+                      onChange={(e) =>
+                        setLegendEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                item: { ...prev.item, textColor: e.target.value.toUpperCase() },
+                              }
+                            : null
+                        )
+                      }
+                      className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900/70">
+              {legendEditor.index !== null && shiftLegend.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteLegendItem(legendEditor.index!)}
+                  className="px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLegendEditor(null)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Simpan Warna
+                </button>
+              </div>
             </div>
           </form>
         </div>

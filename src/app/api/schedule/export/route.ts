@@ -5,8 +5,10 @@ import {
   buildScheduleColumns,
   formatMonthTitleID,
   getShiftMeta,
+  parseShiftLegendSetting,
   type MonthlyScheduleData,
   type ScheduleDayColumn,
+  type ShiftCodeMeta,
 } from '@/lib/schedule/types';
 
 function styleHeaderCell(cell: ExcelJS.Cell, bgHex: string, fontHex = 'FFFFFF', bold = true) {
@@ -36,11 +38,13 @@ function addSectionTable(
   cols: ScheduleDayColumn[],
   rows: MonthlyScheduleData['magangRows'],
   yearMonth: string,
-  mode: 'magang' | 'freelance'
+  mode: 'magang' | 'freelance',
+  shiftLegend?: ShiftCodeMeta[]
 ): number {
   let r = startRow;
   const totalSummaryCols = 3;
-  const lastColIdx = 3 + cols.length + totalSummaryCols;
+  const dateStartCol = 3;
+  const lastColIdx = 2 + cols.length + totalSummaryCols;
 
   // Banner judul section
   ws.mergeCells(r, 1, r, lastColIdx);
@@ -51,39 +55,26 @@ function addSectionTable(
   ws.getRow(r).height = 24;
   r++;
 
-  // Header baris 1 (No, Nama, Wilayah/Fungsi + Prev Month + Current Month + Summary headers)
+  // Header baris 1 (No, Nama + Current Month + Summary headers)
   const hRow1 = r;
   const hRow2 = r + 1;
   const hRow3 = r + 2;
 
   ws.mergeCells(hRow1, 1, hRow3, 1);
   ws.mergeCells(hRow1, 2, hRow3, 2);
-  ws.mergeCells(hRow1, 3, hRow3, 3);
   ws.getCell(hRow1, 1).value = 'No';
   ws.getCell(hRow1, 2).value = 'Nama';
-  ws.getCell(hRow1, 3).value = 'Wilayah / Fungsi';
   styleHeaderCell(ws.getCell(hRow1, 1), 'E2E8F0', '0F172A', true);
   styleHeaderCell(ws.getCell(hRow1, 2), 'E2E8F0', '0F172A', true);
-  styleHeaderCell(ws.getCell(hRow1, 3), 'E2E8F0', '0F172A', true);
 
-  const prevCols = cols.filter((c) => c.isPrevMonthOverflow);
-  const currCols = cols.filter((c) => !c.isPrevMonthOverflow);
-
-  if (prevCols.length > 0) {
-    ws.mergeCells(hRow1, 4, hRow1, 3 + prevCols.length);
-    const prevHeader = ws.getCell(hRow1, 4);
-    prevHeader.value = prevCols[0].monthLabel;
-    styleHeaderCell(prevHeader, '94A3B8', 'FFFFFF', true);
-  }
-  if (currCols.length > 0) {
-    const startCurr = 4 + prevCols.length;
-    ws.mergeCells(hRow1, startCurr, hRow1, startCurr + currCols.length - 1);
-    const currHeader = ws.getCell(hRow1, startCurr);
-    currHeader.value = currCols[0].monthLabel;
+  if (cols.length > 0) {
+    ws.mergeCells(hRow1, dateStartCol, hRow1, dateStartCol + cols.length - 1);
+    const currHeader = ws.getCell(hRow1, dateStartCol);
+    currHeader.value = formatMonthTitleID(yearMonth).toUpperCase();
     styleHeaderCell(currHeader, '3B82F6', 'FFFFFF', true);
   }
 
-  const summaryStart = 4 + cols.length;
+  const summaryStart = dateStartCol + cols.length;
   const summaryTitles =
     mode === 'magang'
       ? ['M2', 'Q2', 'Total']
@@ -97,7 +88,7 @@ function addSectionTable(
   });
 
   cols.forEach((col, i) => {
-    const colIdx = 4 + i;
+    const colIdx = dateStartCol + i;
     const dayCell = ws.getCell(hRow2, colIdx);
     dayCell.value = col.shortDay;
     styleHeaderCell(dayCell, col.isRedDate ? 'FEE2E2' : 'F1F5F9', '0F172A', false);
@@ -118,14 +109,11 @@ function addSectionTable(
   rows.forEach((member, idx) => {
     const noCell = ws.getCell(r, 1);
     const nameCell = ws.getCell(r, 2);
-    const roleCell = ws.getCell(r, 3);
     noCell.value = idx + 1;
     nameCell.value = member.name;
-    roleCell.value = member.roleOrArea;
     styleHeaderCell(noCell, 'FFFFFF', '0F172A', false);
     styleHeaderCell(nameCell, 'FFFFFF', '0F172A', true);
     nameCell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
-    styleHeaderCell(roleCell, 'FFFFFF', '334155', false);
 
     let m2Count = 0;
     let q2Count = 0;
@@ -134,11 +122,11 @@ function addSectionTable(
     let weekdayWorkDays = 0;
 
     cols.forEach((col, i) => {
-      const colIdx = 4 + i;
+      const colIdx = dateStartCol + i;
       const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
       const cell = ws.getCell(r, colIdx);
       cell.value = code;
-      const meta = getShiftMeta(code);
+      const meta = getShiftMeta(code, shiftLegend);
       if (meta) {
         styleHeaderCell(cell, meta.excelFillHex, meta.excelFontHex, true);
       } else {
@@ -196,7 +184,7 @@ function addSectionTable(
         ];
 
   for (const f of footerDefs) {
-    ws.mergeCells(r, 1, r, 3);
+    ws.mergeCells(r, 1, r, 2);
     const labelCell = ws.getCell(r, 1);
     labelCell.value = f.label;
     styleHeaderCell(labelCell, 'F1F5F9', '334155', true);
@@ -208,7 +196,7 @@ function addSectionTable(
         const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
         if (f.match(code)) count++;
       }
-      const c = ws.getCell(r, 4 + i);
+      const c = ws.getCell(r, dateStartCol + i);
       c.value = count > 0 ? count : '';
       styleHeaderCell(c, 'F8FAFC', '0F172A', false);
     });
@@ -229,31 +217,31 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Tidak memiliki akses ke Schedule.' }, { status: 403 });
     }
 
-    const body = (await request.json()) as MonthlyScheduleData;
+    const body = (await request.json()) as MonthlyScheduleData & { shiftLegend?: unknown };
     if (!body?.month || !/^\d{4}-\d{2}$/.test(body.month)) {
       return NextResponse.json({ error: 'Format bulan tidak valid.' }, { status: 400 });
     }
 
-    const cols = buildScheduleColumns(body.month, body.redDates || [], true);
+    const customLegend = body.shiftLegend ? parseShiftLegendSetting(body.shiftLegend) : undefined;
+    const cols = buildScheduleColumns(body.month, body.redDates || [], false);
 
     const wb = new ExcelJS.Workbook();
     wb.creator = 'Absen Piket ICONNET';
     const ws = wb.addWorksheet('Jadwal', {
-      views: [{ state: 'frozen', xSplit: 3, ySplit: 0 }],
+      views: [{ state: 'frozen', xSplit: 2, ySplit: 0 }],
     });
 
     // Set column widths
     ws.getColumn(1).width = 5;
     ws.getColumn(2).width = 18;
-    ws.getColumn(3).width = 16;
     for (let i = 0; i < cols.length; i++) {
-      ws.getColumn(4 + i).width = 6.5;
+      ws.getColumn(3 + i).width = 6.5;
     }
     for (let i = 0; i < 3; i++) {
-      ws.getColumn(4 + cols.length + i).width = 14;
+      ws.getColumn(3 + cols.length + i).width = 14;
     }
 
-    ws.mergeCells(1, 1, 1, 3 + cols.length + 3);
+    ws.mergeCells(1, 1, 1, 2 + cols.length + 3);
     const titleCell = ws.getCell(1, 1);
     titleCell.value = `SCHEDULE OPERASIONAL ${formatMonthTitleID(body.month).toUpperCase()} — PIKET MAGANG & FREELANCE`;
     titleCell.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
@@ -267,7 +255,8 @@ export async function POST(request: NextRequest) {
       cols,
       body.magangRows || [],
       body.month,
-      'magang'
+      'magang',
+      customLegend
     );
 
     nextRow += 1;
@@ -279,7 +268,8 @@ export async function POST(request: NextRequest) {
       cols,
       body.freelanceRows || [],
       body.month,
-      'freelance'
+      'freelance',
+      customLegend
     );
 
     const buffer = await wb.xlsx.writeBuffer();
