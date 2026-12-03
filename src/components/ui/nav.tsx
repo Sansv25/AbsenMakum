@@ -26,6 +26,7 @@ import {
   Clock,
   Briefcase,
   LayoutGrid,
+  CalendarDays,
 } from 'lucide-react';
 import { logout } from '@/app/(auth)/login/actions';
 import type { AppRole } from '@/lib/supabase/types';
@@ -158,6 +159,11 @@ function getNavigationSections(
         href: '/riwayat',
         label: 'Riwayat Absen Piket',
         icon: History,
+      },
+      {
+        href: '/schedule',
+        label: 'Schedule',
+        icon: CalendarDays,
       }
     );
   }
