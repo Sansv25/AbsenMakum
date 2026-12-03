@@ -533,59 +533,70 @@ export function ScheduleBoard({
     let transferNotice: string | null = null;
 
     if (code && code !== 'L') {
-      // 1. Tolak jika dalam satu kali pilih ada >= 2 orang pada tanggal & tabel yang sama
-      const pickedPerDate = new Map<string, { dateStr: string; memberIds: Set<string> }>();
+      // 1. Tolak jika dalam satu kali pilih ada >= 2 orang pada tanggal yang sama (gabungan Magang + Freelance)
+      const pickedPerDate = new Map<string, { dateStr: string; memberKeys: Set<string> }>();
       for (const t of targets) {
-        const dateKey = `${t.section}::${t.dateStr}`;
-        if (!pickedPerDate.has(dateKey)) {
-          pickedPerDate.set(dateKey, { dateStr: t.dateStr, memberIds: new Set() });
+        if (!pickedPerDate.has(t.dateStr)) {
+          pickedPerDate.set(t.dateStr, { dateStr: t.dateStr, memberKeys: new Set() });
         }
-        pickedPerDate.get(dateKey)!.memberIds.add(t.memberId);
+        pickedPerDate.get(t.dateStr)!.memberKeys.add(`${t.section}::${t.memberId}`);
       }
       for (const entry of pickedPerDate.values()) {
-        if (entry.memberIds.size > 1) {
+        if (entry.memberKeys.size > 1) {
           setErrorMsg(
-            `Aturan jadwal: tugas ${code} hanya boleh diisi 1 orang per hari (terpilih lebih dari 1 orang di tanggal ${entry.dateStr}).`
+            `Aturan jadwal: tugas ${code} hanya boleh diisi 1 orang per hari gabungan Magang & Freelance (terpilih lebih dari 1 orang di tanggal ${entry.dateStr}).`
           );
           return;
         }
       }
 
-      // 2. Cek apakah di tanggal tersebut sudah ada orang lain yang memegang tugas yang sama
-      const conflicts: Array<{ target: ActiveCellTarget; owner: ScheduleMember }> = [];
+      // 2. Cek apakah di tanggal tersebut sudah ada orang lain (Magang atau Freelance) yang memegang tugas yang sama
+      const conflicts: Array<{
+        target: ActiveCellTarget;
+        owner: ScheduleMember;
+        ownerSection: 'magang' | 'freelance';
+      }> = [];
       for (const t of targets) {
-        const sectionRows = t.section === 'magang' ? data.magangRows : data.freelanceRows;
-        const owner = sectionRows.find(
-          (r) =>
-            r.id !== t.memberId && (r.cells[t.dateStr] || '').trim().toUpperCase() === code
+        const combinedRows: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
+          ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
+          ...data.freelanceRows.map((row) => ({ section: 'freelance' as const, row })),
+        ];
+        const found = combinedRows.find(
+          (item) =>
+            !(item.section === t.section && item.row.id === t.memberId) &&
+            (item.row.cells[t.dateStr] || '').trim().toUpperCase() === code
         );
-        if (owner) {
-          conflicts.push({ target: t, owner });
+        if (found) {
+          conflicts.push({ target: t, owner: found.row, ownerSection: found.section });
         }
       }
 
       if (conflicts.length > 0) {
         if (targets.length === 1) {
-          const { target, owner } = conflicts[0];
+          const { target, owner, ownerSection } = conflicts[0];
+          const ownerLabel =
+            ownerSection !== target.section
+              ? `${owner.name} (${ownerSection === 'magang' ? 'Magang' : 'Freelance'})`
+              : owner.name;
           const ok = await showConfirm(
             `Pindahkan tugas ${code}?`,
-            `Di tanggal ${target.dateStr}, tugas ${code} sudah diisi oleh ${owner.name}. Setiap tugas hanya boleh 1 orang per hari — pindahkan ke ${target.memberName}?`,
+            `Di tanggal ${target.dateStr}, tugas ${code} sudah diisi oleh ${ownerLabel}. Jadwal Magang & Freelance digabung (maks 1 orang per tugas per hari) — pindahkan ke ${target.memberName}?`,
             'Ya, Pindahkan'
           );
           if (!ok) return;
 
           const clearMap =
-            target.section === 'magang' ? clearUpdatesMagang : clearUpdatesFreelance;
+            ownerSection === 'magang' ? clearUpdatesMagang : clearUpdatesFreelance;
           if (!clearMap.has(owner.id)) clearMap.set(owner.id, new Set());
           clearMap.get(owner.id)!.add(target.dateStr);
-          transferNotice = `Tugas ${code} (${target.dateStr.slice(-2)}): ${owner.name} -> ${target.memberName}`;
+          transferNotice = `Tugas ${code} (${target.dateStr.slice(-2)}): ${ownerLabel} -> ${target.memberName}`;
         } else {
           const preview = conflicts
             .slice(0, 3)
             .map((c) => `${c.target.dateStr.slice(-2)} (${c.owner.name})`)
             .join(', ');
           setErrorMsg(
-            `Aturan jadwal: tugas ${code} hanya boleh 1 orang per hari. Sudah terisi di tanggal ${preview}.`
+            `Aturan jadwal: tugas ${code} hanya boleh 1 orang per hari (gabungan Magang & Freelance). Sudah terisi di tanggal ${preview}.`
           );
           return;
         }
@@ -870,29 +881,83 @@ export function ScheduleBoard({
   const filteredMagang = filterMembers(data.magangRows);
   const filteredFreelance = filterMembers(data.freelanceRows);
 
+  // Gabungan Magang + Freelance untuk cek duplikat tugas & kelengkapan kerja harian
+  const duplicateCellKeys = new Set<string>();
+  const incompleteDays: Array<{
+    dateStr: string;
+    dayNum: number;
+    shortDay: string;
+    isRedDate: boolean;
+    missingJobs: string[];
+    duplicates: Array<{ code: string; owners: string[] }>;
+    filledSummary: Array<{ name: string; code: string }>;
+  }> = [];
+
+  {
+    const combinedMembers: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
+      ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
+      ...data.freelanceRows.map((row) => ({ section: 'freelance' as const, row })),
+    ];
+
+    for (const col of columns) {
+      let hasMarketer = false;
+      let hasQontak = false;
+      let hasTicket = false;
+      const holdersByCode = new Map<string, Array<{ key: string; name: string }>>();
+      const filledSummary: Array<{ name: string; code: string }> = [];
+
+      for (const item of combinedMembers) {
+        const c = (item.row.cells[col.dateStr] || '').trim().toUpperCase();
+        if (!c || c === 'L') continue;
+
+        filledSummary.push({ name: item.row.name, code: c });
+        const meta = getShiftMeta(c, shiftLegend);
+        const cat = meta?.category;
+        if (cat === 'marketer' || (cat === 'other' && c.startsWith('M'))) hasMarketer = true;
+        else if (cat === 'qontak' || (cat === 'other' && c.startsWith('Q'))) hasQontak = true;
+        else if (cat === 'ticket' || (cat === 'other' && c.startsWith('T'))) hasTicket = true;
+
+        if (!holdersByCode.has(c)) holdersByCode.set(c, []);
+        holdersByCode.get(c)!.push({
+          key: makeCellKey(item.section, item.row.id, col.dateStr),
+          name: item.row.name,
+        });
+      }
+
+      const duplicates: Array<{ code: string; owners: string[] }> = [];
+      for (const [codeVal, holders] of holdersByCode.entries()) {
+        if (holders.length > 1) {
+          duplicates.push({ code: codeVal, owners: holders.map((h) => h.name) });
+          for (const h of holders) {
+            duplicateCellKeys.add(h.key);
+          }
+        }
+      }
+
+      const missingJobs: string[] = [];
+      if (!hasMarketer) missingJobs.push('Marketer');
+      if (!hasQontak) missingJobs.push('Qontak');
+      if (!hasTicket) missingJobs.push('Ticket');
+
+      if (missingJobs.length > 0 || duplicates.length > 0) {
+        incompleteDays.push({
+          dateStr: col.dateStr,
+          dayNum: col.dayNum,
+          shortDay: col.shortDay,
+          isRedDate: col.isRedDate,
+          missingJobs,
+          duplicates,
+          filledSummary,
+        });
+      }
+    }
+  }
+
   const renderMatrixTable = (
     section: 'magang' | 'freelance',
     title: string,
     rows: ScheduleMember[]
   ) => {
-    const sectionAllRows = section === 'magang' ? data.magangRows : data.freelanceRows;
-    const duplicateCellKeys = new Set<string>();
-    for (const col of columns) {
-      const holdersByCode = new Map<string, string[]>();
-      for (const r of sectionAllRows) {
-        const c = (r.cells[col.dateStr] || '').trim().toUpperCase();
-        if (!c || c === 'L') continue;
-        if (!holdersByCode.has(c)) holdersByCode.set(c, []);
-        holdersByCode.get(c)!.push(r.id);
-      }
-      for (const holderIds of holdersByCode.values()) {
-        if (holderIds.length > 1) {
-          for (const id of holderIds) {
-            duplicateCellKeys.add(makeCellKey(section, id, col.dateStr));
-          }
-        }
-      }
-    }
 
     const footerConfigs =
       section === 'magang'
@@ -1090,6 +1155,7 @@ export function ScheduleBoard({
                   return (
                     <th
                       key={`num-${section}-${col.dateStr}`}
+                      data-schedule-col={col.dateStr}
                       onClick={() => handleToggleRedDate(col.dateStr)}
                       title={
                         editUnlocked
@@ -1834,6 +1900,87 @@ export function ScheduleBoard({
         </div>
       </div>
 
+      {/* List Hari yang Belum Lengkap Kerjaannya (Gabungan Magang & Freelance) */}
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <CalendarDays className="w-3.5 h-3.5 text-amber-500" />
+              <span>Hari yang Belum Lengkap Kerjaannya</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Cek gabungan jadwal Magang &amp; Freelance tiap tanggal (minimal 1 Marketer, 1 Qontak, 1 Ticket).
+            </p>
+          </div>
+
+          {incompleteDays.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+              <Check className="w-3.5 h-3.5" />
+              <span>Semua {columns.length} hari lengkap &amp; tidak ada duplikat</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{incompleteDays.length} hari perlu dilengkapi / dicek</span>
+            </span>
+          )}
+        </div>
+
+        {incompleteDays.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            {incompleteDays.map((item) => (
+              <button
+                key={`incomplete-${item.dateStr}`}
+                type="button"
+                onClick={() => {
+                  const th = document.querySelector(`[data-schedule-col="${item.dateStr}"]`);
+                  th?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                  setHoveredCell({ section: 'magang', rowIdx: -1, dateStr: item.dateStr });
+                }}
+                title={`Klik untuk sorot tanggal ${item.dateStr} di tabel`}
+                className="text-left p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 hover:border-amber-400 dark:hover:border-amber-600 transition space-y-2 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-white capitalize">
+                    {item.shortDay}, {item.dayNum} {formatMonthTitleID(selectedMonth)}
+                  </span>
+                  {item.isRedDate && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[9px] font-bold uppercase">
+                      Libur/Merah
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {item.missingJobs.map((job) => (
+                    <span
+                      key={job}
+                      className="px-2 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] font-bold"
+                    >
+                      Belum ada {job}
+                    </span>
+                  ))}
+                  {item.duplicates.map((dup) => (
+                    <span
+                      key={`dup-${dup.code}`}
+                      className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[10px] font-bold"
+                    >
+                      Duplikat {dup.code}: {dup.owners.join(', ')}
+                    </span>
+                  ))}
+                </div>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {item.filledSummary.length > 0
+                    ? `Terisi: ${item.filledSummary.map((f) => `${f.name} (${f.code})`).join(', ')}`
+                    : 'Belum ada yang dijadwalkan'}
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Floating Action Bar saat Multi-Select Aktif */}
       {editUnlocked && selectedList.length > 0 && pickerTargets.length === 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-2xl bg-slate-900 dark:bg-slate-800 text-white border border-amber-400/60 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -1935,13 +2082,21 @@ export function ScheduleBoard({
                   const singleTarget = pickerTargets.length === 1 ? pickerTargets[0] : null;
                   const takenOwners = new Map<string, string>();
                   if (singleTarget) {
-                    const sectionRows =
-                      singleTarget.section === 'magang' ? data.magangRows : data.freelanceRows;
-                    for (const r of sectionRows) {
-                      if (r.id === singleTarget.memberId) continue;
-                      const c = (r.cells[singleTarget.dateStr] || '').trim().toUpperCase();
+                    const combinedRows: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
+                      ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
+                      ...data.freelanceRows.map((row) => ({ section: 'freelance' as const, row })),
+                    ];
+                    for (const item of combinedRows) {
+                      if (item.section === singleTarget.section && item.row.id === singleTarget.memberId) {
+                        continue;
+                      }
+                      const c = (item.row.cells[singleTarget.dateStr] || '').trim().toUpperCase();
                       if (c && c !== 'L' && !takenOwners.has(c)) {
-                        takenOwners.set(c, r.name);
+                        const label =
+                          item.section !== singleTarget.section
+                            ? `${item.row.name} (${item.section === 'magang' ? 'Magang' : 'Freelance'})`
+                            : item.row.name;
+                        takenOwners.set(c, label);
                       }
                     }
                   }
