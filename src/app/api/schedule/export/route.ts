@@ -42,7 +42,7 @@ function addSectionTable(
   shiftLegend?: ShiftCodeMeta[]
 ): number {
   let r = startRow;
-  const totalSummaryCols = 3;
+  const totalSummaryCols = mode === 'magang' ? 4 : 3;
   const dateStartCol = 3;
   const lastColIdx = 2 + cols.length + totalSummaryCols;
 
@@ -77,7 +77,7 @@ function addSectionTable(
   const summaryStart = dateStartCol + cols.length;
   const summaryTitles =
     mode === 'magang'
-      ? ['M2', 'Q2', 'Total']
+      ? ['M2', 'Q2', 'T2', 'Total']
       : ['Total Hari', 'Akhir Pekan / Libur', 'Hari Kerja'];
 
   summaryTitles.forEach((title, idx) => {
@@ -121,6 +121,7 @@ function addSectionTable(
 
     let m2Count = 0;
     let q2Count = 0;
+    let t2Count = 0;
     let totalWorkDays = 0;
     let weekendOrRedDays = 0;
     let weekdayWorkDays = 0;
@@ -140,6 +141,7 @@ function addSectionTable(
       if (col.dateStr.startsWith(`${yearMonth}-`) && code) {
         if (code === 'M2') m2Count++;
         if (code === 'Q2') q2Count++;
+        if (code === 'T2') t2Count++;
         if (code !== 'L') {
           totalWorkDays++;
           if (col.isRedDate) weekendOrRedDays++;
@@ -150,7 +152,7 @@ function addSectionTable(
 
     const summaryVals =
       mode === 'magang'
-        ? [m2Count, q2Count, m2Count + q2Count]
+        ? [m2Count, q2Count, t2Count, m2Count + q2Count + t2Count]
         : [totalWorkDays, weekendOrRedDays, weekdayWorkDays];
 
     summaryVals.forEach((val, idx2) => {
@@ -174,6 +176,10 @@ function addSectionTable(
           {
             label: 'Jumlah Q2 (Piket Qontak) per hari',
             match: (code: string) => code === 'Q2',
+          },
+          {
+            label: 'Jumlah T2 (Piket Ticket) per hari',
+            match: (code: string) => code === 'T2',
           },
         ]
       : [
@@ -241,11 +247,11 @@ export async function POST(request: NextRequest) {
     for (let i = 0; i < cols.length; i++) {
       ws.getColumn(3 + i).width = 6.5;
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       ws.getColumn(3 + cols.length + i).width = 14;
     }
 
-    ws.mergeCells(1, 1, 1, 2 + cols.length + 3);
+    ws.mergeCells(1, 1, 1, 2 + cols.length + 4);
     const titleCell = ws.getCell(1, 1);
     titleCell.value = `SCHEDULE OPERASIONAL ${formatMonthTitleID(body.month).toUpperCase()} — PIKET MAGANG & FREELANCE`;
     titleCell.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };

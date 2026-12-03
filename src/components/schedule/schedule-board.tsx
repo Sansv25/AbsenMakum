@@ -958,6 +958,7 @@ export function ScheduleBoard({
     title: string,
     rows: ScheduleMember[]
   ) => {
+    const summaryColCount = section === 'magang' ? 4 : 3;
 
     const footerConfigs =
       section === 'magang'
@@ -1084,6 +1085,12 @@ export function ScheduleBoard({
                     </th>
                     <th
                       rowSpan={3}
+                      className="border border-slate-200 dark:border-slate-700 px-2 py-1 min-w-[44px] text-center font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200"
+                    >
+                      T2
+                    </th>
+                    <th
+                      rowSpan={3}
                       className="border border-slate-200 dark:border-slate-700 px-2 py-1 min-w-[48px] text-center font-bold bg-slate-200/70 dark:bg-slate-800"
                     >
                       Total
@@ -1185,7 +1192,7 @@ export function ScheduleBoard({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={2 + columns.length + 3 + (editUnlocked ? 1 : 0)}
+                    colSpan={2 + columns.length + summaryColCount + (editUnlocked ? 1 : 0)}
                     className="p-6 text-center text-xs text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-800"
                   >
                     Tidak ada anggota yang cocok dengan pencarian.
@@ -1195,6 +1202,7 @@ export function ScheduleBoard({
                 rows.map((member, idx) => {
                   let m2Count = 0;
                   let q2Count = 0;
+                  let t2Count = 0;
                   let totalWorkDays = 0;
                   let weekendOrRedDays = 0;
                   let weekdayWorkDays = 0;
@@ -1204,6 +1212,7 @@ export function ScheduleBoard({
                     if (col.dateStr.startsWith(`${selectedMonth}-`) && code) {
                       if (code === 'M2') m2Count++;
                       if (code === 'Q2') q2Count++;
+                      if (code === 'T2') t2Count++;
                       if (code !== 'L') {
                         totalWorkDays++;
                         if (col.isRedDate) weekendOrRedDays++;
@@ -1495,11 +1504,19 @@ export function ScheduleBoard({
                           </td>
                           <td
                             onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                            className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-bold bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-200 ${
+                              isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
+                            }`}
+                          >
+                            {t2Count}
+                          </td>
+                          <td
+                            onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
                             className={`border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-black bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white ${
                               isHoveredRow ? 'ring-1 ring-inset ring-sky-400/35' : ''
                             }`}
                           >
-                            {m2Count + q2Count}
+                            {m2Count + q2Count + t2Count}
                           </td>
                         </>
                       ) : (
@@ -1601,7 +1618,7 @@ export function ScheduleBoard({
                       </td>
                     );
                   })}
-                  <td colSpan={3 + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
+                  <td colSpan={summaryColCount + (editUnlocked ? 1 : 0)} className="border border-slate-200 dark:border-slate-700" />
                 </tr>
               ))}
             </tfoot>
