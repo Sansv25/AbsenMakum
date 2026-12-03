@@ -28,6 +28,21 @@ export interface ShiftCodeMeta {
 }
 
 export const SHIFT_LEGEND_SETTING_KEY = 'piket_schedule_shift_legend';
+export const SCHEDULE_ROSTER_SETTING_KEY = 'piket_schedule_roster';
+
+export interface ScheduleRosterMember {
+  id: string;
+  name: string;
+  roleOrArea: string;
+  nameBgColor?: string;
+  nameTextColor?: string;
+}
+
+export interface ScheduleRosterSetting {
+  magangRoster: ScheduleRosterMember[];
+  freelanceRoster: ScheduleRosterMember[];
+  updatedAt?: string;
+}
 
 export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
@@ -287,4 +302,128 @@ export function buildScheduleColumns(
 
 export function getScheduleSettingKey(yearMonth: string): string {
   return `piket_schedule_${yearMonth}`;
+}
+
+function toRosterMember(m: ScheduleMember): ScheduleRosterMember {
+  const entry: ScheduleRosterMember = {
+    id: String(m.id || '').trim() || `member-${m.name.toLowerCase().replace(/\s+/g, '_')}`,
+    name: String(m.name || '').trim(),
+    roleOrArea: String(m.roleOrArea || '').trim(),
+  };
+  if (m.nameBgColor) {
+    entry.nameBgColor = normalizeHex(m.nameBgColor, m.nameBgColor);
+    entry.nameTextColor = normalizeHex(m.nameTextColor, '#FFFFFF');
+  }
+  return entry;
+}
+
+/** Extracts persistent team roster (order, names, group colors) without monthly shift cells. */
+export function extractRosterFromSchedule(
+  data: Pick<MonthlyScheduleData, 'magangRows' | 'freelanceRows'>
+): ScheduleRosterSetting {
+  return {
+    magangRoster: (data.magangRows || []).filter((m) => m?.name?.trim()).map(toRosterMember),
+    freelanceRoster: (data.freelanceRows || []).filter((m) => m?.name?.trim()).map(toRosterMember),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function parseRosterList(raw: unknown): ScheduleRosterMember[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ScheduleRosterMember[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name || '').trim();
+    if (!name) continue;
+    const id = String(obj.id || '').trim() || `member-${name.toLowerCase().replace(/\s+/g, '_')}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const entry: ScheduleRosterMember = {
+      id,
+      name,
+      roleOrArea: String(obj.roleOrArea || '').trim(),
+    };
+    const bgRaw = String(obj.nameBgColor || '').trim();
+    if (bgRaw) {
+      entry.nameBgColor = normalizeHex(bgRaw, bgRaw);
+      entry.nameTextColor = normalizeHex(obj.nameTextColor, '#FFFFFF');
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+export function parseRosterSetting(raw: unknown): ScheduleRosterSetting | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const magangRoster = parseRosterList(obj.magangRoster);
+  const freelanceRoster = parseRosterList(obj.freelanceRoster);
+  if (magangRoster.length === 0 && freelanceRoster.length === 0) return null;
+  return {
+    magangRoster,
+    freelanceRoster,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+  };
+}
+
+/** Merges global roster order & group colors into a month's rows while preserving monthly shift cells. */
+export function applyRosterToMonthRows(
+  rosterList: ScheduleRosterMember[],
+  monthRows: ScheduleMember[]
+): ScheduleMember[] {
+  if (!Array.isArray(rosterList) || rosterList.length === 0) return monthRows;
+
+  const byId = new Map<string, ScheduleMember>();
+  const byName = new Map<string, ScheduleMember>();
+  for (const r of monthRows) {
+    if (r.id) byId.set(r.id, r);
+    const norm = r.name.trim().toLowerCase();
+    if (norm && !byName.has(norm)) byName.set(norm, r);
+  }
+
+  const matchedIds = new Set<string>();
+  const merged: ScheduleMember[] = rosterList.map((rm) => {
+    const existing = byId.get(rm.id) || byName.get(rm.name.trim().toLowerCase());
+    if (existing) matchedIds.add(existing.id);
+    return {
+      id: rm.id,
+      name: rm.name,
+      roleOrArea: rm.roleOrArea || existing?.roleOrArea || '',
+      cells: existing?.cells ? { ...existing.cells } : {},
+      nameBgColor: rm.nameBgColor,
+      nameTextColor: rm.nameBgColor ? rm.nameTextColor || '#FFFFFF' : undefined,
+    };
+  });
+
+  // Preserve legacy month rows that actually have assigned shift cells
+  for (const r of monthRows) {
+    if (matchedIds.has(r.id)) continue;
+    const hasAnyCell = Object.values(r.cells || {}).some((v) => String(v || '').trim() !== '');
+    if (hasAnyCell) {
+      merged.push(r);
+    }
+  }
+
+  return merged;
+}
+
+/** Applies a global roster setting to both sections of a monthly schedule. */
+export function mergeScheduleWithRoster(
+  schedule: MonthlyScheduleData,
+  roster: ScheduleRosterSetting | null | undefined
+): MonthlyScheduleData {
+  if (!roster) return schedule;
+  return {
+    ...schedule,
+    magangRows:
+      roster.magangRoster.length > 0
+        ? applyRosterToMonthRows(roster.magangRoster, schedule.magangRows)
+        : schedule.magangRows,
+    freelanceRows:
+      roster.freelanceRoster.length > 0
+        ? applyRosterToMonthRows(roster.freelanceRoster, schedule.freelanceRows)
+        : schedule.freelanceRows,
+  };
 }

@@ -27,15 +27,20 @@ import { createClient } from '@/lib/supabase/client';
 import {
   MonthlyScheduleData,
   ScheduleMember,
+  ScheduleRosterSetting,
+  SCHEDULE_ROSTER_SETTING_KEY,
   ShiftCodeMeta,
   SHIFT_OPTIONS,
   SHIFT_LEGEND_SETTING_KEY,
   buildScheduleColumns,
+  extractRosterFromSchedule,
   formatMonthTitleID,
   getNextYearMonth,
   getPrevYearMonth,
   getScheduleSettingKey,
   getShiftMeta,
+  mergeScheduleWithRoster,
+  parseRosterSetting,
   parseShiftLegendSetting,
 } from '@/lib/schedule/types';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
@@ -73,6 +78,8 @@ export function ScheduleBoard({
 
   // Filters & view controls
   const [editUnlocked, setEditUnlocked] = useState(canEdit);
+  const editUnlockedRef = useRef(editUnlocked);
+  editUnlockedRef.current = editUnlocked;
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [sectionFilter, setSectionFilter] = useState<'all' | 'magang' | 'freelance'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -131,6 +138,7 @@ export function ScheduleBoard({
 
   // Excel import/export state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rosterRef = useRef<ScheduleRosterSetting | null>(null);
   const [importingExcel, setImportingExcel] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
@@ -140,31 +148,83 @@ export function ScheduleBoard({
     try {
       const supabase = createClient();
       const key = getScheduleSettingKey(ym);
-      const { data: row, error } = await supabase
+      const { data: settingsRows, error } = await supabase
         .from('ticketing_settings')
-        .select('value')
-        .eq('key', key)
-        .maybeSingle();
+        .select('key, value')
+        .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY]);
 
       if (error) throw new Error(error.message);
 
-      if (row?.value && typeof row.value === 'object') {
-        const parsed = row.value as Partial<MonthlyScheduleData>;
-        const fallback = createDefaultScheduleForMonth(ym);
-        setData({
-          month: ym,
-          redDates: Array.isArray(parsed.redDates) ? parsed.redDates : fallback.redDates,
-          magangRows: Array.isArray(parsed.magangRows) ? parsed.magangRows : fallback.magangRows,
-          freelanceRows: Array.isArray(parsed.freelanceRows) ? parsed.freelanceRows : fallback.freelanceRows,
-          updatedAt: parsed.updatedAt,
-          updatedBy: parsed.updatedBy,
-        });
-      } else {
-        setData(createDefaultScheduleForMonth(ym));
+      const monthRow = settingsRows?.find((r) => r.key === key);
+      const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
+
+      const fallback = createDefaultScheduleForMonth(ym);
+      const parsedMonth =
+        monthRow?.value && typeof monthRow.value === 'object'
+          ? (monthRow.value as Partial<MonthlyScheduleData>)
+          : null;
+
+      const baseData: MonthlyScheduleData = parsedMonth
+        ? {
+            month: ym,
+            redDates: Array.isArray(parsedMonth.redDates)
+              ? parsedMonth.redDates
+              : fallback.redDates,
+            magangRows: Array.isArray(parsedMonth.magangRows)
+              ? parsedMonth.magangRows
+              : fallback.magangRows,
+            freelanceRows: Array.isArray(parsedMonth.freelanceRows)
+              ? parsedMonth.freelanceRows
+              : fallback.freelanceRows,
+            updatedAt: parsedMonth.updatedAt,
+            updatedBy: parsedMonth.updatedBy,
+          }
+        : fallback;
+
+      let activeRoster = parseRosterSetting(rosterRow?.value) || rosterRef.current;
+
+      // Backfill global roster once from existing saved month if piket_schedule_roster is not in DB yet
+      if (!activeRoster) {
+        if (parsedMonth) {
+          activeRoster = extractRosterFromSchedule(baseData);
+        } else {
+          const { data: latestSaved } = await supabase
+            .from('ticketing_settings')
+            .select('value')
+            .like('key', 'piket_schedule_20%')
+            .order('updated_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          const latestVal = latestSaved?.value as Partial<MonthlyScheduleData> | undefined;
+          if (latestVal && (Array.isArray(latestVal.magangRows) || Array.isArray(latestVal.freelanceRows))) {
+            activeRoster = extractRosterFromSchedule({
+              magangRows: Array.isArray(latestVal.magangRows) ? latestVal.magangRows : [],
+              freelanceRows: Array.isArray(latestVal.freelanceRows) ? latestVal.freelanceRows : [],
+            });
+          }
+        }
+
+        if (activeRoster && !rosterRow?.value && editUnlockedRef.current) {
+          supabase
+            .from('ticketing_settings')
+            .upsert({
+              key: SCHEDULE_ROSTER_SETTING_KEY,
+              value: activeRoster,
+              updated_at: new Date().toISOString(),
+            })
+            .then(() => {});
+        }
       }
+
+      if (activeRoster) {
+        rosterRef.current = activeRoster;
+      }
+
+      setData(mergeScheduleWithRoster(baseData, activeRoster));
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat jadwal bulan ini');
-      setData(createDefaultScheduleForMonth(ym));
+      setData(mergeScheduleWithRoster(createDefaultScheduleForMonth(ym), rosterRef.current));
     } finally {
       setLoading(false);
     }
@@ -191,14 +251,19 @@ export function ScheduleBoard({
           if (val && typeof val === 'object') {
             setData((prev) => {
               if (val.updatedAt && val.updatedAt === prev.updatedAt) return prev;
-              return {
-                month: selectedMonth,
-                redDates: Array.isArray(val.redDates) ? val.redDates : prev.redDates,
-                magangRows: Array.isArray(val.magangRows) ? val.magangRows : prev.magangRows,
-                freelanceRows: Array.isArray(val.freelanceRows) ? val.freelanceRows : prev.freelanceRows,
-                updatedAt: val.updatedAt,
-                updatedBy: val.updatedBy,
-              };
+              return mergeScheduleWithRoster(
+                {
+                  month: selectedMonth,
+                  redDates: Array.isArray(val.redDates) ? val.redDates : prev.redDates,
+                  magangRows: Array.isArray(val.magangRows) ? val.magangRows : prev.magangRows,
+                  freelanceRows: Array.isArray(val.freelanceRows)
+                    ? val.freelanceRows
+                    : prev.freelanceRows,
+                  updatedAt: val.updatedAt,
+                  updatedBy: val.updatedBy,
+                },
+                rosterRef.current
+              );
             });
           }
         }
@@ -240,9 +305,26 @@ export function ScheduleBoard({
       )
       .subscribe();
 
+    const rosterChannel = supabase
+      .channel('schedule-roster-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${SCHEDULE_ROSTER_SETTING_KEY}` },
+        (payload) => {
+          const val = (payload.new as { value?: unknown } | null)?.value;
+          const nextRoster = parseRosterSetting(val);
+          if (mounted && nextRoster) {
+            rosterRef.current = nextRoster;
+            setData((prev) => mergeScheduleWithRoster(prev, nextRoster));
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
       mounted = false;
       supabase.removeChannel(legendChannel);
+      supabase.removeChannel(rosterChannel);
     };
   }, []);
 
@@ -317,7 +399,7 @@ export function ScheduleBoard({
   };
 
   const persistSchedule = useCallback(
-    async (nextData: MonthlyScheduleData, noticeText = 'Tersimpan') => {
+    async (nextData: MonthlyScheduleData, noticeText = 'Tersimpan', syncRoster = false) => {
       setSaving(true);
       setErrorMsg(null);
       const nowIso = new Date().toISOString();
@@ -328,14 +410,34 @@ export function ScheduleBoard({
       };
       setData(payload);
 
+      let nextRoster: ScheduleRosterSetting | null = null;
+      if (syncRoster) {
+        nextRoster = extractRosterFromSchedule(payload);
+        rosterRef.current = nextRoster;
+      }
+
       try {
         const supabase = createClient();
-        const { error } = await supabase.from('ticketing_settings').upsert({
-          key: getScheduleSettingKey(payload.month),
-          value: payload,
-          updated_at: nowIso,
-        });
-        if (error) throw new Error(error.message);
+        const upserts = [
+          supabase.from('ticketing_settings').upsert({
+            key: getScheduleSettingKey(payload.month),
+            value: payload,
+            updated_at: nowIso,
+          }),
+        ];
+        if (nextRoster) {
+          upserts.push(
+            supabase.from('ticketing_settings').upsert({
+              key: SCHEDULE_ROSTER_SETTING_KEY,
+              value: nextRoster,
+              updated_at: nowIso,
+            })
+          );
+        }
+        const results = await Promise.all(upserts);
+        for (const r of results) {
+          if (r.error) throw new Error(r.error.message);
+        }
         setSaveNotice(noticeText);
         setTimeout(() => setSaveNotice(null), 2500);
       } catch (err: unknown) {
@@ -424,6 +526,71 @@ export function ScheduleBoard({
   const applyCodeToTargets = async (targets: ActiveCellTarget[], rawCode: string) => {
     if (!editUnlocked || targets.length === 0) return;
     const code = rawCode.trim().toUpperCase();
+    setErrorMsg(null);
+
+    const clearUpdatesMagang = new Map<string, Set<string>>();
+    const clearUpdatesFreelance = new Map<string, Set<string>>();
+    let transferNotice: string | null = null;
+
+    if (code && code !== 'L') {
+      // 1. Tolak jika dalam satu kali pilih ada >= 2 orang pada tanggal & tabel yang sama
+      const pickedPerDate = new Map<string, { dateStr: string; memberIds: Set<string> }>();
+      for (const t of targets) {
+        const dateKey = `${t.section}::${t.dateStr}`;
+        if (!pickedPerDate.has(dateKey)) {
+          pickedPerDate.set(dateKey, { dateStr: t.dateStr, memberIds: new Set() });
+        }
+        pickedPerDate.get(dateKey)!.memberIds.add(t.memberId);
+      }
+      for (const entry of pickedPerDate.values()) {
+        if (entry.memberIds.size > 1) {
+          setErrorMsg(
+            `Aturan jadwal: tugas ${code} hanya boleh diisi 1 orang per hari (terpilih lebih dari 1 orang di tanggal ${entry.dateStr}).`
+          );
+          return;
+        }
+      }
+
+      // 2. Cek apakah di tanggal tersebut sudah ada orang lain yang memegang tugas yang sama
+      const conflicts: Array<{ target: ActiveCellTarget; owner: ScheduleMember }> = [];
+      for (const t of targets) {
+        const sectionRows = t.section === 'magang' ? data.magangRows : data.freelanceRows;
+        const owner = sectionRows.find(
+          (r) =>
+            r.id !== t.memberId && (r.cells[t.dateStr] || '').trim().toUpperCase() === code
+        );
+        if (owner) {
+          conflicts.push({ target: t, owner });
+        }
+      }
+
+      if (conflicts.length > 0) {
+        if (targets.length === 1) {
+          const { target, owner } = conflicts[0];
+          const ok = await showConfirm(
+            `Pindahkan tugas ${code}?`,
+            `Di tanggal ${target.dateStr}, tugas ${code} sudah diisi oleh ${owner.name}. Setiap tugas hanya boleh 1 orang per hari — pindahkan ke ${target.memberName}?`,
+            'Ya, Pindahkan'
+          );
+          if (!ok) return;
+
+          const clearMap =
+            target.section === 'magang' ? clearUpdatesMagang : clearUpdatesFreelance;
+          if (!clearMap.has(owner.id)) clearMap.set(owner.id, new Set());
+          clearMap.get(owner.id)!.add(target.dateStr);
+          transferNotice = `Tugas ${code} (${target.dateStr.slice(-2)}): ${owner.name} -> ${target.memberName}`;
+        } else {
+          const preview = conflicts
+            .slice(0, 3)
+            .map((c) => `${c.target.dateStr.slice(-2)} (${c.owner.name})`)
+            .join(', ');
+          setErrorMsg(
+            `Aturan jadwal: tugas ${code} hanya boleh 1 orang per hari. Sudah terisi di tanggal ${preview}.`
+          );
+          return;
+        }
+      }
+    }
 
     const magangUpdates = new Map<string, Set<string>>();
     const freelanceUpdates = new Map<string, Set<string>>();
@@ -434,15 +601,27 @@ export function ScheduleBoard({
       map.get(t.memberId)!.add(t.dateStr);
     }
 
-    const patchRows = (rows: ScheduleMember[], updateMap: Map<string, Set<string>>) => {
-      if (updateMap.size === 0) return rows;
+    const patchRows = (
+      rows: ScheduleMember[],
+      updateMap: Map<string, Set<string>>,
+      clearMap: Map<string, Set<string>>
+    ) => {
+      if (updateMap.size === 0 && clearMap.size === 0) return rows;
       return rows.map((row) => {
-        const dateSet = updateMap.get(row.id);
-        if (!dateSet) return row;
+        const setDates = updateMap.get(row.id);
+        const clearDates = clearMap.get(row.id);
+        if (!setDates && !clearDates) return row;
         const nextCells = { ...row.cells };
-        for (const ds of dateSet) {
-          if (code) nextCells[ds] = code;
-          else delete nextCells[ds];
+        if (clearDates) {
+          for (const ds of clearDates) {
+            delete nextCells[ds];
+          }
+        }
+        if (setDates) {
+          for (const ds of setDates) {
+            if (code) nextCells[ds] = code;
+            else delete nextCells[ds];
+          }
         }
         return { ...row, cells: nextCells };
       });
@@ -450,8 +629,8 @@ export function ScheduleBoard({
 
     const nextData: MonthlyScheduleData = {
       ...data,
-      magangRows: patchRows(data.magangRows, magangUpdates),
-      freelanceRows: patchRows(data.freelanceRows, freelanceUpdates),
+      magangRows: patchRows(data.magangRows, magangUpdates, clearUpdatesMagang),
+      freelanceRows: patchRows(data.freelanceRows, freelanceUpdates, clearUpdatesFreelance),
     };
 
     setPickerTargets([]);
@@ -459,13 +638,14 @@ export function ScheduleBoard({
     setCustomCode('');
 
     const notice =
-      targets.length === 1
+      transferNotice ||
+      (targets.length === 1
         ? code
           ? `${targets[0].memberName} (${targets[0].dateStr.slice(-2)}) -> ${code}`
           : 'Sel dikosongkan'
         : code
         ? `${targets.length} kotak -> ${code}`
-        : `${targets.length} kotak dikosongkan`;
+        : `${targets.length} kotak dikosongkan`);
 
     await persistSchedule(nextData, notice);
   };
@@ -496,7 +676,7 @@ export function ScheduleBoard({
       freelanceRows: section === 'freelance' ? list : data.freelanceRows,
     };
 
-    await persistSchedule(nextData, `Urutan ${moved.name} dipindahkan`);
+    await persistSchedule(nextData, `Urutan ${moved.name} dipindahkan`, true);
   };
 
   const handleSaveMemberStyle = async (e: React.FormEvent) => {
@@ -531,7 +711,7 @@ export function ScheduleBoard({
       ? `Warna & nama ${cleanName} disimpan`
       : `Nama ${cleanName} diperbarui`;
     setMemberEditor(null);
-    await persistSchedule(nextData, labelNotice);
+    await persistSchedule(nextData, labelNotice, true);
   };
 
   const handleToggleRedDate = async (dateStr: string) => {
@@ -569,14 +749,14 @@ export function ScheduleBoard({
 
     setAddTargetSection(null);
     setNewMemberName('');
-    await persistSchedule(nextData, `${cleanName} ditambahkan`);
+    await persistSchedule(nextData, `${cleanName} ditambahkan`, true);
   };
 
   const handleDeleteMember = async (section: 'magang' | 'freelance', member: ScheduleMember) => {
     if (!editUnlocked) return;
     const ok = await showConfirm(
       `Hapus ${member.name}?`,
-      `Baris jadwal atas nama ${member.name} pada bulan ${formatMonthTitleID(selectedMonth)} akan dihapus.`,
+      `Baris jadwal atas nama ${member.name} akan dihapus dari daftar jadwal.`,
       'Ya, Hapus',
       true
     );
@@ -593,20 +773,24 @@ export function ScheduleBoard({
           ? data.freelanceRows.filter((r) => r.id !== member.id)
           : data.freelanceRows,
     };
-    await persistSchedule(nextData, `${member.name} dihapus`);
+    await persistSchedule(nextData, `${member.name} dihapus`, true);
   };
 
   const handleResetMonthDefault = async () => {
     if (!editUnlocked) return;
     const ok = await showConfirm(
       `Reset jadwal ${formatMonthTitleID(selectedMonth)}?`,
-      'Semua isian sel di bulan ini akan dikembalikan ke template bawaan.',
+      'Semua isian sel di bulan ini akan dikembalikan ke template bawaan (urutan & warna nama tetap dipertahankan).',
       'Ya, Reset',
       true
     );
     if (!ok) return;
     const fresh = createDefaultScheduleForMonth(selectedMonth);
-    await persistSchedule(fresh, 'Jadwal direset ke bawaan');
+    const keepRoster = rosterRef.current || extractRosterFromSchedule(data);
+    await persistSchedule(
+      mergeScheduleWithRoster(fresh, keepRoster),
+      'Isian jadwal bulan ini direset'
+    );
   };
 
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -638,7 +822,8 @@ export function ScheduleBoard({
 
       await persistSchedule(
         merged,
-        `Impor Excel sukses (${json.counts?.magang || 0} Magang, ${json.counts?.freelance || 0} Freelance)`
+        `Impor Excel sukses (${json.counts?.magang || 0} Magang, ${json.counts?.freelance || 0} Freelance)`,
+        Boolean(imported.magangRows?.length || imported.freelanceRows?.length)
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca file Excel');
@@ -690,6 +875,25 @@ export function ScheduleBoard({
     title: string,
     rows: ScheduleMember[]
   ) => {
+    const sectionAllRows = section === 'magang' ? data.magangRows : data.freelanceRows;
+    const duplicateCellKeys = new Set<string>();
+    for (const col of columns) {
+      const holdersByCode = new Map<string, string[]>();
+      for (const r of sectionAllRows) {
+        const c = (r.cells[col.dateStr] || '').trim().toUpperCase();
+        if (!c || c === 'L') continue;
+        if (!holdersByCode.has(c)) holdersByCode.set(c, []);
+        holdersByCode.get(c)!.push(r.id);
+      }
+      for (const holderIds of holdersByCode.values()) {
+        if (holderIds.length > 1) {
+          for (const id of holderIds) {
+            duplicateCellKeys.add(makeCellKey(section, id, col.dateStr));
+          }
+        }
+      }
+    }
+
     const footerConfigs =
       section === 'magang'
         ? [
@@ -699,6 +903,7 @@ export function ScheduleBoard({
               textColor: 'text-purple-700 dark:text-purple-300',
               codes: new Set(['M2']),
               sourceRows: data.magangRows,
+              maxOnePerDay: true,
             },
             {
               key: 'sum-q2',
@@ -706,6 +911,15 @@ export function ScheduleBoard({
               textColor: 'text-blue-800 dark:text-blue-300',
               codes: new Set(['Q2']),
               sourceRows: data.magangRows,
+              maxOnePerDay: true,
+            },
+            {
+              key: 'sum-t2',
+              label: 'Jumlah T2 (Piket Ticket) per hari',
+              textColor: 'text-emerald-700 dark:text-emerald-300',
+              codes: new Set(['T2']),
+              sourceRows: data.magangRows,
+              maxOnePerDay: true,
             },
           ]
         : [
@@ -715,6 +929,7 @@ export function ScheduleBoard({
               textColor: 'text-sky-700 dark:text-sky-300',
               codes: new Set(['Q1', 'Q2', 'Q1-2']),
               sourceRows: data.freelanceRows,
+              maxOnePerDay: false,
             },
             {
               key: 'sum-ft',
@@ -722,6 +937,7 @@ export function ScheduleBoard({
               textColor: 'text-emerald-700 dark:text-emerald-300',
               codes: new Set(['T1', 'T2', 'T1-2']),
               sourceRows: data.freelanceRows,
+              maxOnePerDay: true,
             },
           ];
 
@@ -1052,6 +1268,7 @@ export function ScheduleBoard({
                             t.dateStr === col.dateStr
                         );
                         const isSelected = isMultiSelected || isPickerTarget;
+                        const isDuplicate = duplicateCellKeys.has(key);
                         const isToday = col.dateStr === todayStr;
                         const isHoveredCol =
                           hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
@@ -1147,7 +1364,7 @@ export function ScheduleBoard({
                               setPickerTargets([targetObj]);
                               setCustomCode(code);
                             }}
-                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
+                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'}${isDuplicate ? ' • DUPLIKAT di tanggal ini (maks 1 orang/tugas/hari)' : ''} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
                             style={
                               meta
                                 ? { backgroundColor: meta.bgColor, color: meta.textColor }
@@ -1160,6 +1377,8 @@ export function ScheduleBoard({
                                 ? !meta
                                   ? 'ring-2 ring-inset ring-amber-400 bg-amber-100/60 dark:bg-amber-900/40'
                                   : 'ring-2 ring-inset ring-amber-300 brightness-110'
+                                : isDuplicate
+                                ? 'ring-2 ring-inset ring-rose-500'
                                 : meta
                                 ? isActiveHover
                                   ? 'ring-2 ring-inset ring-sky-400 brightness-110'
@@ -1289,17 +1508,27 @@ export function ScheduleBoard({
                     const isToday = col.dateStr === todayStr;
                     const isHoveredCol =
                       hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
+                    const isOverLimit = cfg.maxOnePerDay && count > 1;
                     return (
                       <td
                         key={`${cfg.key}-${col.dateStr}`}
-                        className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold ${cfg.textColor} transition-colors ${
-                          isHoveredCol
-                            ? 'bg-sky-100/70 dark:bg-sky-900/35'
-                            : isToday
-                            ? 'bg-pink-50/60 dark:bg-pink-950/30'
-                            : col.isRedDate
-                            ? 'bg-rose-50/70 dark:bg-rose-950/25'
-                            : ''
+                        title={
+                          isOverLimit
+                            ? `Duplikat di ${col.dateStr}: ${count} orang (seharusnya maks 1)`
+                            : undefined
+                        }
+                        className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold transition-colors ${
+                          isOverLimit
+                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-black'
+                            : `${cfg.textColor} ${
+                                isHoveredCol
+                                  ? 'bg-sky-100/70 dark:bg-sky-900/35'
+                                  : isToday
+                                  ? 'bg-pink-50/60 dark:bg-pink-950/30'
+                                  : col.isRedDate
+                                  ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                                  : ''
+                              }`
                         }`}
                       >
                         {count > 0 ? count : ''}
@@ -1702,37 +1931,61 @@ export function ScheduleBoard({
 
             <div className="p-5 space-y-4">
               <div className="grid grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto pr-0.5">
-                {shiftLegend.map((opt) => {
-                  const isCurrent =
-                    pickerTargets.length === 1 && pickerTargets[0].currentCode === opt.code;
-                  return (
-                    <button
-                      key={opt.code}
-                      type="button"
-                      onClick={() => applyCodeToTargets(pickerTargets, opt.code)}
-                      className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                        isCurrent
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 ring-2 ring-blue-500/30'
-                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span
-                        style={{ backgroundColor: opt.bgColor, color: opt.textColor }}
-                        className="px-2 py-1 rounded-sm text-[11px] font-extrabold shrink-0 min-w-[40px] text-center whitespace-nowrap"
+                {(() => {
+                  const singleTarget = pickerTargets.length === 1 ? pickerTargets[0] : null;
+                  const takenOwners = new Map<string, string>();
+                  if (singleTarget) {
+                    const sectionRows =
+                      singleTarget.section === 'magang' ? data.magangRows : data.freelanceRows;
+                    for (const r of sectionRows) {
+                      if (r.id === singleTarget.memberId) continue;
+                      const c = (r.cells[singleTarget.dateStr] || '').trim().toUpperCase();
+                      if (c && c !== 'L' && !takenOwners.has(c)) {
+                        takenOwners.set(c, r.name);
+                      }
+                    }
+                  }
+                  return shiftLegend.map((opt) => {
+                    const isCurrent =
+                      singleTarget !== null && singleTarget.currentCode === opt.code;
+                    const takenBy = takenOwners.get(opt.code.toUpperCase());
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => applyCodeToTargets(pickerTargets, opt.code)}
+                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                          isCurrent
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 ring-2 ring-blue-500/30'
+                            : takenBy
+                            ? 'border-amber-300/70 dark:border-amber-700/60 bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                            : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
                       >
-                        {opt.code}
-                      </span>
-                      <div className="min-w-0">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
-                          {opt.label}
+                        <span
+                          style={{ backgroundColor: opt.bgColor, color: opt.textColor }}
+                          className="px-2 py-1 rounded-sm text-[11px] font-extrabold shrink-0 min-w-[40px] text-center whitespace-nowrap"
+                        >
+                          {opt.code}
                         </span>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
-                          {opt.shortDesc}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                        <div className="min-w-0 flex-1">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`text-[10px] block truncate ${
+                              takenBy
+                                ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {takenBy ? `Sudah: ${takenBy}` : opt.shortDesc}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
               </div>
 
               {/* Input Kode Custom + Hapus Sel */}
