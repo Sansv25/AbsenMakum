@@ -20,7 +20,18 @@ import {
   Download,
   Copy,
   Check,
+  Slash,
+  Plus,
+  Trash2,
 } from 'lucide-react';
+import {
+  SlashCommandItem,
+  DEFAULT_SLASH_COMMANDS,
+  SLASH_COMMANDS_SETTING_KEY,
+  parseSlashCommandsSetting,
+  saveSlashCommands,
+  sanitizeSlashCommandName,
+} from '@/lib/ticketing/slashCommands';
 
 const DEFAULT_AI_PROMPT = `Kamu adalah PELAPOR / ADMIN PELANGGAN yang sedang berkomunikasi dengan CS ICONNET di Instagram Direct Message (DM).
 PENTING:
@@ -56,11 +67,15 @@ export default function TicketingSettingsPage() {
   // Settings state
   const [prompt, setPrompt] = useState('');
   const [maxTurns, setMaxTurns] = useState(12);
+  const [queueWaitMinutes, setQueueWaitMinutes] = useState(2);
   const [closingGreeting, setClosingGreeting] = useState('');
   const [autoQueueEnabled, setAutoQueueEnabled] = useState(true);
   const [aiEnabled, setAiEnabled] = useState(true);
   const [monitoringEnabled, setMonitoringEnabled] = useState(false);
   const [nvidiaApiKey, setNvidiaApiKey] = useState('');
+  const [slashCommands, setSlashCommands] = useState<SlashCommandItem[]>(DEFAULT_SLASH_COMMANDS);
+  const [savingSlash, setSavingSlash] = useState(false);
+  const [slashSavedOk, setSlashSavedOk] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedEnv, setCopiedEnv] = useState(false);
 
@@ -100,6 +115,11 @@ export default function TicketingSettingsPage() {
               }
             } else if (s.key === 'max_ai_turns') {
               setMaxTurns(Number(s.value) || 12);
+            } else if (s.key === 'queue_wait_reminder_minutes') {
+              const parsedWait = Number(s.value);
+              if (Number.isFinite(parsedWait) && parsedWait >= 0) {
+                setQueueWaitMinutes(parsedWait);
+              }
             } else if (s.key === 'closing_greeting_template') {
               setClosingGreeting(typeof s.value === 'string' ? s.value : JSON.stringify(s.value).replace(/^"|"$/g, ''));
             } else if (s.key === 'auto_queue_enabled') {
@@ -111,6 +131,8 @@ export default function TicketingSettingsPage() {
             } else if (s.key === 'nvidia_nim_api_key') {
               const val = typeof s.value === 'string' ? s.value : JSON.stringify(s.value).replace(/^"|"$/g, '');
               setNvidiaApiKey(val);
+            } else if (s.key === SLASH_COMMANDS_SETTING_KEY) {
+              setSlashCommands(parseSlashCommandsSetting(s.value));
             }
           });
           if (!foundPrompt) {
@@ -144,9 +166,14 @@ export default function TicketingSettingsPage() {
     try {
       const supabase = createClient();
 
+      const clampedWaitMinutes = Number.isFinite(Number(queueWaitMinutes))
+        ? Math.max(0, Math.min(60, Number(queueWaitMinutes)))
+        : 2;
+
       const updates = [
         { key: 'ai_system_prompt', value: prompt, updated_at: new Date().toISOString() },
         { key: 'max_ai_turns', value: maxTurns, updated_at: new Date().toISOString() },
+        { key: 'queue_wait_reminder_minutes', value: clampedWaitMinutes, updated_at: new Date().toISOString() },
         { key: 'closing_greeting_template', value: closingGreeting, updated_at: new Date().toISOString() },
         { key: 'auto_queue_enabled', value: autoQueueEnabled, updated_at: new Date().toISOString() },
         { key: 'ai_auto_enabled', value: aiEnabled, updated_at: new Date().toISOString() },
@@ -157,6 +184,9 @@ export default function TicketingSettingsPage() {
       const { error } = await supabase.from('ticketing_settings').upsert(updates);
       if (error) throw new Error(error.message);
 
+      const savedSlash = await saveSlashCommands(supabase, slashCommands);
+      setSlashCommands(savedSlash);
+
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err: unknown) {
@@ -165,6 +195,45 @@ export default function TicketingSettingsPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveSlashOnly = async () => {
+    setSavingSlash(true);
+    setErrorMsg(null);
+    setSlashSavedOk(false);
+    try {
+      const supabase = createClient();
+      const savedSlash = await saveSlashCommands(supabase, slashCommands);
+      setSlashCommands(savedSlash);
+      setSlashSavedOk(true);
+      setTimeout(() => setSlashSavedOk(false), 3000);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan slash command');
+    } finally {
+      setSavingSlash(false);
+    }
+  };
+
+  const handleAddSlashRow = () => {
+    setSlashCommands((prev) => [
+      ...prev,
+      {
+        id: `cmd-new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        command: '',
+        label: '',
+        text: '',
+      },
+    ]);
+  };
+
+  const handleUpdateSlashRow = (id: string, patch: Partial<SlashCommandItem>) => {
+    setSlashCommands((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleDeleteSlashRow = (id: string) => {
+    setSlashCommands((prev) => prev.filter((item) => item.id !== id));
   };
 
   const getEnvFileContent = () => {
@@ -413,6 +482,25 @@ export default function TicketingSettingsPage() {
 
               <div>
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1.5">
+                  Waktu Tunggu Antrean CS (Menit)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  step={0.5}
+                  disabled={!isOwner}
+                  value={queueWaitMinutes}
+                  onChange={(e) => setQueueWaitMinutes(Number(e.target.value))}
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-75 disabled:cursor-not-allowed"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Jika CS mengirim pesan antrean otomatis (<em>&ldquo;seluruh agent sedang melayani...&rdquo;</em>) dan belum ada lanjutan chat selama waktu ini, bot otomatis membalas <strong>&ldquo;Baik, saat ini saya masih menunggu&rdquo;</strong>. Isi <code>0</code> untuk menonaktifkan.
+                </p>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1.5">
                   Template Salam Penutup
                 </label>
                 <input
@@ -427,6 +515,148 @@ export default function TicketingSettingsPage() {
                   Pesan yang diucapkan saat nomor tiket sudah resmi diterbitkan oleh ICONNET.
                 </p>
               </div>
+            </div>
+          </div>
+
+          {/* Slash Commands / Quick Reply Templates */}
+          <div
+            id="slash-commands"
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xs scroll-mt-20"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Slash className="w-4 h-4 text-blue-500" />
+                  Template Balas Cepat / Slash Command (/)
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Ketik <code className="font-mono text-blue-600 dark:text-blue-400">/</code> di kolom chat manual atau popup draf AI untuk memilih balasan cepat.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSlashCommands(DEFAULT_SLASH_COMMANDS)}
+                  className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reset Default</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddSlashRow}
+                  className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1.5 rounded-xl transition inline-flex items-center gap-1 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Slash</span>
+                </button>
+              </div>
+            </div>
+
+            {slashSavedOk && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>Daftar slash command berhasil disimpan dan langsung aktif di chat!</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {slashCommands.length === 0 ? (
+                <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+                  Belum ada slash command. Klik <strong>+ Tambah Slash</strong> untuk menambahkan template balasan cepat.
+                </div>
+              ) : (
+                slashCommands.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="sm:w-44">
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                          #{idx + 1} Perintah
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                            /
+                          </span>
+                          <input
+                            type="text"
+                            value={item.command}
+                            onChange={(e) =>
+                              handleUpdateSlashRow(item.id, {
+                                command: sanitizeSlashCommandName(e.target.value),
+                              })
+                            }
+                            placeholder="tunggu"
+                            className="w-full pl-6 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex-1">
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                          Judul / Keterangan
+                        </label>
+                        <input
+                          type="text"
+                          value={item.label}
+                          onChange={(e) =>
+                            handleUpdateSlashRow(item.id, { label: e.target.value })
+                          }
+                          placeholder="Contoh: Konfirmasi Masih Menunggu"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      <div className="sm:self-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSlashRow(item.id)}
+                          title="Hapus slash command"
+                          className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-transparent hover:border-rose-200 dark:hover:border-rose-800 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                        Isi Balasan Otomatis
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={item.text}
+                        onChange={(e) =>
+                          handleUpdateSlashRow(item.id, { text: e.target.value })
+                        }
+                        placeholder="Isi pesan yang otomatis terisi saat perintah / dipanggil..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Variabel opsional: <code className="font-mono text-blue-600 dark:text-blue-400">{'{nama}'}</code>,{' '}
+                <code className="font-mono text-blue-600 dark:text-blue-400">{'{id_pelanggan}'}</code>,{' '}
+                <code className="font-mono text-blue-600 dark:text-blue-400">{'{id_pln}'}</code>,{' '}
+                <code className="font-mono text-blue-600 dark:text-blue-400">{'{no_hp}'}</code>,{' '}
+                <code className="font-mono text-blue-600 dark:text-blue-400">{'{keluhan}'}</code>
+              </span>
+              <button
+                type="button"
+                onClick={handleSaveSlashOnly}
+                disabled={savingSlash}
+                className="self-end sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingSlash ? 'Menyimpan...' : 'Simpan Slash'}</span>
+              </button>
             </div>
           </div>
 

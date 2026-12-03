@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Ticket, PendingAiReplyDraft } from '@/lib/ticketing/types';
 import { formatTimeWITA } from '@/lib/ticketing/format';
+import { SlashCommandBox } from '@/components/ticketing/slash-command-box';
 
 interface DraftApprovalModalProps {
   draft: PendingAiReplyDraft | null;
@@ -153,12 +154,14 @@ function DraftApprovalModal({
                 Pastikan data sudah akurat
               </span>
             </div>
-            <textarea
-              value={editedText}
-              onChange={(e) => onTextChange(e.target.value)}
+            <SlashCommandBox
+              multiline
               rows={4}
+              value={editedText}
+              onChange={onTextChange}
+              ticket={ticket}
               className="w-full p-3.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500 transition leading-relaxed"
-              placeholder="Tulis atau koreksi draf balasan untuk Instagram..."
+              placeholder="Tulis atau koreksi draf balasan untuk Instagram... (ketik / untuk template cepat)"
             />
           </div>
         </div>

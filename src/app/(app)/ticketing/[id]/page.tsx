@@ -11,6 +11,7 @@ import { buildFirstMessage } from '@/lib/ticketing/buildFirstMessage';
 import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
 import { DeleteTicketModal } from '@/components/ticketing/delete-ticket-modal';
 import { TicketAiApprovalBanner } from '@/components/ticketing/ticket-ai-approval-banner';
+import { SlashCommandBox } from '@/components/ticketing/slash-command-box';
 import { broadcastTicketChange } from '@/lib/ticketing/realtime';
 import { showConfirm } from '@/lib/swal';
 import {
@@ -1452,18 +1453,18 @@ function TicketDetailContent() {
             </div>
 
             {/* Manual Admin Reply Input */}
-            <form onSubmit={handleSendManualChat} className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2">
-              <input
-                type="text"
+            <form onSubmit={handleSendManualChat} className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2 items-center">
+              <SlashCommandBox
                 value={replyInput}
-                onChange={(e) => setReplyInput(e.target.value)}
-                placeholder="Ketik catatan / balasan manual admin..."
-                className="flex-1 text-xs px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={setReplyInput}
+                ticket={ticket}
+                placeholder="Ketik catatan / balasan manual admin... (ketik / untuk template cepat)"
+                className="w-full text-xs px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <button
                 type="submit"
                 disabled={sendingManualChat || !replyInput.trim()}
-                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs disabled:opacity-50 flex items-center gap-1.5"
+                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs disabled:opacity-50 flex items-center gap-1.5 shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Kirim</span>
