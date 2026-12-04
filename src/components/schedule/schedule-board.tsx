@@ -33,11 +33,14 @@ import {
   SHIFT_OPTIONS,
   SHIFT_LEGEND_SETTING_KEY,
   buildScheduleColumns,
+  doShiftsConflictOnSameDay,
   extractRosterFromSchedule,
   formatMonthTitleID,
   getNextYearMonth,
   getPrevYearMonth,
   getScheduleSettingKey,
+  getShiftCategory,
+  getShiftCategoryLabel,
   getShiftMeta,
   mergeScheduleWithRoster,
   parseRosterSetting,
@@ -45,6 +48,8 @@ import {
 } from '@/lib/schedule/types';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
 import { showConfirm } from '@/lib/swal';
+
+const SCHEDULE_BROADCAST_CHANNEL = 'schedule-live-broadcast';
 
 interface ScheduleBoardProps {
   initialMonth: string;
@@ -76,8 +81,9 @@ export function ScheduleBoard({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Filters & view controls
-  const [editUnlocked, setEditUnlocked] = useState(canEdit);
+  // Filters & view controls (edit hanya diizinkan untuk Admin & Owner)
+  const [editUnlockedState, setEditUnlockedState] = useState(canEdit);
+  const editUnlocked = canEdit && editUnlockedState;
   const editUnlockedRef = useRef(editUnlocked);
   editUnlockedRef.current = editUnlocked;
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -136,27 +142,60 @@ export function ScheduleBoard({
     nameTextColor: string;
   } | null>(null);
 
-  // Excel import/export state
+  // Excel import/export & realtime/scroll refs
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rosterRef = useRef<ScheduleRosterSetting | null>(null);
+  const selectedMonthRef = useRef(selectedMonth);
+  selectedMonthRef.current = selectedMonth;
+  const broadcastChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null);
+  const scrollContainersRef = useRef<{ magang: HTMLDivElement | null; freelance: HTMLDivElement | null }>({
+    magang: null,
+    freelance: null,
+  });
+  const syncingScrollRef = useRef(false);
+  const lastSilentSyncRef = useRef(0);
+  const [liveConnected, setLiveConnected] = useState(false);
   const [importingExcel, setImportingExcel] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
-  const loadMonthSchedule = useCallback(async (ym: string) => {
-    setLoading(true);
-    setErrorMsg(null);
+  const handleSyncTableScroll = useCallback(
+    (sourceSection: 'magang' | 'freelance', scrollLeft: number) => {
+      if (syncingScrollRef.current) return;
+      const otherSection = sourceSection === 'magang' ? 'freelance' : 'magang';
+      const otherEl = scrollContainersRef.current[otherSection];
+      if (!otherEl || Math.abs(otherEl.scrollLeft - scrollLeft) < 1) return;
+      syncingScrollRef.current = true;
+      otherEl.scrollLeft = scrollLeft;
+      requestAnimationFrame(() => {
+        syncingScrollRef.current = false;
+      });
+    },
+    []
+  );
+
+  const loadMonthSchedule = useCallback(async (ym: string, options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const supabase = createClient();
       const key = getScheduleSettingKey(ym);
       const { data: settingsRows, error } = await supabase
         .from('ticketing_settings')
         .select('key, value')
-        .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY]);
+        .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY, SHIFT_LEGEND_SETTING_KEY]);
 
       if (error) throw new Error(error.message);
 
       const monthRow = settingsRows?.find((r) => r.key === key);
       const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
+      const legendRow = settingsRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY);
+
+      if (legendRow?.value) {
+        setShiftLegend(parseShiftLegendSetting(legendRow.value));
+      }
 
       const fallback = createDefaultScheduleForMonth(ym);
       const parsedMonth =
@@ -221,12 +260,27 @@ export function ScheduleBoard({
         rosterRef.current = activeRoster;
       }
 
-      setData(mergeScheduleWithRoster(baseData, activeRoster));
+      const merged = mergeScheduleWithRoster(baseData, activeRoster);
+      setData((prev) => {
+        if (
+          silent &&
+          prev.month === merged.month &&
+          merged.updatedAt &&
+          prev.updatedAt === merged.updatedAt
+        ) {
+          return mergeScheduleWithRoster(prev, activeRoster);
+        }
+        return merged;
+      });
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat jadwal bulan ini');
-      setData(mergeScheduleWithRoster(createDefaultScheduleForMonth(ym), rosterRef.current));
+      if (!silent) {
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat jadwal bulan ini');
+        setData(mergeScheduleWithRoster(createDefaultScheduleForMonth(ym), rosterRef.current));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -275,21 +329,82 @@ export function ScheduleBoard({
     };
   }, [selectedMonth]);
 
-  // Load & sync custom legenda kode & warna shift secara global
+  // Load & sync WebSocket Broadcast + custom legenda + roster global + fallback fokus/polling
   useEffect(() => {
     const supabase = createClient();
     let mounted = true;
 
-    supabase
-      .from('ticketing_settings')
-      .select('value')
-      .eq('key', SHIFT_LEGEND_SETTING_KEY)
-      .maybeSingle()
-      .then(({ data: row }) => {
-        if (mounted && row?.value) {
-          setShiftLegend(parseShiftLegendSetting(row.value));
+    const triggerSilentSync = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSilentSyncRef.current < 2500) return;
+      lastSilentSyncRef.current = now;
+      loadMonthSchedule(selectedMonthRef.current, { silent: true });
+    };
+
+    const broadcastChannel = supabase
+      .channel(SCHEDULE_BROADCAST_CHANNEL, {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'schedule_updated' }, (msg) => {
+        const p = (msg as { payload?: unknown })?.payload as
+          | {
+              type?: 'schedule' | 'legend';
+              month?: string;
+              schedule?: MonthlyScheduleData;
+              roster?: ScheduleRosterSetting | null;
+              shiftLegend?: unknown;
+            }
+          | undefined;
+        if (!p || !mounted) return;
+
+        if (p.type === 'legend' && p.shiftLegend) {
+          setShiftLegend(parseShiftLegendSetting(p.shiftLegend));
+          setSaveNotice('Legenda warna diperbarui');
+          setTimeout(() => setSaveNotice(null), 2500);
+          return;
+        }
+
+        if (p.type === 'schedule') {
+          const incomingRoster = p.roster ? parseRosterSetting(p.roster) : null;
+          if (incomingRoster) {
+            rosterRef.current = incomingRoster;
+          }
+
+          if (p.schedule && p.month === selectedMonthRef.current) {
+            const incoming = p.schedule;
+            setData((prev) => {
+              if (incoming.updatedAt && incoming.updatedAt === prev.updatedAt) return prev;
+              return mergeScheduleWithRoster(
+                {
+                  month: selectedMonthRef.current,
+                  redDates: Array.isArray(incoming.redDates) ? incoming.redDates : prev.redDates,
+                  magangRows: Array.isArray(incoming.magangRows)
+                    ? incoming.magangRows
+                    : prev.magangRows,
+                  freelanceRows: Array.isArray(incoming.freelanceRows)
+                    ? incoming.freelanceRows
+                    : prev.freelanceRows,
+                  updatedAt: incoming.updatedAt,
+                  updatedBy: incoming.updatedBy,
+                },
+                rosterRef.current
+              );
+            });
+            setSaveNotice(`Live update oleh ${incoming.updatedBy || 'Admin'}`);
+            setTimeout(() => setSaveNotice(null), 2500);
+          } else if (incomingRoster) {
+            setData((prev) => mergeScheduleWithRoster(prev, incomingRoster));
+          }
+        }
+      })
+      .subscribe((status) => {
+        if (mounted) {
+          setLiveConnected(status === 'SUBSCRIBED');
         }
       });
+
+    broadcastChannelRef.current = broadcastChannel;
 
     const legendChannel = supabase
       .channel('schedule-shift-legend-sync')
@@ -321,34 +436,58 @@ export function ScheduleBoard({
       )
       .subscribe();
 
+    window.addEventListener('focus', triggerSilentSync);
+    document.addEventListener('visibilitychange', triggerSilentSync);
+    const pollInterval = setInterval(triggerSilentSync, 15000);
+
     return () => {
       mounted = false;
+      broadcastChannelRef.current = null;
+      setLiveConnected(false);
+      window.removeEventListener('focus', triggerSilentSync);
+      document.removeEventListener('visibilitychange', triggerSilentSync);
+      clearInterval(pollInterval);
+      supabase.removeChannel(broadcastChannel);
       supabase.removeChannel(legendChannel);
       supabase.removeChannel(rosterChannel);
     };
-  }, []);
+  }, [loadMonthSchedule]);
 
-  const persistShiftLegend = useCallback(async (nextLegend: ShiftCodeMeta[], notice = 'Legenda warna disimpan') => {
-    setSaving(true);
-    setErrorMsg(null);
-    const cleaned = parseShiftLegendSetting(nextLegend);
-    setShiftLegend(cleaned);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from('ticketing_settings').upsert({
-        key: SHIFT_LEGEND_SETTING_KEY,
-        value: cleaned,
-        updated_at: new Date().toISOString(),
-      });
-      if (error) throw new Error(error.message);
-      setSaveNotice(notice);
-      setTimeout(() => setSaveNotice(null), 2500);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan legenda kode shift');
-    } finally {
-      setSaving(false);
-    }
-  }, []);
+  const persistShiftLegend = useCallback(
+    async (nextLegend: ShiftCodeMeta[], notice = 'Legenda warna disimpan') => {
+      if (!canEdit) return;
+      setSaving(true);
+      setErrorMsg(null);
+      const cleaned = parseShiftLegendSetting(nextLegend);
+      setShiftLegend(cleaned);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase.from('ticketing_settings').upsert({
+          key: SHIFT_LEGEND_SETTING_KEY,
+          value: cleaned,
+          updated_at: new Date().toISOString(),
+        });
+        if (error) throw new Error(error.message);
+
+        const ch = broadcastChannelRef.current || supabase.channel(SCHEDULE_BROADCAST_CHANNEL);
+        await ch
+          .send({
+            type: 'broadcast',
+            event: 'schedule_updated',
+            payload: { type: 'legend', shiftLegend: cleaned },
+          })
+          .catch(() => {});
+
+        setSaveNotice(notice);
+        setTimeout(() => setSaveNotice(null), 2500);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan legenda kode shift');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [canEdit]
+  );
 
   const handleSaveLegendItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -400,6 +539,7 @@ export function ScheduleBoard({
 
   const persistSchedule = useCallback(
     async (nextData: MonthlyScheduleData, noticeText = 'Tersimpan', syncRoster = false) => {
+      if (!canEdit) return;
       setSaving(true);
       setErrorMsg(null);
       const nowIso = new Date().toISOString();
@@ -438,6 +578,21 @@ export function ScheduleBoard({
         for (const r of results) {
           if (r.error) throw new Error(r.error.message);
         }
+
+        const ch = broadcastChannelRef.current || supabase.channel(SCHEDULE_BROADCAST_CHANNEL);
+        await ch
+          .send({
+            type: 'broadcast',
+            event: 'schedule_updated',
+            payload: {
+              type: 'schedule',
+              month: payload.month,
+              schedule: payload,
+              roster: nextRoster,
+            },
+          })
+          .catch(() => {});
+
         setSaveNotice(noticeText);
         setTimeout(() => setSaveNotice(null), 2500);
       } catch (err: unknown) {
@@ -446,7 +601,7 @@ export function ScheduleBoard({
         setSaving(false);
       }
     },
-    [userName]
+    [canEdit, userName]
   );
 
   const columns = buildScheduleColumns(selectedMonth, data.redDates, false);
@@ -534,6 +689,7 @@ export function ScheduleBoard({
 
     if (code && code !== 'L') {
       // 1. Tolak jika dalam satu kali pilih ada >= 2 orang pada tanggal yang sama (gabungan Magang + Freelance)
+      const jobLabel = getShiftCategoryLabel(getShiftCategory(code, shiftLegend), code);
       const pickedPerDate = new Map<string, { dateStr: string; memberKeys: Set<string> }>();
       for (const t of targets) {
         if (!pickedPerDate.has(t.dateStr)) {
@@ -544,59 +700,71 @@ export function ScheduleBoard({
       for (const entry of pickedPerDate.values()) {
         if (entry.memberKeys.size > 1) {
           setErrorMsg(
-            `Aturan jadwal: tugas ${code} hanya boleh diisi 1 orang per hari gabungan Magang & Freelance (terpilih lebih dari 1 orang di tanggal ${entry.dateStr}).`
+            `Aturan jadwal: tugas ${jobLabel} (${code}) hanya boleh diisi 1 orang per hari gabungan Magang & Freelance (terpilih lebih dari 1 orang di tanggal ${entry.dateStr}).`
           );
           return;
         }
       }
 
-      // 2. Cek apakah di tanggal tersebut sudah ada orang lain (Magang atau Freelance) yang memegang tugas yang sama
+      // 2. Cek apakah di tanggal tersebut sudah ada tugas sejenis / konflik (misal T1-2 vs T2) di Magang atau Freelance
       const conflicts: Array<{
         target: ActiveCellTarget;
         owner: ScheduleMember;
         ownerSection: 'magang' | 'freelance';
+        existingCode: string;
       }> = [];
+      const combinedRows: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
+        ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
+        ...data.freelanceRows.map((row) => ({ section: 'freelance' as const, row })),
+      ];
       for (const t of targets) {
-        const combinedRows: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
-          ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
-          ...data.freelanceRows.map((row) => ({ section: 'freelance' as const, row })),
-        ];
-        const found = combinedRows.find(
-          (item) =>
-            !(item.section === t.section && item.row.id === t.memberId) &&
-            (item.row.cells[t.dateStr] || '').trim().toUpperCase() === code
-        );
-        if (found) {
-          conflicts.push({ target: t, owner: found.row, ownerSection: found.section });
+        for (const item of combinedRows) {
+          if (item.section === t.section && item.row.id === t.memberId) continue;
+          const existingCode = (item.row.cells[t.dateStr] || '').trim().toUpperCase();
+          if (existingCode && doShiftsConflictOnSameDay(existingCode, code, shiftLegend)) {
+            conflicts.push({
+              target: t,
+              owner: item.row,
+              ownerSection: item.section,
+              existingCode,
+            });
+          }
         }
       }
 
       if (conflicts.length > 0) {
         if (targets.length === 1) {
-          const { target, owner, ownerSection } = conflicts[0];
-          const ownerLabel =
-            ownerSection !== target.section
-              ? `${owner.name} (${ownerSection === 'magang' ? 'Magang' : 'Freelance'})`
-              : owner.name;
+          const target = targets[0];
+          const conflictSummary = conflicts
+            .map((c) => {
+              const secSuffix =
+                c.ownerSection !== target.section
+                  ? ` (${c.ownerSection === 'magang' ? 'Magang' : 'Freelance'})`
+                  : '';
+              return `${c.owner.name}${secSuffix} [${c.existingCode}]`;
+            })
+            .join(', ');
           const ok = await showConfirm(
-            `Pindahkan tugas ${code}?`,
-            `Di tanggal ${target.dateStr}, tugas ${code} sudah diisi oleh ${ownerLabel}. Jadwal Magang & Freelance digabung (maks 1 orang per tugas per hari) — pindahkan ke ${target.memberName}?`,
+            `Pindahkan tugas ${jobLabel}?`,
+            `Di tanggal ${target.dateStr}, tugas ${jobLabel} sudah diisi oleh ${conflictSummary}. Tidak boleh ada 2 ${jobLabel} di hari yang sama (termasuk shift full & sore) — ganti & pindahkan ke ${target.memberName} (${code})?`,
             'Ya, Pindahkan'
           );
           if (!ok) return;
 
-          const clearMap =
-            ownerSection === 'magang' ? clearUpdatesMagang : clearUpdatesFreelance;
-          if (!clearMap.has(owner.id)) clearMap.set(owner.id, new Set());
-          clearMap.get(owner.id)!.add(target.dateStr);
-          transferNotice = `Tugas ${code} (${target.dateStr.slice(-2)}): ${ownerLabel} -> ${target.memberName}`;
+          for (const c of conflicts) {
+            const clearMap =
+              c.ownerSection === 'magang' ? clearUpdatesMagang : clearUpdatesFreelance;
+            if (!clearMap.has(c.owner.id)) clearMap.set(c.owner.id, new Set());
+            clearMap.get(c.owner.id)!.add(target.dateStr);
+          }
+          transferNotice = `Tugas ${jobLabel} (${target.dateStr.slice(-2)}) dipindahkan ke ${target.memberName} (${code})`;
         } else {
           const preview = conflicts
             .slice(0, 3)
-            .map((c) => `${c.target.dateStr.slice(-2)} (${c.owner.name})`)
+            .map((c) => `${c.target.dateStr.slice(-2)} (${c.owner.name}: ${c.existingCode})`)
             .join(', ');
           setErrorMsg(
-            `Aturan jadwal: tugas ${code} hanya boleh 1 orang per hari (gabungan Magang & Freelance). Sudah terisi di tanggal ${preview}.`
+            `Aturan jadwal: tidak boleh ada 2 tugas ${jobLabel} di hari yang sama. Sudah terisi di tanggal ${preview}.`
           );
           return;
         }
@@ -903,7 +1071,12 @@ export function ScheduleBoard({
       let hasMarketer = false;
       let hasQontak = false;
       let hasTicket = false;
-      const holdersByCode = new Map<string, Array<{ key: string; name: string }>>();
+      const dayEntries: Array<{
+        key: string;
+        name: string;
+        code: string;
+        cat: ReturnType<typeof getShiftCategory>;
+      }> = [];
       const filledSummary: Array<{ name: string; code: string }> = [];
 
       for (const item of combinedMembers) {
@@ -911,28 +1084,46 @@ export function ScheduleBoard({
         if (!c || c === 'L') continue;
 
         filledSummary.push({ name: item.row.name, code: c });
-        const meta = getShiftMeta(c, shiftLegend);
-        const cat = meta?.category;
-        if (cat === 'marketer' || (cat === 'other' && c.startsWith('M'))) hasMarketer = true;
-        else if (cat === 'qontak' || (cat === 'other' && c.startsWith('Q'))) hasQontak = true;
-        else if (cat === 'ticket' || (cat === 'other' && c.startsWith('T'))) hasTicket = true;
+        const cat = getShiftCategory(c, shiftLegend);
+        if (cat === 'marketer') hasMarketer = true;
+        else if (cat === 'qontak') hasQontak = true;
+        else if (cat === 'ticket') hasTicket = true;
 
-        if (!holdersByCode.has(c)) holdersByCode.set(c, []);
-        holdersByCode.get(c)!.push({
+        dayEntries.push({
           key: makeCellKey(item.section, item.row.id, col.dateStr),
           name: item.row.name,
+          code: c,
+          cat,
         });
       }
 
-      const duplicates: Array<{ code: string; owners: string[] }> = [];
-      for (const [codeVal, holders] of holdersByCode.entries()) {
-        if (holders.length > 1) {
-          duplicates.push({ code: codeVal, owners: holders.map((h) => h.name) });
-          for (const h of holders) {
-            duplicateCellKeys.add(h.key);
+      const conflictBuckets = new Map<string, Array<{ key: string; label: string }>>();
+      for (let i = 0; i < dayEntries.length; i++) {
+        for (let j = i + 1; j < dayEntries.length; j++) {
+          const a = dayEntries[i];
+          const b = dayEntries[j];
+          if (!doShiftsConflictOnSameDay(a.code, b.code, shiftLegend)) continue;
+
+          duplicateCellKeys.add(a.key);
+          duplicateCellKeys.add(b.key);
+          const groupName = getShiftCategoryLabel(a.cat, a.code);
+          if (!conflictBuckets.has(groupName)) conflictBuckets.set(groupName, []);
+          const list = conflictBuckets.get(groupName)!;
+          if (!list.some((x) => x.key === a.key)) {
+            list.push({ key: a.key, label: `${a.name} (${a.code})` });
+          }
+          if (!list.some((x) => x.key === b.key)) {
+            list.push({ key: b.key, label: `${b.name} (${b.code})` });
           }
         }
       }
+
+      const duplicates: Array<{ code: string; owners: string[] }> = Array.from(
+        conflictBuckets.entries()
+      ).map(([groupLabel, holders]) => ({
+        code: groupLabel,
+        owners: holders.map((h) => h.label),
+      }));
 
       const missingJobs: string[] = [];
       if (!hasMarketer) missingJobs.push('Marketer');
@@ -967,7 +1158,7 @@ export function ScheduleBoard({
               key: 'sum-m2',
               label: 'Jumlah M2 (Piket Marketer) per hari',
               textColor: 'text-purple-700 dark:text-purple-300',
-              codes: new Set(['M2']),
+              codes: new Set(['M1', 'M2', 'M1-2']),
               sourceRows: data.magangRows,
               maxOnePerDay: true,
             },
@@ -975,7 +1166,7 @@ export function ScheduleBoard({
               key: 'sum-q2',
               label: 'Jumlah Q2 (Piket Qontak) per hari',
               textColor: 'text-blue-800 dark:text-blue-300',
-              codes: new Set(['Q2']),
+              codes: new Set(['Q2', 'Q1-2']),
               sourceRows: data.magangRows,
               maxOnePerDay: true,
             },
@@ -983,7 +1174,7 @@ export function ScheduleBoard({
               key: 'sum-t2',
               label: 'Jumlah T2 (Piket Ticket) per hari',
               textColor: 'text-emerald-700 dark:text-emerald-300',
-              codes: new Set(['T2']),
+              codes: new Set(['T1', 'T2', 'T1-2']),
               sourceRows: data.magangRows,
               maxOnePerDay: true,
             },
@@ -1040,12 +1231,40 @@ export function ScheduleBoard({
           )}
         </div>
 
-        {/* Scrollable Excel-style Matrix */}
-        <div className="overflow-x-auto">
+        {/* Scrollable Excel-style Matrix (sinkron scroll horizontal & lebar kolom lurus antar tabel) */}
+        <div
+          ref={(el) => {
+            scrollContainersRef.current[section] = el;
+          }}
+          onScroll={(e) => handleSyncTableScroll(section, e.currentTarget.scrollLeft)}
+          className="overflow-x-auto"
+        >
           <table
             onMouseLeave={() => setHoveredCell(null)}
-            className="w-full border-separate border-spacing-0 text-[11px] select-none"
+            className="w-max table-fixed border-separate border-spacing-0 text-[11px] select-none"
           >
+            <colgroup>
+              <col style={{ width: 38 }} />
+              <col style={{ width: 160 }} />
+              {columns.map((col) => (
+                <col key={`col-${section}-${col.dateStr}`} style={{ width: 44 }} />
+              ))}
+              {section === 'magang' ? (
+                <>
+                  <col style={{ width: 48 }} />
+                  <col style={{ width: 48 }} />
+                  <col style={{ width: 48 }} />
+                  <col style={{ width: 52 }} />
+                </>
+              ) : (
+                <>
+                  <col style={{ width: 62 }} />
+                  <col style={{ width: 72 }} />
+                  <col style={{ width: 62 }} />
+                </>
+              )}
+              {editUnlocked && <col style={{ width: 44 }} />}
+            </colgroup>
             <thead>
               {/* Row 1: Month header */}
               <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200">
@@ -1057,7 +1276,7 @@ export function ScheduleBoard({
                 </th>
                 <th
                   rowSpan={3}
-                  className="sticky left-[38px] z-20 box-border bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-3 py-1.5 min-w-[135px] text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                  className="sticky left-[38px] z-20 box-border w-[160px] min-w-[160px] max-w-[160px] bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-3 py-1.5 text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                 >
                   Nama
                 </th>
@@ -1137,9 +1356,9 @@ export function ScheduleBoard({
                   return (
                     <th
                       key={`day-${section}-${col.dateStr}`}
-                      className={`border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold min-w-[44px] transition-colors ${
+                      className={`box-border w-[44px] min-w-[44px] max-w-[44px] border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold transition-colors ${
                         isToday
-                          ? 'bg-pink-200 dark:bg-pink-900/70 text-pink-950 dark:text-pink-100'
+                          ? 'bg-emerald-200 dark:bg-emerald-800/80 text-emerald-950 dark:text-emerald-100'
                           : col.isRedDate
                           ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
                           : isHoveredCol
@@ -1169,12 +1388,12 @@ export function ScheduleBoard({
                           ? `Klik untuk ubah status tanggal merah (${col.dateStr})`
                           : col.dateStr
                       }
-                      className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
+                      className={`box-border w-[44px] min-w-[44px] max-w-[44px] border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
                         editUnlocked ? 'cursor-pointer hover:opacity-85' : ''
                       } ${
                         isToday
-                          ? `bg-pink-300 dark:bg-pink-700 text-pink-950 dark:text-white ${
-                              isHoveredCol ? '' : 'ring-1 ring-inset ring-pink-500'
+                          ? `bg-emerald-500 text-white ${
+                              isHoveredCol ? '' : 'ring-1 ring-inset ring-emerald-300'
                             }`
                           : col.isRedDate
                           ? 'bg-red-600 text-white'
@@ -1210,9 +1429,10 @@ export function ScheduleBoard({
                   columns.forEach((col) => {
                     const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
                     if (col.dateStr.startsWith(`${selectedMonth}-`) && code) {
-                      if (code === 'M2') m2Count++;
-                      if (code === 'Q2') q2Count++;
-                      if (code === 'T2') t2Count++;
+                      const cat = getShiftCategory(code, shiftLegend);
+                      if (cat === 'marketer') m2Count++;
+                      if (cat === 'qontak') q2Count++;
+                      if (cat === 'ticket') t2Count++;
                       if (code !== 'L') {
                         totalWorkDays++;
                         if (col.isRedDate) weekendOrRedDays++;
@@ -1289,7 +1509,7 @@ export function ScheduleBoard({
                               }
                             : undefined
                         }
-                        className={`sticky left-[38px] z-10 box-border border-r border-b border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition ${
+                        className={`sticky left-[38px] z-10 box-border w-[160px] min-w-[160px] max-w-[160px] border-r border-b border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition ${
                           member.nameBgColor
                             ? isHoveredRow
                               ? 'brightness-110 ring-1 ring-inset ring-sky-400/70'
@@ -1327,7 +1547,7 @@ export function ScheduleBoard({
                               <GripVertical className="w-3.5 h-3.5" />
                             </span>
                           )}
-                          <span>{member.name}</span>
+                          <span className="truncate">{member.name}</span>
                         </div>
                       </td>
 
@@ -1465,7 +1685,7 @@ export function ScheduleBoard({
                                 : isHoveredCol || isHoveredRow
                                 ? 'bg-sky-50/85 dark:bg-sky-900/25'
                                 : isToday
-                                ? 'bg-pink-50/60 dark:bg-pink-950/35'
+                                ? 'bg-emerald-100/70 dark:bg-emerald-950/45'
                                 : col.isRedDate
                                 ? 'bg-rose-50/75 dark:bg-rose-950/30'
                                 : ''
@@ -1607,7 +1827,7 @@ export function ScheduleBoard({
                                 isHoveredCol
                                   ? 'bg-sky-100/70 dark:bg-sky-900/35'
                                   : isToday
-                                  ? 'bg-pink-50/60 dark:bg-pink-950/30'
+                                  ? 'bg-emerald-100/60 dark:bg-emerald-950/40'
                                   : col.isRedDate
                                   ? 'bg-rose-50/70 dark:bg-rose-950/25'
                                   : ''
@@ -1645,6 +1865,15 @@ export function ScheduleBoard({
 
           {/* Month Switcher + Save Status */}
           <div className="flex items-center gap-2 flex-wrap">
+            {liveConnected && (
+              <span
+                title="Sinkronisasi realtime aktif — perubahan otomatis muncul di semua pengguna"
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 rounded-full"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Live
+              </span>
+            )}
             {saving && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 px-2.5 py-1 rounded-full">
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1719,12 +1948,18 @@ export function ScheduleBoard({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {!canEdit && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Mode Lihat (Edit khusus Admin &amp; Owner)</span>
+              </span>
+            )}
             {canEdit && (
               <>
                 <button
                   type="button"
                   onClick={() => {
-                    setEditUnlocked((prev) => !prev);
+                    setEditUnlockedState((prev) => !prev);
                     setSelectedCells({});
                     setMultiSelectMode(false);
                   }}
@@ -2097,7 +2332,7 @@ export function ScheduleBoard({
               <div className="grid grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto pr-0.5">
                 {(() => {
                   const singleTarget = pickerTargets.length === 1 ? pickerTargets[0] : null;
-                  const takenOwners = new Map<string, string>();
+                  const dayEntries: Array<{ label: string; code: string }> = [];
                   if (singleTarget) {
                     const combinedRows: Array<{ section: 'magang' | 'freelance'; row: ScheduleMember }> = [
                       ...data.magangRows.map((row) => ({ section: 'magang' as const, row })),
@@ -2108,19 +2343,22 @@ export function ScheduleBoard({
                         continue;
                       }
                       const c = (item.row.cells[singleTarget.dateStr] || '').trim().toUpperCase();
-                      if (c && c !== 'L' && !takenOwners.has(c)) {
+                      if (c && c !== 'L') {
                         const label =
                           item.section !== singleTarget.section
                             ? `${item.row.name} (${item.section === 'magang' ? 'Magang' : 'Freelance'})`
-                            : item.row.name;
-                        takenOwners.set(c, label);
+                            : `${item.row.name} (${c})`;
+                        dayEntries.push({ label, code: c });
                       }
                     }
                   }
                   return shiftLegend.map((opt) => {
                     const isCurrent =
                       singleTarget !== null && singleTarget.currentCode === opt.code;
-                    const takenBy = takenOwners.get(opt.code.toUpperCase());
+                    const conflictingEntry = dayEntries.find((e) =>
+                      doShiftsConflictOnSameDay(e.code, opt.code, shiftLegend)
+                    );
+                    const takenBy = conflictingEntry?.label;
                     return (
                       <button
                         key={opt.code}

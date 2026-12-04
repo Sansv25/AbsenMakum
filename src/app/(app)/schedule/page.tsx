@@ -20,7 +20,7 @@ export default async function SchedulePage() {
 
   const today = todayWITA();
   const initialMonth = toYearMonth(today);
-  const canEdit = profile.isMaster || profile.isPiket;
+  const canEdit = profile.isOwner || profile.isAdmin;
 
   return (
     <div className="max-w-[1600px] mx-auto p-4 sm:p-5 md:p-6">

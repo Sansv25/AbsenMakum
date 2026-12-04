@@ -119,8 +119,11 @@ function parseSectionRows(
 export async function POST(request: NextRequest) {
   try {
     const profile = await getCurrentUserProfile();
-    if (!profile.isMaster && !profile.isPiket) {
-      return NextResponse.json({ error: 'Tidak memiliki izin mengimpor jadwal.' }, { status: 403 });
+    if (!profile.isOwner && !profile.isAdmin) {
+      return NextResponse.json(
+        { error: 'Hanya Admin dan Owner yang memiliki izin mengimpor jadwal.' },
+        { status: 403 }
+      );
     }
 
     const formData = await request.formData();
