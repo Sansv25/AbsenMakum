@@ -127,3 +127,43 @@ export function isWithin48Hours(workDate: string): boolean {
 
   return diffMs <= maxMs && diffMs >= 0;
 }
+
+/**
+ * Mengembalikan seluruh tanggal (urut terbaru -> terlama) untuk minggu-minggu Senin–Minggu
+ * yang hari Minggunya berada di `yearMonth` (plus minggu berjalan jika `todayStr` berada di `yearMonth`),
+ * agar minggu lintas bulan (mis. Senin 30 Nov – Minggu 6 Des) bergabung utuh di bulan berikutnya.
+ */
+export function getMonSunWeekDatesForMonth(yearMonth: string, todayStr: string): string[] {
+  const [y, m] = yearMonth.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const dateSet = new Set<string>();
+
+  const addWeekDates = (monMs: number) => {
+    for (let i = 0; i < 7; i++) {
+      const ds = new Date(monMs + i * 86400000).toISOString().slice(0, 10);
+      if (ds <= todayStr) dateSet.add(ds);
+    }
+  };
+
+  // 1. Setiap minggu Senin–Minggu yang hari Minggunya jatuh di bulan ini
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ms = Date.UTC(y, m - 1, d);
+    if (new Date(ms).getUTCDay() === 0) {
+      const monMs = ms - 6 * 86400000;
+      const monStr = new Date(monMs).toISOString().slice(0, 10);
+      if (monStr <= todayStr) {
+        addWeekDates(monMs);
+      }
+    }
+  }
+
+  // 2. Jika todayStr berada di bulan ini dan minggunya berakhir di bulan berikutnya, sertakan minggu berjalan
+  if (toYearMonth(todayStr) === yearMonth) {
+    const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
+    const dow = new Date(todayMs).getUTCDay();
+    const diffToMon = dow === 0 ? -6 : 1 - dow;
+    addWeekDates(todayMs + diffToMon * 86400000);
+  }
+
+  return Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+}

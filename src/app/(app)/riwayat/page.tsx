@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { todayWITA, getDatesInMonth, toYearMonth } from '@/lib/dates';
+import { todayWITA, getMonSunWeekDatesForMonth, toYearMonth } from '@/lib/dates';
 import { getRequiredShifts, JOB_TYPES, type JobType } from '@/lib/shifts';
 import { RiwayatView, type RiwayatShiftGroup, type RiwayatJobDetail } from './riwayat-view';
 import type { Holiday, Attendance, Attachment, ShiftStatus } from '@/lib/supabase/types';
@@ -44,12 +44,20 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
   const holidayMap = new Map(holidays.map((h) => [h.holiday_date, h.name]));
 
-  // Attendances for this month (seluruh piket tercatat di organisasi)
-  const { data: attendancesData } = await supabase
-    .from('attendances')
-    .select('*')
-    .gte('work_date', `${currentMonth}-01`)
-    .lt('work_date', `${nextMonthStr}-01`);
+  // Tanggal-tanggal riwayat per minggu (Senin–Minggu) yang selesai di bulan ini (menggabungkan lintas bulan)
+  const dates = getMonSunWeekDatesForMonth(currentMonth, today);
+  const newestDate = dates[0];
+  const oldestDate = dates[dates.length - 1];
+
+  // Attendances untuk seluruh minggu dalam bulan ini (termasuk overflow Senin–Sabtu bulan sebelumnya jika Minggunya di bulan ini)
+  const { data: attendancesData } =
+    dates.length > 0
+      ? await supabase
+          .from('attendances')
+          .select('*')
+          .gte('work_date', oldestDate)
+          .lte('work_date', newestDate)
+      : { data: [] };
 
   const attendances = (attendancesData ?? []) as Attendance[];
   const attendanceIds = attendances.map((a) => a.id);
@@ -124,11 +132,6 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   for (const a of attendances) {
     attendanceByDateShiftJob.set(`${a.work_date}-${a.shift_type}-${a.job_type || 'marketer'}`, a);
   }
-
-  // Build items for each day in month (descending order, newest first, only today and backwards)
-  const dates = getDatesInMonth(currentMonth)
-    .filter((d) => d <= today)
-    .reverse();
 
   const items: RiwayatShiftGroup[] = [];
 
