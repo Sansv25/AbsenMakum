@@ -282,17 +282,22 @@ function TicketDetailContent() {
     };
   }, [ticketId, loadTicketAndImages, fetchPendingDraft, fetchBotStatus]);
 
-  // Auto-sync aktif berkala (Polling 2.5s) agar chat & draf AI PASTI update live tanpa perlu refresh manual
+  // Auto-sync cadangan berkala (15s hanya saat tab aktif; utama tetap via Supabase Realtime)
   useEffect(() => {
     if (!ticketId) return;
 
     let isPolling = false;
+    let tickCount = 0;
     const interval = setInterval(async () => {
       if (isPolling) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       isPolling = true;
+      tickCount += 1;
 
       try {
-        fetchBotStatus();
+        if (tickCount % 2 === 0) {
+          fetchBotStatus();
+        }
         const supabase = createClient();
 
         // 1. Ambil pesan chat terbaru langsung dari database
@@ -344,7 +349,7 @@ function TicketDetailContent() {
       } finally {
         isPolling = false;
       }
-    }, 2500);
+    }, 15000);
 
     const clockInterval = setInterval(() => {
       setNowMs(Date.now());

@@ -285,12 +285,12 @@ export function AttendanceChatClient({
 
     channel.subscribe();
 
-    // 4. Polling berkala setiap 3 detik secara senyap (tidak reset scroll pengguna)
+    // 4. Polling cadangan setiap 25 detik secara senyap saat tab aktif (utama lewat Realtime WebSocket)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         loadMessages(workDate, true, false);
       }
-    }, 3000);
+    }, 25000);
 
     // 5. Otomatis refresh saat layar HP menyala kembali atau pengguna kembali ke browser
     const handleVisibilityChange = () => {

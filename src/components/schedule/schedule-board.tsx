@@ -438,7 +438,7 @@ export function ScheduleBoard({
 
     window.addEventListener('focus', triggerSilentSync);
     document.addEventListener('visibilitychange', triggerSilentSync);
-    const pollInterval = setInterval(triggerSilentSync, 15000);
+    const pollInterval = setInterval(triggerSilentSync, 45000);
 
     return () => {
       mounted = false;

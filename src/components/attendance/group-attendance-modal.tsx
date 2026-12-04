@@ -232,8 +232,9 @@ export function GroupAttendanceModal({
 
     const supabase = createClient();
 
-    // 1. Polling interval setiap 2.5 detik untuk fallback kehandalan
+    // 1. Polling cadangan setiap 6 detik hanya saat tab aktif (utama via Realtime WebSocket)
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
         const res = await fetch(`/api/attendance/group/session?session_id=${session.id}`);
         if (res.ok) {
@@ -245,7 +246,7 @@ export function GroupAttendanceModal({
       } catch {
         // Abaikan kegagalan jaringan berkala
       }
-    }, 2500);
+    }, 6000);
 
     // 2. Realtime listener via Supabase websocket
     const channel = supabase
