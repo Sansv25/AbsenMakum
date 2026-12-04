@@ -23,8 +23,12 @@ import {
   Moon,
   Clock,
   CircleDashed,
+  Copy,
+  Check,
+  Wallet,
 } from 'lucide-react';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
+import { buildIncentiveRecapText } from '@/lib/riwayat-incentive';
 
 export interface RiwayatJobDetail {
   id?: string;
@@ -40,6 +44,7 @@ export interface RiwayatJobDetail {
   aktivitasCount?: number;
   ticketCount?: number;
   userName?: string | null;
+  isFreelance?: boolean;
 }
 
 export interface RiwayatShiftGroup {
@@ -154,6 +159,7 @@ export function RiwayatView({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxSlides, setLightboxSlides] = useState<{ src: string; title?: string }[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState(0);
+  const [copiedRecap, setCopiedRecap] = useState(false);
 
   // Lock body scroll when drawer is open
   useEffect(() => {
@@ -245,6 +251,29 @@ export function RiwayatView({
       ? (activeWeek?.items ?? [])
       : filtered.slice(startIndex, startIndex + pageSize);
   const endIndex = startIndex + paginatedItems.length;
+
+  const incentiveRecap = buildIncentiveRecapText(
+    paginatedItems,
+    activeWeek?.monStr,
+    activeWeek?.sunStr
+  );
+
+  async function handleCopyIncentiveRecap() {
+    try {
+      await navigator.clipboard.writeText(incentiveRecap.text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = incentiveRecap.text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedRecap(true);
+    setTimeout(() => setCopiedRecap(false), 2500);
+  }
 
   function handleFilterShift(val: 'all' | ShiftType) {
     setShiftFilter(val);
@@ -650,6 +679,83 @@ export function RiwayatView({
           </div>
         </div>
       )}
+
+      {/* 4b. Copy Rekap Insentif (WhatsApp Format) */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-gray-100 dark:border-slate-800 shadow-sm space-y-3.5 transition-colors">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-gray-900 dark:text-slate-100 flex items-center gap-2">
+              <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Rekap Insentif Periode {incentiveRecap.periodLabel}</span>
+            </h2>
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">
+              Hari biasa Rp 50.000/shift &bull; Sabtu/Minggu/Libur Rp 75.000/shift. Mengikuti periode &amp; filter di atas.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyIncentiveRecap}
+            disabled={incentiveRecap.entryCount === 0}
+            className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all min-h-[40px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              copiedRecap
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
+            }`}
+          >
+            {copiedRecap ? (
+              <>
+                <Check className="h-4 w-4" />
+                <span>Rekap Tersalin!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4" />
+                <span>Copy Rekap Insentif</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 text-center">
+          {[
+            {
+              label: 'Total Magang',
+              value: incentiveRecap.magangTotal,
+              cardCls: 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-100 dark:border-blue-900/50',
+              labelCls: 'text-blue-700 dark:text-blue-300',
+              valCls: 'text-blue-900 dark:text-blue-100',
+            },
+            {
+              label: 'Total Freelance',
+              value: incentiveRecap.freelanceTotal,
+              cardCls: 'bg-purple-50/70 dark:bg-purple-950/30 border-purple-100 dark:border-purple-900/50',
+              labelCls: 'text-purple-700 dark:text-purple-300',
+              valCls: 'text-purple-900 dark:text-purple-100',
+            },
+            {
+              label: 'Grand Total',
+              value: incentiveRecap.grandTotal,
+              cardCls: 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200/80 dark:border-emerald-900/50',
+              labelCls: 'text-emerald-700 dark:text-emerald-300',
+              valCls: 'text-emerald-900 dark:text-emerald-100',
+            },
+          ].map((stat) => (
+            <div key={stat.label} className={`rounded-xl border px-2.5 py-2 ${stat.cardCls}`}>
+              <span className={`text-[10px] font-semibold block ${stat.labelCls}`}>
+                {stat.label}
+              </span>
+              <span className={`text-xs sm:text-sm font-extrabold ${stat.valCls}`}>
+                Rp {new Intl.NumberFormat('id-ID').format(stat.value)}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <pre className="w-full max-h-80 overflow-y-auto rounded-xl bg-gray-50 dark:bg-slate-950/70 border border-gray-200 dark:border-slate-800 p-3.5 text-[11px] sm:text-xs font-mono text-gray-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed select-all">
+          {incentiveRecap.text}
+        </pre>
+      </div>
     </div>
 
       {/* 5. DRAWER SLIDE-OVER (3 Pekerjaan per Shift) */}

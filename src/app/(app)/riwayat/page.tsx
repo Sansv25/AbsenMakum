@@ -76,14 +76,18 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const { data: profilesData } = userIds.length > 0
     ? await supabase
         .from('profiles')
-        .select('id, full_name, email')
+        .select('id, full_name, email, roles')
         .in('id', userIds)
     : { data: [] };
 
   const profileMap = new Map<string, string>();
+  const freelanceSet = new Set<string>();
   for (const p of profilesData ?? []) {
     const displayName = p.full_name?.trim() || p.email || 'Petugas';
     profileMap.set(p.id, displayName);
+    if (Array.isArray(p.roles) && p.roles.includes('freelance')) {
+      freelanceSet.add(p.id);
+    }
   }
 
   // Group attachments by attendance_id
@@ -167,6 +171,7 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
 
         // Nama petugas HANYA diambil jika shift pekerjaan ini tidak kosong (sudah ada yang mengisi)
         const userName = (status !== 'kosong' && actualOfficerUserId) ? (profileMap.get(actualOfficerUserId) ?? null) : null;
+        const isFreelance = !!(status !== 'kosong' && actualOfficerUserId && freelanceSet.has(actualOfficerUserId));
         const aktivitasThumbnails = aktivitas
           .map((a) => signedUrlMap.get(a.storage_path) ?? null)
           .filter((url): url is string => !!url);
@@ -185,6 +190,7 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
           aktivitasCount,
           ticketCount: tickets.length,
           userName,
+          isFreelance,
         };
       }
 
