@@ -6,11 +6,16 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "dev:vinext": "vite dev --port 3001",
+    "build:vinext": "vite build",
+    "start:vinext": "vite preview",
+    "deploy:vinext": "vinext-cloudflare deploy"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
+    "@vinext/cloudflare": "^1.5.0",
     "autoprefixer": "^10.6.2",
     "browser-image-compression": "^2.0.2",
     "date-fns": "^4.4.0",
@@ -23,19 +28,27 @@
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-server-dom-webpack": "^19.3.1",
     "sweetalert2": "^11.26.25",
+    "vinext": "^1.4.7",
     "yet-another-react-lightbox": "^3.33.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.0",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-rsc": "^0.5.41",
+    "cf": "^1.0.0-rc.7",
     "eslint": "^9",
     "eslint-config-next": "^15.5.29",
     "pg": "^8.23.1",
     "tailwindcss": "^3.4.19",
-    "typescript": "^5"
-  }
+    "typescript": "^5",
+    "vite": "^8.3.0"
+  },
+  "type": "module"
 }

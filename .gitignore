@@ -47,3 +47,6 @@ bot/.session.json
 .bot_id
 bot/.bot_id
 .chrome_instagram_profile/
+/dist/
+.vinext/
+.cloudflare/
