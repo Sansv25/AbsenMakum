@@ -196,6 +196,7 @@ export default function TicketingDashboardPage() {
     });
 
     const checkDraft = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       fetch('/api/ticketing/ai/pending-reply')
         .then((r) => r.json())
         .then((d) => {
@@ -229,26 +230,32 @@ export default function TicketingDashboardPage() {
     };
 
     checkDraft();
-    const interval = setInterval(checkDraft, 4000);
+    const interval = setInterval(checkDraft, 20000);
     return () => clearInterval(interval);
   }, []);
 
   const fetchTickets = useCallback(async () => {
     try {
       const supabase = createClient();
-      const [{ data: ticketsData, error: ticketsError }, queueRes] = await Promise.all([
-        supabase.from('tickets').select('*').order('created_at', { ascending: false }),
-        fetch('/api/ticketing/reorder')
-          .then((r) => r.json())
-          .catch(() => ({ ticketIds: [] })),
-      ]);
+      const [{ data: ticketsData, error: ticketsError }, { data: queueSettingRow }] =
+        await Promise.all([
+          supabase.from('tickets').select('*').order('created_at', { ascending: false }),
+          supabase
+            .from('ticketing_settings')
+            .select('value')
+            .eq('key', 'queue_order')
+            .maybeSingle(),
+        ]);
 
       if (ticketsError) {
         throw new Error(ticketsError.message);
       }
 
       const loadedTickets = (ticketsData ?? []) as Ticket[];
-      setQueueOrder(queueRes?.ticketIds || []);
+      const orderedIds = Array.isArray(queueSettingRow?.value)
+        ? (queueSettingRow.value as string[])
+        : [];
+      setQueueOrder(orderedIds);
       setTickets(loadedTickets);
       setNowMs(Date.now());
 
@@ -346,11 +353,12 @@ export default function TicketingDashboardPage() {
       )
       .subscribe();
 
-    // Background polling setiap 3.5 detik sebagai backup jika koneksi WebSocket terputus/idle
+    // Background polling cadangan setiap 25 detik saat tab aktif (utama lewat WebSocket Realtime)
     const pollInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       fetchTickets();
       fetchBotStatus();
-    }, 3500);
+    }, 25000);
 
     const clockInterval = setInterval(() => {
       setNowMs(Date.now());
@@ -385,6 +393,7 @@ export default function TicketingDashboardPage() {
     let isPolling = false;
     const interval = setInterval(async () => {
       if (isPolling) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       isPolling = true;
       try {
         const res = await fetch('/api/ticketing/sync-chat', { method: 'POST' });
@@ -397,7 +406,7 @@ export default function TicketingDashboardPage() {
       } finally {
         isPolling = false;
       }
-    }, 15000);
+    }, 30000);
 
     return () => clearInterval(interval);
   }, [tickets, fetchTickets]);
@@ -689,6 +698,7 @@ export default function TicketingDashboardPage() {
         syncing={syncing}
         onSync={handleSyncChat}
         isOwner={isOwner}
+        botStatus={botStatus}
         onCreateTicket={canCreateTicket ? () => setIsNewTicketModalOpen(true) : undefined}
       />
 

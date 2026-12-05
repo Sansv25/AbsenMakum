@@ -16,10 +16,6 @@ export async function GET(req: Request) {
     const secret = searchParams.get('secret');
     const cronSecret = process.env.CRON_SECRET;
 
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}` && secret !== cronSecret) {
-      return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
-    }
-
     // Ekstraksi Bearer Token atau ?token= (jika dipanggil oleh Bot Runner / Admin)
     const tokenParam = searchParams.get('token');
     let bearerToken: string | null = null;
@@ -29,31 +25,65 @@ export async function GET(req: Request) {
       bearerToken = tokenParam.trim();
     }
 
+    const hasCronAuthorization = Boolean(
+      cronSecret && (authHeader === `Bearer ${cronSecret}` || secret === cronSecret)
+    );
+
     // Jika bearerToken sama dengan cronSecret, jangan gunakan sebagai token Supabase
     if (bearerToken && cronSecret && bearerToken === cronSecret) {
       bearerToken = null;
     }
 
+    let supabase: SupabaseClient;
+    if (cronSecret && !hasCronAuthorization) {
+      supabase = bearerToken
+        ? createDirectClient(
+            process.env.NEXT_PUBLIC_SUPABASE_URL!,
+            process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+            { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
+          )
+        : await createServerClient();
+
+      const { data: { user }, error: authError } = await supabase.auth.getUser(
+        bearerToken || undefined
+      );
+      if (authError || !user) {
+        return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
+      }
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role, roles')
+        .eq('id', user.id)
+        .maybeSingle();
+      const roles = Array.isArray(profile?.roles) ? profile.roles : [];
+      const isOwner = user.email?.toLowerCase() === 'madesanjaya255@gmail.com' || roles.includes('owner');
+      const isAdmin = profile?.role === 'master' || roles.includes('admin');
+
+      if (!isOwner && !isAdmin) {
+        return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+      }
+    } else {
     // Inisialisasi Supabase client:
     // 1. SUPABASE_SERVICE_ROLE_KEY jika diset di server/Vercel (bypass RLS penuh)
     // 2. bearerToken jika pemanggil menyertakan token autentikasi (misal Bot Runner akun Master)
     // 3. Fallback ke createServerClient (cookies)
-    let supabase: SupabaseClient;
-    if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      supabase = createDirectClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.SUPABASE_SERVICE_ROLE_KEY
-      );
-    } else if (bearerToken) {
-      supabase = createDirectClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-        {
-          global: { headers: { Authorization: `Bearer ${bearerToken}` } },
-        }
-      );
-    } else {
-      supabase = await createServerClient();
+      if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        supabase = createDirectClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.SUPABASE_SERVICE_ROLE_KEY
+        );
+      } else if (bearerToken) {
+        supabase = createDirectClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+          {
+            global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+          }
+        );
+      } else {
+        supabase = await createServerClient();
+      }
     }
 
     const settings = await getEmailRecapSettings(supabase);

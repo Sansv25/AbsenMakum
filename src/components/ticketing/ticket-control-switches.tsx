@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Plus, RefreshCw, Bot, ShieldCheck, Zap, Lock } from 'lucide-react';
+import type { BotStatusResponse } from '@/lib/ticketing/types';
 
 interface TicketControlSwitchesProps {
   autoQueueEnabled: boolean;
@@ -15,6 +16,7 @@ interface TicketControlSwitchesProps {
   onSync: () => void;
   isOwner?: boolean;
   onCreateTicket?: () => void;
+  botStatus?: BotStatusResponse | null;
 }
 
 export function TicketControlSwitches({
@@ -28,33 +30,26 @@ export function TicketControlSwitches({
   onSync,
   isOwner = false,
   onCreateTicket,
+  botStatus: externalBotStatus,
 }: TicketControlSwitchesProps) {
-  const [botStatus, setBotStatus] = useState<{
-    online: boolean;
-    online_count?: number;
-    workers?: Array<{
-      bot_id: string;
-      ig_username: string | null;
-      user_email: string;
-      hostname: string;
-      active_ticket_id: string | null;
-      seconds_ago?: number;
-    }>;
-    user_email?: string | null;
-    seconds_ago?: number;
-  } | null>(null);
+  const [internalBotStatus, setInternalBotStatus] = useState<BotStatusResponse | null>(null);
 
   useEffect(() => {
+    // Jika parent sudah memasok botStatus (termasuk realtime), jangan duplikasi polling API
+    if (externalBotStatus !== undefined) return;
     const checkBot = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       fetch('/api/ticketing/bot-status')
         .then((r) => r.json())
-        .then((d) => setBotStatus(d))
+        .then((d) => setInternalBotStatus(d as BotStatusResponse))
         .catch(() => {});
     };
     checkBot();
-    const interval = setInterval(checkBot, 8000);
+    const interval = setInterval(checkBot, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [externalBotStatus]);
+
+  const botStatus = externalBotStatus !== undefined ? externalBotStatus : internalBotStatus;
 
   const onlineWorkers = botStatus?.workers || [];
   const onlineCount = botStatus?.online_count ?? (botStatus?.online ? 1 : 0);

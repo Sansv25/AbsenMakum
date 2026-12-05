@@ -3,6 +3,13 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getSafeRedirectPath } from '@/lib/url';
 
 export async function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // Endpoint cron memakai CRON_SECRET sendiri dan tidak perlu roundtrip cek sesi Supabase
+  if (pathname.startsWith('/api/cron')) {
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -30,7 +37,6 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
   const publicPaths = [
     '/login',
     '/register',
