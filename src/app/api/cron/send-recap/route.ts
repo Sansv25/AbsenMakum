@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createDirectClient, type SupabaseClient } from '@supabase/supabase-js';
+import { withNeonDataApi } from '@/lib/neon/data-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
 
@@ -37,10 +38,13 @@ export async function GET(req: Request) {
     let supabase: SupabaseClient;
     if (cronSecret && !hasCronAuthorization) {
       supabase = bearerToken
-        ? createDirectClient(
-            process.env.NEXT_PUBLIC_SUPABASE_URL!,
-            process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-            { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
+        ? withNeonDataApi(
+            createDirectClient(
+              process.env.NEXT_PUBLIC_SUPABASE_URL!,
+              process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+              { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
+            ),
+            bearerToken
           )
         : await createServerClient();
 
@@ -64,22 +68,28 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
       }
     } else {
-    // Inisialisasi Supabase client:
-    // 1. SUPABASE_SERVICE_ROLE_KEY jika diset di server/Vercel (bypass RLS penuh)
-    // 2. bearerToken jika pemanggil menyertakan token autentikasi (misal Bot Runner akun Master)
-    // 3. Fallback ke createServerClient (cookies)
-      if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
-        supabase = createDirectClient(
-          process.env.NEXT_PUBLIC_SUPABASE_URL!,
-          process.env.SUPABASE_SERVICE_ROLE_KEY
+      // Inisialisasi client:
+      // 1. bearerToken (misal Bot Runner akun Master) -> arahkan ke Neon Data API
+      // 2. SUPABASE_SERVICE_ROLE_KEY jika diset di server
+      // 3. Fallback ke createServerClient (cookies + Neon Data API)
+      if (bearerToken) {
+        supabase = withNeonDataApi(
+          createDirectClient(
+            process.env.NEXT_PUBLIC_SUPABASE_URL!,
+            process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+            {
+              global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+            }
+          ),
+          bearerToken
         );
-      } else if (bearerToken) {
-        supabase = createDirectClient(
-          process.env.NEXT_PUBLIC_SUPABASE_URL!,
-          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-          {
-            global: { headers: { Authorization: `Bearer ${bearerToken}` } },
-          }
+      } else if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        supabase = withNeonDataApi(
+          createDirectClient(
+            process.env.NEXT_PUBLIC_SUPABASE_URL!,
+            process.env.SUPABASE_SERVICE_ROLE_KEY
+          ),
+          process.env.SUPABASE_SERVICE_ROLE_KEY
         );
       } else {
         supabase = await createServerClient();

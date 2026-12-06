@@ -248,9 +248,28 @@ export function GroupAttendanceModal({
       }
     }, 6000);
 
-    // 2. Realtime listener via Supabase websocket
+    // 2. Realtime listener via Supabase websocket (Broadcast + Postgres Changes)
+    const refreshSessionMembers = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate(200);
+        }
+      } catch {
+        // vibration not supported
+      }
+
+      const res = await fetch(`/api/attendance/group/session?session_id=${session.id}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.session?.members) {
+          setMembers(data.session.members);
+        }
+      }
+    };
+
     const channel = supabase
       .channel(`group_session_${session.id}`)
+      .on('broadcast', { event: 'member_joined' }, refreshSessionMembers)
       .on(
         'postgres_changes',
         {
@@ -259,23 +278,7 @@ export function GroupAttendanceModal({
           table: 'group_attendance_members',
           filter: `session_id=eq.${session.id}`,
         },
-        async () => {
-          try {
-            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-              navigator.vibrate(200);
-            }
-          } catch {
-            // vibration not supported
-          }
-
-          const res = await fetch(`/api/attendance/group/session?session_id=${session.id}`);
-          if (res.ok) {
-            const data = await res.json();
-            if (data.session?.members) {
-              setMembers(data.session.members);
-            }
-          }
-        }
+        refreshSessionMembers
       )
       .subscribe();
 

@@ -12,7 +12,11 @@ import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
 import { DeleteTicketModal } from '@/components/ticketing/delete-ticket-modal';
 import { TicketAiApprovalBanner } from '@/components/ticketing/ticket-ai-approval-banner';
 import { SlashCommandBox } from '@/components/ticketing/slash-command-box';
-import { broadcastTicketChange } from '@/lib/ticketing/realtime';
+import {
+  broadcastTicketChange,
+  TICKETS_REALTIME_CHANNEL,
+  type TicketBroadcastPayload,
+} from '@/lib/ticketing/realtime';
 import { showConfirm } from '@/lib/swal';
 import {
   ArrowLeft,
@@ -277,8 +281,23 @@ function TicketDetailContent() {
       )
       .subscribe();
 
+    const broadcastChannel = supabase
+      .channel(TICKETS_REALTIME_CHANNEL, {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'ticket_changed' }, (msg) => {
+        const p = (msg as Record<string, unknown>)?.payload as TicketBroadcastPayload | undefined;
+        if (!p?.ticketId || p.ticketId === ticketId) {
+          loadTicketAndImages();
+          fetchPendingDraft();
+          fetchBotStatus();
+        }
+      })
+      .subscribe();
+
     return () => {
       supabase.removeChannel(channel);
+      supabase.removeChannel(broadcastChannel);
     };
   }, [ticketId, loadTicketAndImages, fetchPendingDraft, fetchBotStatus]);
 

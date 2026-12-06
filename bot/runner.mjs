@@ -6,6 +6,7 @@
 
 import puppeteer from 'puppeteer-core';
 import { createClient } from '@supabase/supabase-js';
+import { NeonPostgrestClient, fetchWithToken } from '@neon/postgrest-js';
 import path from 'path';
 import fs from 'fs';
 import readline from 'readline';
@@ -183,6 +184,7 @@ function loadEnv() {
   let supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
   let serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   let nvidiaApiKey = process.env.NVIDIA_NIM_API_KEY || '';
+  let neonDataApiUrl = process.env.NEXT_PUBLIC_NEON_DATA_API_URL || process.env.NEON_DATA_API_URL || '';
 
   for (const p of envPaths) {
     if (fs.existsSync(p)) {
@@ -201,22 +203,52 @@ function loadEnv() {
         if (trimmed.startsWith('NVIDIA_NIM_API_KEY=')) {
           nvidiaApiKey = trimmed.split('=')[1].trim();
         }
+        if (trimmed.startsWith('NEXT_PUBLIC_NEON_DATA_API_URL=') || trimmed.startsWith('NEON_DATA_API_URL=')) {
+          const val = trimmed.slice(trimmed.indexOf('=') + 1).trim();
+          if (val) neonDataApiUrl = val;
+        }
       }
     }
   }
 
-  return { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey };
+  return { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey, neonDataApiUrl };
 }
 
-let { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey } = loadEnv();
+let { supabaseUrl, supabaseAnonKey, serviceRoleKey, nvidiaApiKey, neonDataApiUrl } = loadEnv();
 const activeKey = serviceRoleKey || supabaseAnonKey;
 
-const supabase = createClient(supabaseUrl, activeKey, {
+const rawSupabase = createClient(supabaseUrl, activeKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
   },
 });
+
+const neonDataClient = neonDataApiUrl
+  ? new NeonPostgrestClient({
+      dataApiUrl: neonDataApiUrl,
+      options: {
+        db: { schema: 'public' },
+        global: {
+          fetch: fetchWithToken(async () => {
+            const { data, error } = await rawSupabase.auth.getSession();
+            if (error) return null;
+            return data.session?.access_token ?? null;
+          }),
+        },
+      },
+    })
+  : null;
+
+const supabase = neonDataClient
+  ? new Proxy(rawSupabase, {
+      get(target, property) {
+        if (property === 'from') return neonDataClient.from.bind(neonDataClient);
+        if (property === 'rpc') return neonDataClient.rpc.bind(neonDataClient);
+        return Reflect.get(target, property, target);
+      },
+    })
+  : rawSupabase;
 
 // Simpan / update file .env lokal secara otomatis jika belum ada atau diperbarui dari server
 function saveLocalEnv(config) {

@@ -295,6 +295,17 @@ export async function joinGroupAttendanceByToken(
     };
   }
 
+  // Siarkan secara realtime via Broadcast agar modal QR inisiator langsung terbarui meski DB di Neon
+  try {
+    await supabase.channel(`group_session_${sessionData.id}`).send({
+      type: 'broadcast',
+      event: 'member_joined',
+      payload: { userId: user.id, timestamp: Date.now() },
+    });
+  } catch {
+    // Abaikan jika broadcast gagal
+  }
+
   return {
     success: true,
     message: `Berhasil! Anda telah terverifikasi hadir absen pagi bersama ${initiatorName}.`,

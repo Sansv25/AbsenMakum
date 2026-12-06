@@ -50,3 +50,4 @@ bot/.bot_id
 /dist/
 .vinext/
 .cloudflare/
+.neon
