@@ -51,7 +51,7 @@ export default async function CompleteProfilePage() {
             ICONNET
           </p>
           <p className="text-center text-gray-500 dark:text-slate-400 text-xs mt-1.5 max-w-xs leading-relaxed">
-            Akun Google Anda berhasil terhubung. Silakan lengkapi nomor telepon dan buat password akun Anda untuk akses di semua perangkat.
+            Akun Google Anda berhasil terhubung. Silakan lengkapi nama, nomor WhatsApp, dan peran akun Anda untuk melanjutkan.
           </p>
         </div>
 

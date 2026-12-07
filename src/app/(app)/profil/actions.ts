@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { updateCurrentUserProfile } from '@/lib/data/profile';
-import { createClient } from '@/lib/supabase/server';
+import { getNeonAuth } from '@/lib/auth/server';
 import { validateWalletInput } from '@/lib/wallet';
 
 export async function updateProfileAction(formData: FormData) {
@@ -50,26 +50,42 @@ export async function updateProfileAction(formData: FormData) {
 }
 
 export async function changePasswordAction(formData: FormData) {
+  const currentPassword = (formData.get('currentPassword') as string) || '';
   const newPassword = (formData.get('newPassword') as string) || '';
   const confirmPassword = (formData.get('confirmPassword') as string) || '';
 
-  if (!newPassword || newPassword.length < 6) {
-    return { error: 'Password baru minimal 6 karakter.' };
+  if (!currentPassword) {
+    return { error: 'Password saat ini wajib diisi.' };
+  }
+
+  if (!newPassword || newPassword.length < 8) {
+    return { error: 'Password baru minimal 8 karakter.' };
   }
 
   if (newPassword !== confirmPassword) {
     return { error: 'Konfirmasi password tidak cocok dengan password baru.' };
   }
 
-  const supabase = await createClient();
-  const { error } = await supabase.auth.updateUser({
-    password: newPassword.trim(),
-  });
+  try {
+    const { error } = await getNeonAuth().changePassword({
+      currentPassword: currentPassword.trim(),
+      newPassword: newPassword.trim(),
+      revokeOtherSessions: false,
+    });
 
-  if (error) {
-    return { error: error.message || 'Gagal mengubah password akun.' };
+    if (error) {
+      const msg = (error.message || '').toLowerCase();
+      if (msg.includes('invalid password') || msg.includes('credential')) {
+        return { error: 'Password saat ini salah (atau akun Google belum memiliki password manual — minta Admin untuk set password).' };
+      }
+      return { error: error.message || 'Gagal mengubah password akun.' };
+    }
+
+    return { success: true };
+  } catch (err: unknown) {
+    return {
+      error: err instanceof Error ? err.message : 'Gagal mengubah password akun.',
+    };
   }
-
-  return { success: true };
 }
 

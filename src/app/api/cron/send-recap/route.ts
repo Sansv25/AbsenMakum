@@ -1,11 +1,32 @@
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createDirectClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { withNeonDataApi } from '@/lib/neon/data-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
 
 export const dynamic = 'force-dynamic';
+
+async function verifyNeonBearerJwt(token: string): Promise<{ sub: string; email?: string } | null> {
+  const jwksUrl =
+    process.env.NEON_AUTH_JWKS_URL ||
+    (process.env.NEON_AUTH_BASE_URL
+      ? `${process.env.NEON_AUTH_BASE_URL.replace(/\/+$/, '')}/.well-known/jwks.json`
+      : null);
+  if (!jwksUrl) return null;
+  try {
+    const jwks = createRemoteJWKSet(new URL(jwksUrl));
+    const { payload } = await jwtVerify(token, jwks);
+    if (!payload.sub) return null;
+    return {
+      sub: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(req: Request) {
   try {
@@ -37,31 +58,44 @@ export async function GET(req: Request) {
 
     let supabase: SupabaseClient;
     if (cronSecret && !hasCronAuthorization) {
-      supabase = bearerToken
-        ? withNeonDataApi(
-            createDirectClient(
-              process.env.NEXT_PUBLIC_SUPABASE_URL!,
-              process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-              { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
-            ),
-            bearerToken
-          )
-        : await createServerClient();
+      let userId: string | null = null;
+      let userEmail: string | undefined;
 
-      const { data: { user }, error: authError } = await supabase.auth.getUser(
-        bearerToken || undefined
-      );
-      if (authError || !user) {
-        return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
+      if (bearerToken) {
+        const claims = await verifyNeonBearerJwt(bearerToken);
+        if (!claims) {
+          return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
+        }
+        userId = claims.sub;
+        userEmail = claims.email;
+        supabase = withNeonDataApi(
+          createDirectClient(
+            process.env.NEXT_PUBLIC_SUPABASE_URL!,
+            process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+            { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
+          ),
+          bearerToken
+        );
+      } else {
+        supabase = await createServerClient();
+        const {
+          data: { user },
+          error: authError,
+        } = await supabase.auth.getUser();
+        if (authError || !user) {
+          return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
+        }
+        userId = user.id;
+        userEmail = user.email;
       }
 
       const { data: profile } = await supabase
         .from('profiles')
         .select('role, roles')
-        .eq('id', user.id)
+        .eq('id', userId)
         .maybeSingle();
       const roles = Array.isArray(profile?.roles) ? profile.roles : [];
-      const isOwner = user.email?.toLowerCase() === 'madesanjaya255@gmail.com' || roles.includes('owner');
+      const isOwner = userEmail?.toLowerCase() === 'madesanjaya255@gmail.com' || roles.includes('owner');
       const isAdmin = profile?.role === 'master' || roles.includes('admin');
 
       if (!isOwner && !isAdmin) {

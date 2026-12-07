@@ -77,11 +77,30 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
   const isMasterEmail = user.email?.toLowerCase() === MASTER_EMAIL.toLowerCase();
 
   // Ambil profil dari tabel public.profiles
-  const { data: profile } = await supabase
+  let { data: profile } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', user.id)
     .maybeSingle();
+
+  // Rekonsiliasi profil lama berdasarkan email terverifikasi (atau sinkronisasi role admin Neon Auth)
+  const needsAdminRoleSync =
+    isMasterEmail && (user as { role?: string | null }).role !== 'admin';
+  if (!profile || needsAdminRoleSync) {
+    try {
+      await supabase.rpc('reconcile_neon_profile');
+      if (!profile) {
+        const res = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', user.id)
+          .maybeSingle();
+        profile = res.data;
+      }
+    } catch {
+      // Abaikan jika fungsi belum terpasang dan lanjutkan ke fallback
+    }
+  }
 
   if (profile) {
     // Tentukan daftar roles yang valid

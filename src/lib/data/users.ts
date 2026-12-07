@@ -1,16 +1,7 @@
-import { createClient as createDirectSupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
+import { getNeonAuth } from '@/lib/auth/server';
 import { getCurrentUserProfile, MASTER_EMAIL } from '@/lib/data/profile';
 import type { UserRole, AppRole } from '@/lib/supabase/types';
-
-function createSupabaseAdminClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) return null;
-  return createDirectSupabaseClient(url, serviceKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
 
 export interface AdminUserItem {
   id: string;
@@ -92,28 +83,33 @@ export async function adminCreateUser(
     roles.includes('magang') || roles.includes('piket') || roles.includes('freelance');
   const finalRoles: AppRole[] = roles.length > 0 ? roles : ['magang'];
 
-  // 1. Jika SUPABASE_SERVICE_ROLE_KEY tersedia, buat user di Supabase Auth terlebih dahulu
-  //    lalu sinkronkan baris profilnya ke Neon DB.
-  const adminClient = createSupabaseAdminClient();
-  if (adminClient) {
-    const { data: created, error: authErr } = await adminClient.auth.admin.createUser({
+  if (password.length < 8) {
+    return { success: false, error: 'Password minimal 8 karakter.' };
+  }
+
+  try {
+    await supabase.rpc('reconcile_neon_profile').then(() => {}, () => {});
+
+    const { data: created, error: authErr } = await getNeonAuth().admin.createUser({
       email: normalizedEmail,
       password,
-      email_confirm: true,
-      user_metadata: {
-        role,
-        roles: finalRoles,
+      name: normalizedEmail.split('@')[0],
+      role: role === 'master' ? 'admin' : 'user',
+      data: {
+        emailVerified: true,
       },
     });
-    if (authErr || !created.user) {
+
+    const createdUserId = (created as { user?: { id?: string } } | null)?.user?.id;
+    if (authErr || !createdUserId) {
       return {
         success: false,
-        error: authErr?.message || 'Gagal membuat akun di Supabase Auth.',
+        error: authErr?.message || 'Gagal membuat akun di Neon Auth.',
       };
     }
 
     const { error: profErr } = await supabase.from('profiles').upsert({
-      id: created.user.id,
+      id: createdUserId,
       email: normalizedEmail,
       role,
       roles: finalRoles,
@@ -124,38 +120,12 @@ export async function adminCreateUser(
       return { success: false, error: profErr.message };
     }
     return { success: true };
-  }
-
-  // Fallback legacy bila berjalan full di Supabase tanpa Service Role Key
-  const { error } = await supabase.rpc('admin_create_user', {
-    new_email: normalizedEmail,
-    new_password: password,
-    new_role: role,
-  });
-
-  if (error) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error:
-        'SUPABASE_SERVICE_ROLE_KEY belum diset di server untuk membuat akun login Supabase Auth (' +
-        error.message +
-        ').',
+      error: err instanceof Error ? err.message : 'Gagal membuat akun di Neon Auth.',
     };
   }
-
-  try {
-    await supabase
-      .from('profiles')
-      .update({
-        roles: finalRoles,
-        exclude_from_recap: !isShiftUser,
-      })
-      .eq('email', normalizedEmail);
-  } catch {
-    // Abaikan jika kolom roles belum ada
-  }
-
-  return { success: true };
 }
 
 export async function adminUpdateUserRoles(
@@ -217,6 +187,13 @@ export async function adminUpdateUserRoles(
       });
     }
 
+    await getNeonAuth()
+      .admin.setRole({
+        userId: targetUserId,
+        role: syncedRole === 'master' ? 'admin' : 'user',
+      })
+      .catch(() => {});
+
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Gagal memperbarui role user.';
@@ -271,32 +248,26 @@ export async function adminUpdateUserPassword(
     return { success: false, error: 'Hanya Admin atau Owner yang diizinkan mengganti password.' };
   }
 
-  const adminClient = createSupabaseAdminClient();
-  if (adminClient) {
-    const { error: authErr } = await adminClient.auth.admin.updateUserById(targetUserId, {
-      password: newPassword,
+  if (newPassword.length < 8) {
+    return { success: false, error: 'Password baru minimal 8 karakter.' };
+  }
+
+  try {
+    await supabase.rpc('reconcile_neon_profile').then(() => {}, () => {});
+    const { error: authErr } = await getNeonAuth().admin.setUserPassword({
+      userId: targetUserId,
+      newPassword,
     });
     if (authErr) {
-      return { success: false, error: authErr.message };
+      return { success: false, error: authErr.message || 'Gagal mengganti password user.' };
     }
     return { success: true };
-  }
-
-  const { error } = await supabase.rpc('admin_update_user_password', {
-    target_user_id: targetUserId,
-    new_password: newPassword,
-  });
-
-  if (error) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error:
-        'SUPABASE_SERVICE_ROLE_KEY belum diset di server untuk ubah password Supabase Auth (' +
-        error.message +
-        ').',
+      error: err instanceof Error ? err.message : 'Gagal mengganti password user.',
     };
   }
-  return { success: true };
 }
 
 export async function adminDeleteUser(
@@ -331,12 +302,11 @@ export async function adminDeleteUser(
     return { success: false, error: delProfileErr.message };
   }
 
-  // Hapus juga akun auth di Supabase bila SUPABASE_SERVICE_ROLE_KEY tersedia
-  const adminClient = createSupabaseAdminClient();
-  if (adminClient) {
-    await adminClient.auth.admin.deleteUser(targetUserId).catch(() => {});
-  } else {
-    await supabase.rpc('admin_delete_user', { target_user_id: targetUserId }).then(() => {}, () => {});
+  // Hapus akun auth di Neon Auth
+  try {
+    await getNeonAuth().admin.removeUser({ userId: targetUserId }).catch(() => {});
+  } catch {
+    // Abaikan jika user sudah tidak ada di neon_auth.user
   }
   return { success: true };
 }

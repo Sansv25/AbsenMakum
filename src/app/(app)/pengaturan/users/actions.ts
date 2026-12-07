@@ -24,8 +24,8 @@ export async function createUserAction(formData: FormData) {
   if (!email || !password) {
     return { error: 'Email dan password wajib diisi.' };
   }
-  if (password.length < 6) {
-    return { error: 'Password minimal 6 karakter.' };
+  if (password.length < 8) {
+    return { error: 'Password minimal 8 karakter.' };
   }
 
   const result = await adminCreateUser(email, password, role, roles);
@@ -44,8 +44,8 @@ export async function changeUserRoleAction(userId: string, role: UserRole) {
 }
 
 export async function resetPasswordAction(userId: string, newPassword: string) {
-  if (!newPassword || newPassword.length < 6) {
-    return { error: 'Password minimal 6 karakter.' };
+  if (!newPassword || newPassword.length < 8) {
+    return { error: 'Password minimal 8 karakter.' };
   }
 
   const result = await adminUpdateUserPassword(userId, newPassword);

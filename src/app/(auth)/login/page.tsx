@@ -4,8 +4,8 @@ import { Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import Script from 'next/script';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { login } from './actions';
-import { createClient } from '@/lib/supabase/client';
+import { getAuthClient } from '@/lib/auth/client';
+import { clearBrowserNeonJwtCache } from '@/lib/supabase/client';
 import { GoogleIcon } from '@/components/ui/google-icon';
 import { getSafeRedirectPath } from '@/lib/url';
 import { Loader2, Mail, Lock, AlertCircle, ArrowRight, Eye, EyeOff } from 'lucide-react';
@@ -36,6 +36,7 @@ function LoginContent() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [needsOtpEmail, setNeedsOtpEmail] = useState<string | null>(null);
+  const [needsOtpType, setNeedsOtpType] = useState<'email' | 'signup'>('email');
   const [showPassword, setShowPassword] = useState(false);
   const [gisReady, setGisReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
@@ -51,24 +52,17 @@ function LoginContent() {
     setError(null);
     setGoogleLoading(true);
     try {
-      const supabase = createClient();
+      const authClient = await getAuthClient();
       const callbackUrl = new URL('/auth/callback', window.location.origin);
       if (redirectToParam && redirectToParam !== '/') {
         callbackUrl.searchParams.set('next', redirectToParam);
       }
-      const redirectTo = callbackUrl.toString();
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+      const res = await authClient.signIn.social({
         provider: 'google',
-        options: {
-          redirectTo,
-          queryParams: {
-            access_type: 'offline',
-            prompt: 'select_account',
-          },
-        },
+        callbackURL: callbackUrl.toString(),
       });
-      if (oauthError) {
-        setError(oauthError.message || 'Gagal login via Google.');
+      if (res?.error) {
+        setError(res.error.message || 'Gagal login via Google.');
         setGoogleLoading(false);
       }
     } catch (err: unknown) {
@@ -85,39 +79,27 @@ function LoginContent() {
       setGoogleLoading(true);
 
       try {
-        const supabase = createClient();
-        const { data, error: idTokenErr } = await supabase.auth.signInWithIdToken({
+        const authClient = await getAuthClient();
+        const res = await authClient.signIn.social({
           provider: 'google',
-          token: response.credential,
-          nonce: rawNonceRef.current || undefined,
+          idToken: {
+            token: response.credential,
+            nonce: rawNonceRef.current || undefined,
+          },
         });
 
-        if (idTokenErr) {
-          console.warn('signInWithIdToken failed, falling back to signInWithOAuth:', idTokenErr.message);
-          // Fallback otomatis ke Google OAuth redirect jika ID token / nonce gagal
+        if (res?.error || !res?.data) {
+          console.warn('Neon idToken login failed, falling back to OAuth redirect:', res?.error?.message);
           await handleGoogleLogin();
           return;
         }
 
-        if (data?.user) {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('phone, is_approved, role')
-            .eq('id', data.user.id)
-            .maybeSingle();
-
-          const isMaster =
-            profile?.role === 'master' ||
-            data.user.email?.toLowerCase() === 'madesanjaya255@gmail.com';
-
-          if (!profile?.phone || profile.phone.trim() === '') {
-            window.location.href = '/complete-profile';
-          } else if (!isMaster && (profile?.is_approved === false || !profile)) {
-            window.location.href = '/pending-approval';
-          } else {
-            window.location.href = redirectToParam;
-          }
-        }
+        clearBrowserNeonJwtCache();
+        const nextQuery =
+          redirectToParam && redirectToParam !== '/'
+            ? `?next=${encodeURIComponent(redirectToParam)}`
+            : '';
+        window.location.href = `/auth/callback${nextQuery}`;
       } catch (err: unknown) {
         console.warn('Error in handleGoogleCredentialResponse, fallback to OAuth:', err);
         await handleGoogleLogin();
@@ -199,25 +181,87 @@ function LoginContent() {
     setLoading(true);
 
     const formData = new FormData(e.currentTarget);
-    const result = await login(formData);
+    const cleanEmail = ((formData.get('email') as string) || '').trim().toLowerCase();
+    const password = (formData.get('password') as string) || '';
 
-    if (result?.error) {
-      setError(result.error);
-      if (result.needsOtp && result.email) {
-        setNeedsOtpEmail(result.email);
+    try {
+      const authClient = await getAuthClient();
+      const signInRes = await authClient.signIn.email({
+        email: cleanEmail,
+        password,
+      });
+
+      if (signInRes?.error) {
+        const errCode = (signInRes.error.code || '').toLowerCase();
+        const errMsg = (signInRes.error.message || '').toLowerCase();
+        if (errCode.includes('email_not_verified') || errMsg.includes('not verified') || errMsg.includes('verify')) {
+          await authClient.emailOtp
+            .sendVerificationOtp({ email: cleanEmail, type: 'email-verification' })
+            .catch(() => authClient.sendVerificationEmail({ email: cleanEmail }));
+          setError('Email Anda belum diverifikasi. Kode OTP verifikasi baru telah dikirim ke email.');
+          setNeedsOtpType('signup');
+          setNeedsOtpEmail(cleanEmail);
+          setLoading(false);
+          return;
+        }
+        if (
+          errCode.includes('invalid') ||
+          signInRes.error.status === 400 ||
+          signInRes.error.status === 401 ||
+          errMsg.includes('invalid')
+        ) {
+          setError('Email atau password salah.');
+        } else {
+          setError(signInRes.error.message || 'Gagal login, periksa kredensial Anda.');
+        }
+        setLoading(false);
+        return;
       }
-      setLoading(false);
-    } else if (result?.needsOtp && result.email) {
-      // 2FA: Kredensial valid & kode OTP terkirim, arahkan langsung ke halaman verifikasi OTP
+
+      // Kredensial valid -> jalankan 2FA Email OTP seperti alur sebelumnya
+      clearBrowserNeonJwtCache();
+      await authClient.signOut().catch(() => {});
+
+      const otpRes = await authClient.emailOtp.sendVerificationOtp({
+        email: cleanEmail,
+        type: 'sign-in',
+      });
+
+      if (otpRes?.error) {
+        setError(otpRes.error.message || 'Gagal mengirim kode verifikasi OTP ke email.');
+        setLoading(false);
+        return;
+      }
+
       const verifyParams = new URLSearchParams({
-        email: result.email,
+        email: cleanEmail,
         type: 'email',
       });
       if (redirectToParam && redirectToParam !== '/') {
         verifyParams.set('redirect_to', redirectToParam);
       }
       router.push(`/verify-otp?${verifyParams.toString()}`);
-    } else {
+    } catch (err: unknown) {
+      const authErr = err as { code?: string; message?: string } | null;
+      if (authErr && typeof authErr === 'object' && 'code' in authErr && typeof authErr.code === 'string') {
+        const code = authErr.code.toLowerCase();
+        const msg = (authErr.message || '').toLowerCase();
+        if (code.includes('email_not_verified') || msg.includes('not verified')) {
+          const authClient = await getAuthClient();
+          await authClient.emailOtp
+            .sendVerificationOtp({ email: cleanEmail, type: 'email-verification' })
+            .catch(() => {});
+          setError('Email Anda belum diverifikasi. Kode OTP baru telah dikirim ke email.');
+          setNeedsOtpType('signup');
+          setNeedsOtpEmail(cleanEmail);
+        } else if (code === 'invalid_credentials' || msg.includes('invalid')) {
+          setError('Email atau password salah.');
+        } else {
+          setError(authErr.message || 'Gagal login.');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.');
+      }
       setLoading(false);
     }
   }
@@ -308,7 +352,9 @@ function LoginContent() {
               <button
                 type="button"
                 onClick={() =>
-                  router.push(`/verify-otp?email=${encodeURIComponent(needsOtpEmail)}`)
+                  router.push(
+                    `/verify-otp?email=${encodeURIComponent(needsOtpEmail)}&type=${needsOtpType}`
+                  )
                 }
                 className="w-full flex items-center justify-center gap-1.5 py-2 px-3 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-xl text-xs font-semibold transition-colors"
               >

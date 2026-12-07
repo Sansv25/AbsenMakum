@@ -1,80 +1,80 @@
-import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { getNeonAuth } from '@/lib/auth/server';
 import { getSafeRedirectPath } from '@/lib/url';
+
+const PUBLIC_ROUTES = [
+  '/login',
+  '/register',
+  '/verify-otp',
+  '/auth/callback',
+  '/pending-approval',
+  '/auth/approve',
+  '/privacy',
+  '/terms',
+  '/api/cron',
+];
 
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  // Endpoint cron memakai CRON_SECRET sendiri dan tidak perlu roundtrip cek sesi Supabase
-  if (pathname.startsWith('/api/cron')) {
+  // Endpoint cron dan proxy auth tidak perlu diproses ulang oleh auth middleware
+  if (pathname.startsWith('/api/cron') || pathname.startsWith('/api/auth')) {
     return NextResponse.next({ request });
   }
 
-  let supabaseResponse = NextResponse.next({ request });
+  const neonAuth = getNeonAuth();
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
+  // Jika user sudah login dan membuka /login atau /register, arahkan ke dashboard/redirect_to
+  if ((pathname === '/login' || pathname === '/register') && !request.nextUrl.searchParams.has('neon_auth_session_verifier')) {
+    try {
+      const { data } = await neonAuth.getSession();
+      if (data?.session && data?.user) {
+        const redirectTo = getSafeRedirectPath(request.nextUrl.searchParams.get('redirect_to'), '/');
+        const targetUrl = new URL(redirectTo, request.url);
+        const url = request.nextUrl.clone();
+        url.pathname = targetUrl.pathname;
+        url.search = targetUrl.search;
+        return NextResponse.redirect(url);
+      }
+    } catch {
+      // Lanjutkan ke middleware standar bila gagal cek sesi
     }
-  );
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const publicPaths = [
-    '/login',
-    '/register',
-    '/verify-otp',
-    '/auth/callback',
-    '/pending-approval',
-    '/auth/approve',
-    '/privacy',
-    '/terms',
-    '/api/cron',
-  ];
-  const isPublicPage =
-    publicPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)) ||
-    pathname.startsWith('/api/cron');
-
-  // Jika belum login dan mengakses halaman yang dilindungi
-  if (!user && !isPublicPage) {
-    const originalTarget = pathname + (request.nextUrl.search || '');
-    const url = request.nextUrl.clone();
-    url.pathname = '/login';
-    url.search = '';
-    if (pathname !== '/') {
-      url.searchParams.set('redirect_to', originalTarget);
-    }
-    return NextResponse.redirect(url);
   }
 
-  // Jika sudah login dan mencoba mengakses halaman login/register
-  if (user && (pathname === '/login' || pathname === '/register')) {
-    const redirectTo = getSafeRedirectPath(request.nextUrl.searchParams.get('redirect_to'), '/');
-    const targetUrl = new URL(redirectTo, request.url);
-    const url = request.nextUrl.clone();
-    url.pathname = targetUrl.pathname;
-    url.search = targetUrl.search;
-    return NextResponse.redirect(url);
+  const authMiddleware = neonAuth.middleware({
+    loginUrl: '/login',
+    publicRoutes: PUBLIC_ROUTES,
+  });
+
+  const response = await authMiddleware(request);
+
+  // Jika middleware me-redirect ke /login dari halaman terproteksi, sertakan redirect_to
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get('location');
+    if (location) {
+      try {
+        const locUrl = new URL(location, request.url);
+        if (
+          locUrl.pathname === '/login' &&
+          pathname !== '/' &&
+          !locUrl.searchParams.has('redirect_to') &&
+          !request.nextUrl.searchParams.has('neon_auth_session_verifier')
+        ) {
+          const originalTarget = pathname + (request.nextUrl.search || '');
+          locUrl.searchParams.set('redirect_to', originalTarget);
+          const redirectResp = NextResponse.redirect(locUrl);
+          response.headers.getSetCookie?.().forEach((cookie) => {
+            redirectResp.headers.append('Set-Cookie', cookie);
+          });
+          return redirectResp;
+        }
+      } catch {
+        // Biarkan redirect asli bila URL gagal diparse
+      }
+    }
   }
 
-  return supabaseResponse;
+  return response;
 }
 
 export const config = {

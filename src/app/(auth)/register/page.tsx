@@ -4,7 +4,8 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Script from 'next/script';
-import { createClient } from '@/lib/supabase/client';
+import { createClient, clearBrowserNeonJwtCache } from '@/lib/supabase/client';
+import { getAuthClient } from '@/lib/auth/client';
 import { GoogleIcon } from '@/components/ui/google-icon';
 import { Loader2, User, Mail, Lock, AlertCircle, ArrowRight, Eye, EyeOff, GraduationCap, Clock, Ticket, Briefcase } from 'lucide-react';
 import { normalizeIndonesianPhone, isValidIndonesianPhone, extractLocalPhoneDigits } from '@/lib/phone';
@@ -31,20 +32,14 @@ export default function RegisterPage() {
     setError(null);
     setGoogleLoading(true);
     try {
-      const supabase = createClient();
+      const authClient = await getAuthClient();
       const redirectTo = `${window.location.origin}/auth/callback`;
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+      const res = await authClient.signIn.social({
         provider: 'google',
-        options: {
-          redirectTo,
-          queryParams: {
-            access_type: 'offline',
-            prompt: 'select_account',
-          },
-        },
+        callbackURL: redirectTo,
       });
-      if (oauthError) {
-        setError(oauthError.message || 'Gagal menghubungkan ke Google.');
+      if (res?.error) {
+        setError(res.error.message || 'Gagal menghubungkan ke Google.');
         setGoogleLoading(false);
       }
     } catch (err: unknown) {
@@ -61,39 +56,23 @@ export default function RegisterPage() {
       setGoogleLoading(true);
 
       try {
-        const supabase = createClient();
-        const { data, error: idTokenErr } = await supabase.auth.signInWithIdToken({
+        const authClient = await getAuthClient();
+        const res = await authClient.signIn.social({
           provider: 'google',
-          token: response.credential,
-          nonce: rawNonceRef.current || undefined,
+          idToken: {
+            token: response.credential,
+            nonce: rawNonceRef.current || undefined,
+          },
         });
 
-        if (idTokenErr) {
-          console.warn('signInWithIdToken failed, falling back to signInWithOAuth:', idTokenErr.message);
-          // Fallback otomatis ke OAuth jika One Tap / idToken gagal
+        if (res?.error || !res?.data) {
+          console.warn('Neon idToken signup failed, falling back to OAuth:', res?.error?.message);
           await handleGoogleSignUp();
           return;
         }
 
-        if (data?.user) {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('phone, is_approved, role')
-            .eq('id', data.user.id)
-            .maybeSingle();
-
-          const isMaster =
-            profile?.role === 'master' ||
-            data.user.email?.toLowerCase() === 'madesanjaya255@gmail.com';
-
-          if (!profile?.phone || profile.phone.trim() === '') {
-            window.location.href = '/complete-profile';
-          } else if (!isMaster && (profile?.is_approved === false || !profile)) {
-            window.location.href = '/pending-approval';
-          } else {
-            window.location.href = '/';
-          }
-        }
+        clearBrowserNeonJwtCache();
+        window.location.href = '/auth/callback';
       } catch (err: unknown) {
         console.warn('Error in handleGoogleCredentialResponse, fallback to OAuth:', err);
         await handleGoogleSignUp();
@@ -176,8 +155,8 @@ export default function RegisterPage() {
       setError('Nomor Telepon / WhatsApp tidak valid. Masukkan nomor HP aktif (contoh: 81234567890).');
       return;
     }
-    if (password.length < 6) {
-      setError('Password minimal 6 karakter.');
+    if (password.length < 8) {
+      setError('Password minimal 8 karakter.');
       return;
     }
     if (password !== confirmPassword) {
@@ -191,7 +170,7 @@ export default function RegisterPage() {
       const supabase = createClient();
       const cleanEmail = email.trim().toLowerCase();
 
-      // 1. Cek apakah email sudah terdaftar sebelumnya di database
+      // 1. Cek apakah email sudah terdaftar sebelumnya di Neon Auth
       const { data: alreadyRegistered } = await supabase.rpc('check_email_registered', {
         check_email: cleanEmail,
       });
@@ -202,59 +181,64 @@ export default function RegisterPage() {
         return;
       }
 
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      // Simpan sementara nama, no HP, & role agar otomatis disimpan ke public.profiles setelah verifikasi OTP
+      try {
+        sessionStorage.setItem(
+          'pending_neon_registration',
+          JSON.stringify({
+            email: cleanEmail,
+            fullName: fullName.trim(),
+            phone: normalizedPhone,
+            selectedRole,
+          })
+        );
+      } catch {
+        // Abaikan jika sessionStorage tidak tersedia
+      }
+
+      const authClient = await getAuthClient();
+      const signUpRes = await authClient.signUp.email({
         email: cleanEmail,
         password,
-        options: {
-          data: {
-            full_name: fullName.trim(),
-            name: fullName.trim(),
-            phone: normalizedPhone,
-            selected_role: selectedRole,
-            requested_role: selectedRole,
-          },
-        },
+        name: fullName.trim(),
       });
 
-      if (signUpError) {
-        const lowerErr = signUpError.message.toLowerCase();
-        if (lowerErr.includes('already registered') || lowerErr.includes('user already exists')) {
-          setError('Email ini sudah terdaftar. Silakan masuk (login) atau gunakan email lain.');
-        } else if (
-          lowerErr.includes('504') ||
-          lowerErr.includes('timeout') ||
-          lowerErr.includes('deadline exceeded')
+      if (signUpRes?.error) {
+        const lowerErr = (signUpRes.error.message || '').toLowerCase();
+        const errCode = (signUpRes.error.code || '').toLowerCase();
+        if (
+          lowerErr.includes('already') ||
+          lowerErr.includes('exist') ||
+          errCode.includes('exist')
         ) {
-          setError(
-            'Layanan pengiriman email sedang sibuk atau timeout (HTTP 504). Silakan coba lagi beberapa saat atau pasang Custom SMTP di Supabase.'
-          );
-        } else if (lowerErr.includes('error sending confirmation email')) {
-          setError(
-            'Gagal mengirim email OTP: Kredensial SMTP di Supabase ditolak (Authentication failed). Pastikan Username dan SMTP Key Brevo sudah sesuai.'
-          );
+          setError('Email ini sudah terdaftar. Silakan masuk (login) atau gunakan email lain.');
+        } else if (errCode.includes('password_too_short') || lowerErr.includes('short')) {
+          setError('Password terlalu pendek (minimal 8 karakter).');
         } else {
-          setError(signUpError.message || 'Gagal mendaftarkan akun.');
+          setError(signUpRes.error.message || 'Gagal mendaftarkan akun.');
         }
         setLoading(false);
         return;
       }
 
-      // Deteksi proteksi enumerasi Supabase (user sudah ada mengembalikan identities kosong)
-      if (data?.user?.identities && data.user.identities.length === 0) {
-        setError('Email ini sudah terdaftar. Silakan masuk (login) atau gunakan email lain.');
-        setLoading(false);
-        return;
-      }
-
-      // Jika pendaftaran berhasil dan membutuhkan konfirmasi OTP
-      if (data?.user) {
+      if (signUpRes?.data?.user) {
         router.push(`/verify-otp?email=${encodeURIComponent(cleanEmail)}&type=signup`);
       } else {
         router.push('/login');
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.';
-      setError(message);
+      const authErr = err as { code?: string; message?: string } | null;
+      if (authErr && typeof authErr === 'object' && 'message' in authErr && typeof authErr.message === 'string') {
+        const lowerErr = authErr.message.toLowerCase();
+        if (lowerErr.includes('exist') || lowerErr.includes('already')) {
+          setError('Email ini sudah terdaftar. Silakan masuk (login) atau gunakan email lain.');
+        } else {
+          setError(authErr.message || 'Gagal mendaftarkan akun.');
+        }
+      } else {
+        const message = err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.';
+        setError(message);
+      }
       setLoading(false);
     }
   }
@@ -503,7 +487,7 @@ export default function RegisterPage() {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimal 6 karakter"
+                placeholder="Minimal 8 karakter"
                 className="w-full pl-10 pr-11 py-2.5 border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
               />
               <button

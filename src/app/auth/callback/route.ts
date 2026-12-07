@@ -4,7 +4,6 @@ import { getSafeRedirectPath } from '@/lib/url';
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
-  const code = searchParams.get('code');
   const errorParam = searchParams.get('error');
   const errorDescription = searchParams.get('error_description');
   const next = getSafeRedirectPath(searchParams.get('next'), '/');
@@ -14,52 +13,40 @@ export async function GET(request: Request) {
   const isLocalEnv = process.env.NODE_ENV === 'development';
   const redirectBase = isLocalEnv ? origin : (forwardedHost ? `https://${forwardedHost}` : origin);
 
-  // Jika penyedia OAuth mengembalikan error (misal Client Secret salah di Supabase)
   if (errorParam || errorDescription) {
     const errorMsg = errorDescription || errorParam || 'Gagal autentikasi Google';
     return NextResponse.redirect(`${redirectBase}/login?error=${encodeURIComponent(errorMsg)}`);
   }
 
-  if (code) {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-    if (!error) {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (user) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('phone, is_approved, role')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        const isMaster =
-          profile?.role === 'master' ||
-          user.email?.toLowerCase() === 'madesanjaya255@gmail.com';
-
-        // 1. Prioritas Pertama: Jika nomor telepon belum diisi, WAJIB lengkapi profil & buat password dulu
-        if (!profile?.phone || profile.phone.trim() === '') {
-          return NextResponse.redirect(`${redirectBase}/complete-profile`);
-        }
-
-        // 2. Jika profil sudah lengkap, baru cek apakah perlu persetujuan admin (kecuali master)
-        if (!isMaster && (profile?.is_approved === false || !profile)) {
-          return NextResponse.redirect(`${redirectBase}/pending-approval`);
-        }
-      }
-
-      return NextResponse.redirect(`${redirectBase}${next}`);
-    } else {
-      return NextResponse.redirect(
-        `${redirectBase}/login?error=${encodeURIComponent(error.message || 'Gagal tukar sesi autentikasi')}`
-      );
-    }
+  if (!user) {
+    return NextResponse.redirect(`${redirectBase}/login?error=Sesi+autentikasi+tidak+ditemukan`);
   }
 
-  // Jika code tidak ditemukan
-  return NextResponse.redirect(`${redirectBase}/login?error=Kode+autentikasi+tidak+ditemukan`);
-}
+  // Rekonsiliasi profil lama berdasarkan email terverifikasi (mis. akun Google lama di Supabase)
+  await supabase.rpc('reconcile_neon_profile').then(() => {}, () => {});
 
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('phone, is_approved, role')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  const isMaster =
+    profile?.role === 'master' ||
+    (user.email as string | undefined)?.toLowerCase() === 'madesanjaya255@gmail.com';
+
+  if (!profile?.phone || profile.phone.trim() === '') {
+    return NextResponse.redirect(`${redirectBase}/complete-profile`);
+  }
+
+  if (!isMaster && (profile?.is_approved === false || !profile)) {
+    return NextResponse.redirect(`${redirectBase}/pending-approval`);
+  }
+
+  return NextResponse.redirect(`${redirectBase}${next}`);
+}

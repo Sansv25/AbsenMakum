@@ -3,7 +3,8 @@
 import { Suspense, useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/client';
+import { createClient, clearBrowserNeonJwtCache } from '@/lib/supabase/client';
+import { getAuthClient } from '@/lib/auth/client';
 import { getSafeRedirectPath } from '@/lib/url';
 import { Loader2, MailCheck, AlertCircle, ArrowLeft, RotateCw } from 'lucide-react';
 
@@ -50,82 +51,138 @@ function VerifyOtpContent() {
     setError(null);
     setInfoMessage(null);
 
+    const cleanEmail = email.trim().toLowerCase();
     const cleanToken = (rawToken || token).trim();
-    if (!email.trim()) {
+    if (!cleanEmail) {
       setError('Email wajib diisi.');
       return;
     }
     if (cleanToken.length < 6) {
-      setError('Masukkan kode OTP verifikasi (6 atau 8 digit).');
+      setError('Masukkan kode OTP verifikasi (6 digit).');
       return;
     }
 
     setLoading(true);
 
     try {
-      const supabase = createClient();
-      
-      // Tentukan prioritas tipe verifikasi berdasarkan alur (signup vs login 2FA)
-      const primaryType = typeParam === 'signup' ? 'signup' : 'email';
-      const secondaryType = primaryType === 'email' ? 'signup' : 'email';
+      const authClient = await getAuthClient();
+      let verifyErrorMsg: string | null = null;
 
-      let { data, error: verifyError } = await supabase.auth.verifyOtp({
-        email: email.trim().toLowerCase(),
-        token: cleanToken,
-        type: primaryType as 'email' | 'signup',
-      });
-
-      // Jika gagal dengan tipe utama, coba fallback
-      if (verifyError) {
-        const fallbackRes = await supabase.auth.verifyOtp({
-          email: email.trim().toLowerCase(),
-          token: cleanToken,
-          type: secondaryType as 'email' | 'signup',
+      if (typeParam === 'signup') {
+        const res = await authClient.emailOtp.verifyEmail({
+          email: cleanEmail,
+          otp: cleanToken,
         });
-        if (!fallbackRes.error) {
-          verifyError = null;
-          data = fallbackRes.data;
-        } else {
-          // Fallback ketiga: coba tipe magiclink jika keduanya gagal
-          const magicRes = await supabase.auth.verifyOtp({
-            email: email.trim().toLowerCase(),
-            token: cleanToken,
-            type: 'magiclink',
+        if (res?.error) {
+          const fallback = await authClient.signIn.emailOtp({
+            email: cleanEmail,
+            otp: cleanToken,
           });
-          if (!magicRes.error) {
-            verifyError = null;
-            data = magicRes.data;
-          } else {
-            verifyError = fallbackRes.error;
+          if (fallback?.error) {
+            verifyErrorMsg = res.error.message || fallback.error.message || 'Verifikasi OTP gagal.';
+          }
+        }
+      } else {
+        const res = await authClient.signIn.emailOtp({
+          email: cleanEmail,
+          otp: cleanToken,
+        });
+        if (res?.error) {
+          const fallback = await authClient.emailOtp.verifyEmail({
+            email: cleanEmail,
+            otp: cleanToken,
+          });
+          if (fallback?.error) {
+            verifyErrorMsg = res.error.message || fallback.error.message || 'Verifikasi OTP gagal.';
           }
         }
       }
 
-      if (verifyError) {
-        const lowerErr = verifyError.message.toLowerCase();
+      if (verifyErrorMsg) {
+        const lowerErr = verifyErrorMsg.toLowerCase();
         if (lowerErr.includes('expired') || lowerErr.includes('invalid')) {
           setError(
-            'Kode OTP salah atau telah kadaluarsa. Pastikan memasukkan seluruh digit kode (6 atau 8 digit) dari email TERAKHIR yang masuk.'
+            'Kode OTP salah atau telah kadaluarsa. Pastikan memasukkan kode 6-digit dari email TERAKHIR yang masuk.'
           );
         } else {
-          setError(verifyError.message || 'Verifikasi OTP gagal.');
+          setError(verifyErrorMsg);
         }
         setLoading(false);
         setApprovedViaRealtime(false);
         return;
       }
 
-      // Verifikasi berhasil! Sesi aktif
-      if (data?.user) {
-        const { data: profile } = await supabase
+      clearBrowserNeonJwtCache();
+      const supabase = createClient();
+      const sessionRes = await authClient.getSession();
+      const verifiedUser = sessionRes?.data?.user;
+
+      if (verifiedUser?.id) {
+        await supabase.rpc('reconcile_neon_profile').then(() => {}, () => {});
+
+        let { data: profile } = await supabase
           .from('profiles')
-          .select('phone, is_approved, role')
-          .eq('id', data.user.id)
+          .select('phone, is_approved, role, full_name')
+          .eq('id', verifiedUser.id)
           .maybeSingle();
 
-        const isMaster =
-          profile?.role === 'master' ||
-          data.user.email?.toLowerCase() === 'madesanjaya255@gmail.com';
+        let pendingReg: {
+          email?: string;
+          fullName?: string;
+          phone?: string;
+          selectedRole?: 'magang' | 'piket' | 'freelance' | 'tiket';
+        } | null = null;
+        try {
+          const raw = sessionStorage.getItem('pending_neon_registration');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.email?.toLowerCase() === cleanEmail) {
+              pendingReg = parsed;
+            }
+          }
+        } catch {
+          // Abaikan error sessionStorage
+        }
+
+        const isMasterEmail = cleanEmail === 'madesanjaya255@gmail.com';
+        if (!profile && pendingReg) {
+          const roleSel = pendingReg.selectedRole || 'magang';
+          const rolesArr = isMasterEmail ? ['owner', 'magang'] : [roleSel];
+          const isShiftRole = roleSel === 'magang' || roleSel === 'piket' || roleSel === 'freelance';
+          await supabase.from('profiles').upsert({
+            id: verifiedUser.id,
+            email: cleanEmail,
+            full_name: pendingReg.fullName || verifiedUser.name || null,
+            phone: pendingReg.phone || null,
+            role: isMasterEmail ? 'master' : 'user',
+            roles: rolesArr,
+            is_approved: isMasterEmail,
+            exclude_from_recap: !isMasterEmail && !isShiftRole,
+          });
+          try {
+            sessionStorage.removeItem('pending_neon_registration');
+          } catch {}
+          const refreshed = await supabase
+            .from('profiles')
+            .select('phone, is_approved, role, full_name')
+            .eq('id', verifiedUser.id)
+            .maybeSingle();
+          profile = refreshed.data;
+        } else if (profile && (!profile.phone || profile.phone.trim() === '') && pendingReg?.phone) {
+          await supabase
+            .from('profiles')
+            .update({
+              full_name: profile.full_name || pendingReg.fullName || verifiedUser.name || null,
+              phone: pendingReg.phone,
+            })
+            .eq('id', verifiedUser.id);
+          try {
+            sessionStorage.removeItem('pending_neon_registration');
+          } catch {}
+          profile = { ...profile, phone: pendingReg.phone };
+        }
+
+        const isMaster = profile?.role === 'master' || isMasterEmail;
 
         if (!profile?.phone || profile.phone.trim() === '') {
           window.location.href = '/complete-profile';
@@ -200,50 +257,34 @@ function VerifyOtpContent() {
     setResending(true);
 
     try {
-      const supabase = createClient();
+      const authClient = await getAuthClient();
       const cleanEmail = email.trim().toLowerCase();
 
-      let resendError = null;
+      let resendErrMsg: string | null = null;
       if (typeParam === 'signup') {
-        const { error } = await supabase.auth.resend({
-          type: 'signup',
+        const { error } = await authClient.emailOtp.sendVerificationOtp({
           email: cleanEmail,
+          type: 'email-verification',
         });
-        resendError = error;
         if (error) {
-          const fallbackRes = await supabase.auth.signInWithOtp({
+          const fallback = await authClient.sendVerificationEmail({
             email: cleanEmail,
-            options: { shouldCreateUser: false },
+            callbackURL: window.location.origin + '/',
           });
-          resendError = fallbackRes.error;
+          resendErrMsg = fallback?.error?.message || error.message || null;
         }
       } else {
-        const { error } = await supabase.auth.signInWithOtp({
+        const { error } = await authClient.emailOtp.sendVerificationOtp({
           email: cleanEmail,
-          options: { shouldCreateUser: false },
+          type: 'sign-in',
         });
-        resendError = error;
         if (error) {
-          const fallbackRes = await supabase.auth.resend({
-            type: 'signup',
-            email: cleanEmail,
-          });
-          resendError = fallbackRes.error;
+          resendErrMsg = error.message || null;
         }
       }
 
-      if (resendError) {
-        if (
-          resendError.message.includes('504') ||
-          resendError.message.toLowerCase().includes('timeout') ||
-          resendError.message.toLowerCase().includes('deadline exceeded')
-        ) {
-          setError(
-            'Layanan pengiriman email sedang sibuk atau timeout (HTTP 504). Silakan coba kirim ulang dalam beberapa saat.'
-          );
-        } else {
-          setError(resendError.message || 'Gagal mengirim ulang OTP.');
-        }
+      if (resendErrMsg) {
+        setError(resendErrMsg || 'Gagal mengirim ulang OTP.');
       } else {
         setInfoMessage('Kode OTP baru telah berhasil dikirim ke email Anda. Kode sebelumnya otomatis hangus/tidak berlaku lagi.');
         setCooldown(60); // Reset timer 60 detik
@@ -310,7 +351,7 @@ function VerifyOtpContent() {
             htmlFor="otp"
             className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-2 text-center"
           >
-            Kode Verifikasi OTP (6 atau 8 Digit)
+            Kode Verifikasi OTP (6 Digit)
           </label>
           <input
             ref={inputRef}
@@ -319,19 +360,18 @@ function VerifyOtpContent() {
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
-            maxLength={8}
+            maxLength={6}
             value={token}
             onChange={(e) => {
-              const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 8);
+              const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
               setToken(val);
-              // Otomatis submit jika 8 digit
-              if (val.length === 8) {
+              if (val.length === 6) {
                 setTimeout(() => {
-                  handleVerify();
+                  executeVerify(val);
                 }, 100);
               }
             }}
-            placeholder="••••••••"
+            placeholder="••••••"
             className="w-full text-center text-xl sm:text-2xl font-mono tracking-[0.3em] sm:tracking-[0.5em] py-3.5 px-4 border-2 border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
           />
         </div>

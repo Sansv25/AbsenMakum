@@ -5,10 +5,6 @@ import { saveProfileDetails } from './actions';
 import {
   User,
   Mail,
-  Lock,
-  KeyRound,
-  Eye,
-  EyeOff,
   Loader2,
   AlertCircle,
   ShieldCheck,
@@ -34,10 +30,6 @@ export function CompleteProfileForm({
   const [fullName, setFullName] = useState(initialFullName);
   const [phone, setPhone] = useState(initialPhone);
   const [requestedRole, setRequestedRole] = useState<'magang' | 'piket' | 'freelance' | 'tiket'>('magang');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,23 +49,11 @@ export function CompleteProfileForm({
       return;
     }
 
-    if (!password || password.length < 6) {
-      setError('Password minimal 6 karakter.');
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setError('Konfirmasi password tidak cocok dengan password yang dibuat.');
-      return;
-    }
-
     setLoading(true);
     const formData = new FormData();
     formData.append('fullName', fullName.trim());
     formData.append('phone', normalizedPhone);
     formData.append('requestedRole', requestedRole);
-    formData.append('password', password.trim());
-    formData.append('confirmPassword', confirmPassword.trim());
 
     const res = await saveProfileDetails(formData);
     if (res?.error) {
@@ -232,77 +212,11 @@ export function CompleteProfileForm({
         </div>
       </div>
 
-      {/* Buat Password Baru */}
-      <div>
-        <label
-          htmlFor="password"
-          className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-        >
-          Buat Password Akun <span className="text-red-500">*</span>
-        </label>
-        <div className="relative">
-          <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
-          <input
-            id="password"
-            name="password"
-            type={showPassword ? 'text' : 'password'}
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Minimal 6 karakter"
-            className="w-full pl-10 pr-11 py-2.5 border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-          />
-          <button
-            type="button"
-            onClick={() => setShowPassword((prev) => !prev)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
-            title={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-            aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-          >
-            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Konfirmasi Password */}
-      <div>
-        <label
-          htmlFor="confirmPassword"
-          className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-        >
-          Konfirmasi Password <span className="text-red-500">*</span>
-        </label>
-        <div className="relative">
-          <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
-          <input
-            id="confirmPassword"
-            name="confirmPassword"
-            type={showConfirmPassword ? 'text' : 'password'}
-            required
-            minLength={6}
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            placeholder="Ulangi password di atas"
-            className="w-full pl-10 pr-11 py-2.5 border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-          />
-          <button
-            type="button"
-            onClick={() => setShowConfirmPassword((prev) => !prev)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
-            title={showConfirmPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-            aria-label={showConfirmPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-          >
-            {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Tip Info Login di Perangkat Lain */}
+      {/* Tip Info Login Google */}
       <div className="p-3 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60 rounded-xl flex items-start gap-2.5 text-xs text-blue-900 dark:text-blue-200">
         <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          <strong>Akses Lintas Perangkat:</strong> Password ini memungkinkan Anda untuk login manual menggunakan <strong>Email &amp; Password</strong> di perangkat atau browser lain tanpa harus login ke akun Google.
+          Anda dapat langsung masuk kapan saja menggunakan <strong>Login Google</strong>. Jika butuh password login manual, Admin dapat menambahkannya lewat pengaturan akun.
         </p>
       </div>
 
@@ -314,10 +228,10 @@ export function CompleteProfileForm({
         {loading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Menyimpan &amp; Membuat Kredensial...</span>
+            <span>Menyimpan Profil...</span>
           </>
         ) : (
-          <span>Simpan Profil &amp; Password</span>
+          <span>Simpan Profil &amp; Lanjutkan</span>
         )}
       </button>
     </form>

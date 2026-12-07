@@ -83,6 +83,8 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
   const [error, setError] = useState<string | null>(null);
 
   // State untuk Password Akun
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -94,8 +96,13 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
     e.preventDefault();
     setPwdError(null);
 
-    if (newPassword.length < 6) {
-      setPwdError('Password baru minimal 6 karakter.');
+    if (!currentPassword) {
+      setPwdError('Password saat ini wajib diisi.');
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      setPwdError('Password baru minimal 8 karakter.');
       return;
     }
 
@@ -107,6 +114,7 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
     try {
       setPwdLoading(true);
       const formData = new FormData();
+      formData.append('currentPassword', currentPassword.trim());
       formData.append('newPassword', newPassword.trim());
       formData.append('confirmPassword', confirmNewPassword.trim());
 
@@ -116,6 +124,7 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
         showAlert('Gagal', res.error, 'error');
       } else {
         showToast('Password akun berhasil diperbarui!', 'success');
+        setCurrentPassword('');
         setNewPassword('');
         setConfirmNewPassword('');
       }
@@ -612,6 +621,36 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
         <div className="space-y-3">
           <div>
             <label
+              htmlFor="currentPassword"
+              className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
+            >
+              Password Saat Ini <span className="text-red-500">*</span>
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
+              <input
+                id="currentPassword"
+                type={showCurrentPassword ? 'text' : 'password'}
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Masukkan password saat ini"
+                className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCurrentPassword((prev) => !prev)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
+                title={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                aria-label={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+              >
+                {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label
               htmlFor="newPassword"
               className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
             >
@@ -623,10 +662,10 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
                 id="newPassword"
                 type={showNewPassword ? 'text' : 'password'}
                 required
-                minLength={6}
+                minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimal 6 karakter"
+                placeholder="Minimal 8 karakter"
                 className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
               />
               <button
@@ -654,7 +693,7 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
                 id="confirmNewPassword"
                 type={showConfirmNewPassword ? 'text' : 'password'}
                 required
-                minLength={6}
+                minLength={8}
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
                 placeholder="Ulangi password baru"
