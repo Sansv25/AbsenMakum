@@ -80,16 +80,32 @@ function LoginContent() {
 
       try {
         const authClient = await getAuthClient();
+        const callbackUrl = new URL('/auth/callback', window.location.origin);
+        if (redirectToParam && redirectToParam !== '/') {
+          callbackUrl.searchParams.set('next', redirectToParam);
+        }
         const res = await authClient.signIn.social({
           provider: 'google',
+          callbackURL: callbackUrl.toString(),
           idToken: {
             token: response.credential,
             nonce: rawNonceRef.current || undefined,
           },
         });
 
-        if (res?.error || !res?.data) {
+        const dataObj = res?.data as { user?: unknown; url?: string; redirect?: boolean } | null | undefined;
+        if (res?.error || !dataObj) {
           console.warn('Neon idToken login failed, falling back to OAuth redirect:', res?.error?.message);
+          await handleGoogleLogin();
+          return;
+        }
+
+        if (dataObj.url && !dataObj.user) {
+          window.location.href = dataObj.url;
+          return;
+        }
+
+        if (!dataObj.user) {
           await handleGoogleLogin();
           return;
         }

@@ -59,14 +59,26 @@ export default function RegisterPage() {
         const authClient = await getAuthClient();
         const res = await authClient.signIn.social({
           provider: 'google',
+          callbackURL: `${window.location.origin}/auth/callback`,
           idToken: {
             token: response.credential,
             nonce: rawNonceRef.current || undefined,
           },
         });
 
-        if (res?.error || !res?.data) {
+        const dataObj = res?.data as { user?: unknown; url?: string; redirect?: boolean } | null | undefined;
+        if (res?.error || !dataObj) {
           console.warn('Neon idToken signup failed, falling back to OAuth:', res?.error?.message);
+          await handleGoogleSignUp();
+          return;
+        }
+
+        if (dataObj.url && !dataObj.user) {
+          window.location.href = dataObj.url;
+          return;
+        }
+
+        if (!dataObj.user) {
           await handleGoogleSignUp();
           return;
         }
