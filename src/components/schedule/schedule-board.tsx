@@ -22,6 +22,13 @@ import {
   GripVertical,
   Palette,
   Pencil,
+  Calendar,
+  Columns3,
+  Table2,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Target,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -89,6 +96,37 @@ export function ScheduleBoard({
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [sectionFilter, setSectionFilter] = useState<'all' | 'magang' | 'freelance'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Responsive viewport & mobile/tablet view modes
+  const [viewportWidth, setViewportWidth] = useState<number>(1280);
+  const [viewMode, setViewMode] = useState<'daily' | 'weekly' | 'matrix'>('matrix');
+  const didAutoSelectViewRef = useRef(false);
+  const didAutoScrollTodayRef = useRef(false);
+  const [selectedDayStr, setSelectedDayStr] = useState<string>(() =>
+    todayStr.startsWith(`${initialMonth}-`) ? todayStr : `${initialMonth}-01`
+  );
+  const [selectedWeekIdx, setSelectedWeekIdx] = useState<number>(0);
+  const [showMobileTools, setShowMobileTools] = useState(false);
+  const [showMobileLegend, setShowMobileLegend] = useState(false);
+
+  const isMobileViewport = viewportWidth < 640;
+  const isTabletViewport = viewportWidth >= 640 && viewportWidth < 1024;
+
+  useEffect(() => {
+    const syncViewport = () => {
+      const w = window.innerWidth;
+      setViewportWidth(w);
+      if (!didAutoSelectViewRef.current) {
+        didAutoSelectViewRef.current = true;
+        if (w < 640) {
+          setViewMode('daily');
+        }
+      }
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   // Single & multi-cell selection + drag select state
   const [pickerTargets, setPickerTargets] = useState<ActiveCellTarget[]>([]);
@@ -605,6 +643,56 @@ export function ScheduleBoard({
   );
 
   const columns = buildScheduleColumns(selectedMonth, data.redDates, false);
+
+  // Sinkronkan tanggal & minggu terpilih saat ganti bulan
+  useEffect(() => {
+    const defaultDay = todayStr.startsWith(`${selectedMonth}-`) ? todayStr : `${selectedMonth}-01`;
+    setSelectedDayStr(defaultDay);
+    const dayNum = parseInt(defaultDay.slice(-2), 10);
+    setSelectedWeekIdx(Number.isFinite(dayNum) && dayNum > 0 ? Math.floor((dayNum - 1) / 7) : 0);
+  }, [selectedMonth, todayStr]);
+
+  const totalWeeks = Math.max(1, Math.ceil(columns.length / 7));
+  const clampedWeekIdx = Math.min(Math.max(0, selectedWeekIdx), totalWeeks - 1);
+  const visibleColumns =
+    viewMode === 'weekly'
+      ? columns.slice(clampedWeekIdx * 7, clampedWeekIdx * 7 + 7)
+      : columns;
+
+  const jumpToToday = useCallback(
+    (targetMode?: 'daily' | 'weekly' | 'matrix') => {
+      const activeMode = targetMode || viewMode;
+      const todayMonth = todayStr.slice(0, 7);
+      if (todayMonth && todayMonth !== selectedMonth) {
+        setSelectedMonth(todayMonth);
+      }
+      setSelectedDayStr(todayStr);
+      const dayNum = parseInt(todayStr.slice(-2), 10);
+      if (Number.isFinite(dayNum) && dayNum > 0) {
+        setSelectedWeekIdx(Math.floor((dayNum - 1) / 7));
+      }
+      if (activeMode === 'matrix') {
+        setTimeout(() => {
+          const th = document.querySelector(`[data-schedule-col="${todayStr}"]`);
+          th?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          setHoveredCell({ section: 'magang', rowIdx: -1, dateStr: todayStr });
+        }, 80);
+      }
+    },
+    [selectedMonth, todayStr, viewMode]
+  );
+
+  // Auto-scroll ke kolom hari ini di mode Matriks agar di tablet/HP langsung fokus ke tanggal berjalan
+  useEffect(() => {
+    if (loading || viewMode !== 'matrix' || didAutoScrollTodayRef.current) return;
+    if (!todayStr.startsWith(`${selectedMonth}-`)) return;
+    didAutoScrollTodayRef.current = true;
+    const t = setTimeout(() => {
+      const th = document.querySelector(`[data-schedule-col="${todayStr}"]`);
+      th?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }, 150);
+    return () => clearTimeout(t);
+  }, [loading, viewMode, selectedMonth, todayStr]);
 
   const makeCellKey = (section: 'magang' | 'freelance', memberId: string, dateStr: string) =>
     `${section}::${memberId}::${dateStr}`;
@@ -1150,6 +1238,12 @@ export function ScheduleBoard({
     rows: ScheduleMember[]
   ) => {
     const summaryColCount = section === 'magang' ? 4 : 3;
+    const hideNoCol = isMobileViewport;
+    const stickyNoWidth = 36;
+    const stickyNameWidth = isMobileViewport ? 104 : isTabletViewport ? 128 : 160;
+    const stickyNameLeft = hideNoCol ? 0 : stickyNoWidth;
+    const dateColWidth = isMobileViewport ? 42 : 44;
+    const leftStickyColsCount = hideNoCol ? 1 : 2;
 
     const footerConfigs =
       section === 'magang'
@@ -1244,10 +1338,10 @@ export function ScheduleBoard({
             className="w-max table-fixed border-separate border-spacing-0 text-[11px] select-none"
           >
             <colgroup>
-              <col style={{ width: 38 }} />
-              <col style={{ width: 160 }} />
-              {columns.map((col) => (
-                <col key={`col-${section}-${col.dateStr}`} style={{ width: 44 }} />
+              {!hideNoCol && <col style={{ width: stickyNoWidth }} />}
+              <col style={{ width: stickyNameWidth }} />
+              {visibleColumns.map((col) => (
+                <col key={`col-${section}-${col.dateStr}`} style={{ width: dateColWidth }} />
               ))}
               {section === 'magang' ? (
                 <>
@@ -1268,24 +1362,35 @@ export function ScheduleBoard({
             <thead>
               {/* Row 1: Month header */}
               <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200">
+                {!hideNoCol && (
+                  <th
+                    rowSpan={3}
+                    style={{ width: stickyNoWidth, minWidth: stickyNoWidth, maxWidth: stickyNoWidth }}
+                    className="sticky left-0 z-20 box-border bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-1 py-1.5 text-center font-bold"
+                  >
+                    No
+                  </th>
+                )}
                 <th
                   rowSpan={3}
-                  className="sticky left-0 z-20 box-border w-[38px] min-w-[38px] max-w-[38px] bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-1 py-1.5 text-center font-bold"
-                >
-                  No
-                </th>
-                <th
-                  rowSpan={3}
-                  className="sticky left-[38px] z-20 box-border w-[160px] min-w-[160px] max-w-[160px] bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-3 py-1.5 text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                  style={{
+                    left: stickyNameLeft,
+                    width: stickyNameWidth,
+                    minWidth: stickyNameWidth,
+                    maxWidth: stickyNameWidth,
+                  }}
+                  className="sticky z-20 box-border bg-slate-100 dark:bg-slate-800 border-r border-b border-t border-slate-200 dark:border-slate-700 px-2 sm:px-3 py-1.5 text-left font-bold shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                 >
                   Nama
                 </th>
 
                 <th
-                  colSpan={columns.length}
+                  colSpan={visibleColumns.length}
                   className="border border-slate-200 dark:border-slate-700 px-2 py-1 text-center font-bold bg-blue-100 dark:bg-blue-950/70 text-blue-900 dark:text-blue-200"
                 >
-                  {formatMonthTitleID(selectedMonth).toUpperCase()}
+                  {viewMode === 'weekly'
+                    ? `${formatMonthTitleID(selectedMonth).toUpperCase()} • MINGGU ${clampedWeekIdx + 1}`
+                    : formatMonthTitleID(selectedMonth).toUpperCase()}
                 </th>
 
                 {section === 'magang' ? (
@@ -1349,14 +1454,15 @@ export function ScheduleBoard({
 
               {/* Row 2: Short weekday labels */}
               <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
-                {columns.map((col) => {
+                {visibleColumns.map((col) => {
                   const isToday = col.dateStr === todayStr;
                   const isHoveredCol =
                     hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
                   return (
                     <th
                       key={`day-${section}-${col.dateStr}`}
-                      className={`box-border w-[44px] min-w-[44px] max-w-[44px] border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold transition-colors ${
+                      style={{ width: dateColWidth, minWidth: dateColWidth, maxWidth: dateColWidth }}
+                      className={`box-border border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold transition-colors ${
                         isToday
                           ? 'bg-emerald-200 dark:bg-emerald-800/80 text-emerald-950 dark:text-emerald-100'
                           : col.isRedDate
@@ -1374,7 +1480,7 @@ export function ScheduleBoard({
 
               {/* Row 3: Date numbers (clickable to toggle red holiday) */}
               <tr>
-                {columns.map((col) => {
+                {visibleColumns.map((col) => {
                   const isToday = col.dateStr === todayStr;
                   const isHoveredCol =
                     hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
@@ -1388,7 +1494,8 @@ export function ScheduleBoard({
                           ? `Klik untuk ubah status tanggal merah (${col.dateStr})`
                           : col.dateStr
                       }
-                      className={`box-border w-[44px] min-w-[44px] max-w-[44px] border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
+                      style={{ width: dateColWidth, minWidth: dateColWidth, maxWidth: dateColWidth }}
+                      className={`box-border border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
                         editUnlocked ? 'cursor-pointer hover:opacity-85' : ''
                       } ${
                         isToday
@@ -1411,7 +1518,7 @@ export function ScheduleBoard({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={2 + columns.length + summaryColCount + (editUnlocked ? 1 : 0)}
+                    colSpan={leftStickyColsCount + visibleColumns.length + summaryColCount + (editUnlocked ? 1 : 0)}
                     className="p-6 text-center text-xs text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-800"
                   >
                     Tidak ada anggota yang cocok dengan pencarian.
@@ -1474,16 +1581,19 @@ export function ScheduleBoard({
                           : ''
                       }`}
                     >
-                      <td
-                        onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
-                        className={`sticky left-0 z-10 box-border w-[38px] min-w-[38px] max-w-[38px] border-r border-b border-slate-200 dark:border-slate-800 px-1 py-1.5 text-center font-semibold text-slate-500 transition-colors ${
-                          isHoveredRow
-                            ? 'bg-sky-50 dark:bg-slate-800 text-sky-700 dark:text-sky-300'
-                            : 'bg-white dark:bg-slate-900'
-                        }`}
-                      >
-                        {idx + 1}
-                      </td>
+                      {!hideNoCol && (
+                        <td
+                          onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
+                          style={{ width: stickyNoWidth, minWidth: stickyNoWidth, maxWidth: stickyNoWidth }}
+                          className={`sticky left-0 z-10 box-border border-r border-b border-slate-200 dark:border-slate-800 px-1 py-1.5 text-center font-semibold text-slate-500 transition-colors ${
+                            isHoveredRow
+                              ? 'bg-sky-50 dark:bg-slate-800 text-sky-700 dark:text-sky-300'
+                              : 'bg-white dark:bg-slate-900'
+                          }`}
+                        >
+                          {idx + 1}
+                        </td>
+                      )}
                       <td
                         onMouseEnter={() => setHoveredCell({ section, rowIdx: idx, dateStr: '' })}
                         onClick={() => {
@@ -1501,15 +1611,19 @@ export function ScheduleBoard({
                             ? `Klik nama "${member.name}" untuk atur warna kelompok / ubah nama`
                             : member.name
                         }
-                        style={
-                          member.nameBgColor
+                        style={{
+                          left: stickyNameLeft,
+                          width: stickyNameWidth,
+                          minWidth: stickyNameWidth,
+                          maxWidth: stickyNameWidth,
+                          ...(member.nameBgColor
                             ? {
                                 backgroundColor: member.nameBgColor,
                                 color: member.nameTextColor || '#FFFFFF',
                               }
-                            : undefined
-                        }
-                        className={`sticky left-[38px] z-10 box-border w-[160px] min-w-[160px] max-w-[160px] border-r border-b border-slate-200 dark:border-slate-800 px-2.5 py-1.5 font-bold whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition ${
+                            : {}),
+                        }}
+                        className={`sticky z-10 box-border border-r border-b border-slate-200 dark:border-slate-800 px-2 sm:px-2.5 py-2 sm:py-1.5 font-bold whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition ${
                           member.nameBgColor
                             ? isHoveredRow
                               ? 'brightness-110 ring-1 ring-inset ring-sky-400/70'
@@ -1519,7 +1633,7 @@ export function ScheduleBoard({
                             : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100'
                         } ${editUnlocked ? 'cursor-pointer hover:brightness-110' : ''}`}
                       >
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1 sm:gap-1.5">
                           {editUnlocked && (
                             <span
                               draggable
@@ -1544,14 +1658,15 @@ export function ScheduleBoard({
                                   : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
                               }`}
                             >
-                              <GripVertical className="w-3.5 h-3.5" />
+                              <GripVertical className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                             </span>
                           )}
                           <span className="truncate">{member.name}</span>
                         </div>
                       </td>
 
-                      {columns.map((col, colIdx) => {
+                      {visibleColumns.map((col) => {
+                        const colIdx = columns.findIndex((c) => c.dateStr === col.dateStr);
                         const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
                         const meta = getShiftMeta(code, shiftLegend);
                         const key = makeCellKey(section, member.id, col.dateStr);
@@ -1692,11 +1807,11 @@ export function ScheduleBoard({
                             }`}
                           >
                             {meta ? (
-                              <span className="inline-flex items-center justify-center w-full min-h-[26px] px-1 font-extrabold text-[10px] whitespace-nowrap tracking-tight">
+                              <span className="inline-flex items-center justify-center w-full min-h-[32px] sm:min-h-[26px] px-1 font-extrabold text-[10px] whitespace-nowrap tracking-tight">
                                 {meta.code}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center justify-center w-full min-h-[26px] text-slate-300 dark:text-slate-700 text-[10px]">
+                              <span className="inline-flex items-center justify-center w-full min-h-[32px] sm:min-h-[26px] text-slate-300 dark:text-slate-700 text-[10px]">
                                 {editUnlocked ? '·' : ''}
                               </span>
                             )}
@@ -1799,12 +1914,12 @@ export function ScheduleBoard({
                   className="bg-slate-50 dark:bg-slate-800/70 font-semibold text-slate-700 dark:text-slate-300"
                 >
                   <td
-                    colSpan={2}
-                    className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                    colSpan={leftStickyColsCount}
+                    className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 sm:px-3 py-1.5 text-right italic shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] truncate max-w-[140px] sm:max-w-none"
                   >
-                    {cfg.label}
+                    {isMobileViewport ? cfg.label.replace(' per hari', '') : cfg.label}
                   </td>
-                  {columns.map((col) => {
+                  {visibleColumns.map((col) => {
                     const count = cfg.sourceRows.filter((r) =>
                       cfg.codes.has((r.cells[col.dateStr] || '').trim().toUpperCase())
                     ).length;
@@ -1844,6 +1959,399 @@ export function ScheduleBoard({
             </tfoot>
           </table>
         </div>
+      </div>
+    );
+  };
+
+  const renderWeeklyBar = () => {
+    const startCol = visibleColumns[0];
+    const endCol = visibleColumns[visibleColumns.length - 1];
+    const rangeLabel =
+      startCol && endCol ? `Tgl ${startCol.dayNum} – ${endCol.dayNum}` : '';
+    return (
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center justify-between sm:justify-start gap-2">
+          <button
+            type="button"
+            disabled={clampedWeekIdx <= 0}
+            onClick={() => setSelectedWeekIdx((w) => Math.max(0, w - 1))}
+            className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+            title="Minggu Sebelumnya"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <div className="text-center sm:text-left">
+            <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+              Minggu ke-{clampedWeekIdx + 1}{' '}
+              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                ({rangeLabel})
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={clampedWeekIdx >= totalWeeks - 1}
+            onClick={() => setSelectedWeekIdx((w) => Math.min(totalWeeks - 1, w + 1))}
+            className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+            title="Minggu Berikutnya"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {Array.from({ length: totalWeeks }, (_, idx) => {
+            const wCols = columns.slice(idx * 7, idx * 7 + 7);
+            const hasToday = wCols.some((c) => c.dateStr === todayStr);
+            const isActive = clampedWeekIdx === idx;
+            return (
+              <button
+                key={`week-pill-${idx}`}
+                type="button"
+                onClick={() => setSelectedWeekIdx(idx)}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : hasToday
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                M{idx + 1}
+                {wCols[0] && wCols[wCols.length - 1]
+                  ? ` (${wCols[0].dayNum}-${wCols[wCols.length - 1].dayNum})`
+                  : ''}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDailyView = () => {
+    const activeColIndex = Math.max(
+      0,
+      columns.findIndex((c) => c.dateStr === selectedDayStr)
+    );
+    const activeCol = columns[activeColIndex] || columns[0];
+    if (!activeCol) return null;
+
+    const activeDateStr = activeCol.dateStr;
+    const isToday = activeDateStr === todayStr;
+    const incompleteForDay = incompleteDays.find((d) => d.dateStr === activeDateStr);
+
+    const dayPiketBadges: Array<{ name: string; code: string; meta: ShiftCodeMeta | null }> = [];
+    for (const row of [...data.magangRows, ...data.freelanceRows]) {
+      const code = (row.cells[activeDateStr] || '').trim().toUpperCase();
+      if (!code || code === 'L') continue;
+      dayPiketBadges.push({
+        name: row.name,
+        code,
+        meta: getShiftMeta(code, shiftLegend),
+      });
+    }
+
+    const renderDailySection = (
+      section: 'magang' | 'freelance',
+      title: string,
+      rows: ScheduleMember[]
+    ) => (
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+        <div className="px-4 py-3 bg-slate-900 dark:bg-slate-950 text-white flex items-center justify-between gap-2 border-b border-slate-800">
+          <div className="min-w-0">
+            <h2 className="text-xs sm:text-sm font-extrabold tracking-tight flex items-center gap-2">
+              {section === 'magang' ? (
+                <Users className="w-4 h-4 text-purple-400 shrink-0" />
+              ) : (
+                <Briefcase className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+              <span className="truncate">{title}</span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-slate-200 shrink-0">
+                {rows.length} orang
+              </span>
+            </h2>
+          </div>
+
+          {editUnlocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setAddTargetSection(section);
+                setNewMemberName('');
+              }}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tambah</span>
+            </button>
+          )}
+        </div>
+
+        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+          {rows.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400 dark:text-slate-500">
+              Tidak ada anggota yang cocok dengan pencarian.
+            </div>
+          ) : (
+            rows.map((member, idx) => {
+              const code = (member.cells[activeDateStr] || '').trim().toUpperCase();
+              const meta = getShiftMeta(code, shiftLegend);
+              const cellKey = makeCellKey(section, member.id, activeDateStr);
+              const isDuplicate = duplicateCellKeys.has(cellKey);
+
+              let m2Count = 0;
+              let q2Count = 0;
+              let t2Count = 0;
+              let workDays = 0;
+              columns.forEach((col) => {
+                const c = (member.cells[col.dateStr] || '').trim().toUpperCase();
+                if (!col.dateStr.startsWith(`${selectedMonth}-`) || !c) return;
+                const cat = getShiftCategory(c, shiftLegend);
+                if (cat === 'marketer') m2Count++;
+                if (cat === 'qontak') q2Count++;
+                if (cat === 'ticket') t2Count++;
+                if (c !== 'L') workDays++;
+              });
+
+              return (
+                <div
+                  key={`daily-${section}-${member.id}`}
+                  className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
+                >
+                  <div
+                    onClick={() => {
+                      if (!editUnlocked) return;
+                      setMemberEditor({
+                        section,
+                        id: member.id,
+                        name: member.name,
+                        nameBgColor: member.nameBgColor || '',
+                        nameTextColor: member.nameTextColor || '#FFFFFF',
+                      });
+                    }}
+                    className={`flex items-center gap-2.5 min-w-0 flex-1 ${
+                      editUnlocked ? 'cursor-pointer' : ''
+                    }`}
+                  >
+                    <span className="text-[11px] font-bold text-slate-400 w-5 text-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span
+                      style={
+                        member.nameBgColor
+                          ? { backgroundColor: member.nameBgColor }
+                          : undefined
+                      }
+                      className={`w-2.5 h-8 rounded-full shrink-0 ${
+                        member.nameBgColor ? '' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {member.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {section === 'magang'
+                          ? `Bulan ini: M2=${m2Count} • Q2=${q2Count} • T2=${t2Count}`
+                          : `Bulan ini: ${workDays} hari kerja`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!editUnlocked}
+                      onClick={() => {
+                        if (!editUnlocked) return;
+                        setPickerTargets([
+                          {
+                            section,
+                            memberId: member.id,
+                            memberName: member.name,
+                            dateStr: activeDateStr,
+                            currentCode: code,
+                          },
+                        ]);
+                        setCustomCode(code);
+                      }}
+                      style={
+                        meta
+                          ? { backgroundColor: meta.bgColor, color: meta.textColor }
+                          : undefined
+                      }
+                      className={`min-w-[82px] min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center justify-center gap-1 ${
+                        isDuplicate
+                          ? 'ring-2 ring-rose-500 border-rose-500'
+                          : meta
+                          ? 'border-transparent shadow-2xs'
+                          : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                      } ${editUnlocked ? 'cursor-pointer active:scale-95' : 'cursor-default opacity-90'}`}
+                      title={editUnlocked ? `Ketuk untuk pilih shift ${member.name}` : member.name}
+                    >
+                      <span>{meta ? meta.code : editUnlocked ? '+ Shift' : '-'}</span>
+                    </button>
+
+                    {editUnlocked && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMember(section, member)}
+                        title={`Hapus ${member.name}`}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
+
+    return (
+      <div className="space-y-4">
+        {/* Daily Date Strip & Navigator */}
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={activeColIndex <= 0}
+              onClick={() => {
+                const prev = columns[activeColIndex - 1];
+                if (prev) setSelectedDayStr(prev.dateStr);
+              }}
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+              title="Hari Sebelumnya"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="text-center min-w-0 flex-1">
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white capitalize">
+                  {activeCol.shortDay}, {activeCol.dayNum} {formatMonthTitleID(selectedMonth)}
+                </span>
+                {isToday && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500 text-white">
+                    Hari Ini
+                  </span>
+                )}
+                {activeCol.isRedDate && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                    Libur/Merah
+                  </span>
+                )}
+              </div>
+              {editUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleRedDate(activeDateStr)}
+                  className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline mt-0.5 cursor-pointer"
+                >
+                  {activeCol.isRedDate ? 'Jadikan Hari Kerja Normal' : 'Tandai Sebagai Tanggal Merah'}
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={activeColIndex >= columns.length - 1}
+              onClick={() => {
+                const next = columns[activeColIndex + 1];
+                if (next) setSelectedDayStr(next.dateStr);
+              }}
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+              title="Hari Berikutnya"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Horizontal Scroll Date Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {columns.map((col) => {
+              const selected = col.dateStr === activeDateStr;
+              const colToday = col.dateStr === todayStr;
+              const hasIssue = incompleteDays.some((d) => d.dateStr === col.dateStr);
+              return (
+                <button
+                  key={`day-pill-${col.dateStr}`}
+                  type="button"
+                  onClick={() => setSelectedDayStr(col.dateStr)}
+                  className={`relative shrink-0 min-w-[42px] px-2 py-1.5 rounded-2xl text-center transition border cursor-pointer ${
+                    selected
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                      : colToday
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                      : col.isRedDate
+                      ? 'bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <span className="text-[9px] uppercase font-semibold block opacity-80">
+                    {col.shortDay}
+                  </span>
+                  <span className="text-xs font-extrabold block leading-tight">
+                    {col.dayNum}
+                  </span>
+                  {hasIssue && !selected && (
+                    <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Ringkasan Petugas Piket di Tanggal Ini */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Terjadwal Piket ({dayPiketBadges.length} orang)
+              </span>
+              {incompleteForDay && incompleteForDay.missingJobs.length > 0 && (
+                <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-full">
+                  Belum ada: {incompleteForDay.missingJobs.join(', ')}
+                </span>
+              )}
+            </div>
+            {dayPiketBadges.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {dayPiketBadges.map((item, i) => (
+                  <span
+                    key={`badge-${item.name}-${i}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <span
+                      style={
+                        item.meta
+                          ? { backgroundColor: item.meta.bgColor, color: item.meta.textColor }
+                          : undefined
+                      }
+                      className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-300 text-slate-900"
+                    >
+                      {item.code}
+                    </span>
+                    <span>{item.name}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 dark:text-slate-500 italic">
+                Belum ada petugas yang dijadwalkan pada tanggal ini.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {(sectionFilter === 'all' || sectionFilter === 'magang') &&
+          renderDailySection('magang', 'D. PIKET SORE ANAK MAGANG', filteredMagang)}
+
+        {(sectionFilter === 'all' || sectionFilter === 'freelance') &&
+          renderDailySection('freelance', 'E. FREELANCE', filteredFreelance)}
       </div>
     );
   };
@@ -1911,43 +2419,112 @@ export function ScheduleBoard({
           </div>
         </div>
 
-        {/* Filter & Action Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
-              {[
-                { id: 'all', label: 'Semua' },
-                { id: 'magang', label: 'Piket Magang' },
-                { id: 'freelance', label: 'Freelance' },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSectionFilter(tab.id as 'all' | 'magang' | 'freelance')}
-                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                    sectionFilter === tab.id
-                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs font-bold'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+        {/* Filter, View Switcher & Action Row */}
+        <div className="flex flex-col gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+                {[
+                  { id: 'all', label: 'Semua' },
+                  { id: 'magang', label: 'Magang' },
+                  { id: 'freelance', label: 'Freelance' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSectionFilter(tab.id as 'all' | 'magang' | 'freelance')}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      sectionFilter === tab.id
+                        ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs font-bold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 min-w-[130px] sm:flex-initial">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama..."
+                  className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-44"
+                />
+              </div>
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama..."
-                className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 w-44"
-              />
+            {/* View Switcher + Tombol Ke Hari Ini */}
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-between sm:justify-end">
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('daily')}
+                  className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition cursor-pointer ${
+                    viewMode === 'daily'
+                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Tampilan per hari (paling nyaman di HP)"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Harian</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('weekly')}
+                  className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition cursor-pointer ${
+                    viewMode === 'weekly'
+                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Tampilan fokus 7 hari per minggu (nyaman di HP & Tablet)"
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                  <span>Mingguan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('matrix')}
+                  className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition cursor-pointer ${
+                    viewMode === 'matrix'
+                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Tampilan matriks 1 bulan penuh"
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>Matriks</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => jumpToToday()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition cursor-pointer"
+                  title="Lompat ke tanggal hari ini"
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  <span>Hari Ini</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMobileTools((v) => !v)}
+                  className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Opsi</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          {/* Action Buttons (selalu tampil di tablet/desktop, collapsible di mobile) */}
+          <div className={`${showMobileTools ? 'flex' : 'hidden sm:flex'} items-center justify-end gap-2 flex-wrap`}>
             {!canEdit && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                 <Lock className="w-3.5 h-3.5" />
@@ -1982,20 +2559,22 @@ export function ScheduleBoard({
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  disabled={!editUnlocked}
-                  onClick={() => setMultiSelectMode((prev) => !prev)}
-                  title="Tahan Shift+Klik atau geser mouse untuk memilih beberapa kotak sekaligus"
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition disabled:opacity-50 cursor-pointer ${
-                    multiSelectMode
-                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/30'
-                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{multiSelectMode ? 'Pilih Banyak: ON' : 'Pilih Banyak'}</span>
-                </button>
+                {viewMode !== 'daily' && (
+                  <button
+                    type="button"
+                    disabled={!editUnlocked}
+                    onClick={() => setMultiSelectMode((prev) => !prev)}
+                    title="Tahan Shift+Klik atau geser mouse untuk memilih beberapa kotak sekaligus"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition disabled:opacity-50 cursor-pointer ${
+                      multiSelectMode
+                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/30'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{multiSelectMode ? 'Pilih Banyak: ON' : 'Pilih Banyak'}</span>
+                  </button>
+                )}
 
                 <input
                   ref={fileInputRef}
@@ -2054,8 +2633,11 @@ export function ScheduleBoard({
             Memuat matriks jadwal {formatMonthTitleID(selectedMonth)}...
           </p>
         </div>
+      ) : viewMode === 'daily' ? (
+        renderDailyView()
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {viewMode === 'weekly' && renderWeeklyBar()}
           {(sectionFilter === 'all' || sectionFilter === 'magang') &&
             renderMatrixTable('magang', 'D. PIKET SORE ANAK MAGANG', filteredMagang)}
 
@@ -2064,8 +2646,8 @@ export function ScheduleBoard({
         </div>
       )}
 
-      {/* Legenda Kode Shift (Bisa Custom Kode & Warna) */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
+      {/* Legenda Kode Shift (Bisa Custom Kode & Warna, collapsible di mobile) */}
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -2073,14 +2655,33 @@ export function ScheduleBoard({
               <span>Legenda Kode Shift</span>
             </h3>
             {editUnlocked && (
-              <span className="text-[11px] text-slate-400">
+              <span className="hidden sm:inline text-[11px] text-slate-400">
                 • Klik kode untuk atur warna/nama • <strong>Shift+Klik</strong> / <strong>Drag</strong> = pilih banyak kotak.
               </span>
             )}
           </div>
 
-          {editUnlocked && (
-            <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMobileLegend((v) => !v)}
+              className="sm:hidden inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer"
+            >
+              {showMobileLegend ? (
+                <>
+                  <span>Tutup</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  <span>Lihat ({shiftLegend.length})</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+
+            {editUnlocked && (
+              <div className={`${showMobileLegend ? 'flex' : 'hidden sm:flex'} items-center gap-2`}>
               <button
                 type="button"
                 onClick={() => persistShiftLegend(SHIFT_OPTIONS, 'Warna legenda direset ke bawaan')}
@@ -2112,9 +2713,10 @@ export function ScheduleBoard({
               </button>
             </div>
           )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+        <div className={`${showMobileLegend ? 'grid' : 'hidden sm:grid'} grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5`}>
           {shiftLegend.map((opt, idx) => (
             <button
               key={`${opt.code}-${idx}`}
@@ -2235,7 +2837,7 @@ export function ScheduleBoard({
 
       {/* Floating Action Bar saat Multi-Select Aktif */}
       {editUnlocked && selectedList.length > 0 && pickerTargets.length === 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-2xl bg-slate-900 dark:bg-slate-800 text-white border border-amber-400/60 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-2xl bg-slate-900 dark:bg-slate-800 text-white border border-amber-400/60 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 text-xs font-bold">
             <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-black">
               {selectedList.length} kotak dipilih
@@ -2284,17 +2886,20 @@ export function ScheduleBoard({
         </div>
       )}
 
-      {/* Modal Pemilih Shift Saat 1 atau Banyak Kotak Dipilih */}
+      {/* Modal / Bottom Sheet Pemilih Shift Saat 1 atau Banyak Kotak Dipilih */}
       {pickerTargets.length > 0 && (
         <div
           onClick={() => setPickerTargets([])}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
           >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+            </div>
+            <div className="px-5 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
                   {pickerTargets.length > 1
