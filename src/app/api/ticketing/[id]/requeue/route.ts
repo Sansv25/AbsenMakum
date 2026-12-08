@@ -34,6 +34,8 @@ export async function POST(
         started_at: null,
         ai_turns: 0,
         pending_ai_reply: null,
+        is_forwarded_to_user: false,
+        forwarded_at: null,
         updated_at: now,
       })
       .eq('id', id);

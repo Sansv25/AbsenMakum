@@ -69,6 +69,8 @@ export interface Ticket {
   pending_ai_reply?: PendingAiReplyDraft | null;
   started_at: string | null;
   ticket_issued_at: string | null;
+  is_forwarded_to_user?: boolean;
+  forwarded_at?: string | null;
   created_at: string;
   updated_at: string;
 }

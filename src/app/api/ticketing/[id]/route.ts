@@ -28,6 +28,8 @@ export async function PATCH(
       'status',
       'mode',
       'ticket_number',
+      'is_forwarded_to_user',
+      'forwarded_at',
     ];
 
     const updatePayload: Record<string, unknown> = {
@@ -38,6 +40,14 @@ export async function PATCH(
       if (key in body) {
         updatePayload[key] = body[key] === '' ? null : body[key];
       }
+    }
+
+    if ('is_forwarded_to_user' in body) {
+      const forwarded = Boolean(body.is_forwarded_to_user);
+      updatePayload.is_forwarded_to_user = forwarded;
+      updatePayload.forwarded_at = forwarded
+        ? (typeof body.forwarded_at === 'string' && body.forwarded_at ? body.forwarded_at : new Date().toISOString())
+        : null;
     }
 
     // Tangani otomatis timestamp jika status diubah

@@ -12,6 +12,9 @@ import {
   formatDateWITA,
   getTicketRunnerStatus,
   getCsWaitStatus,
+  getWitaDateKey,
+  isNonTicketTicket,
+  isOfficialTicketNumber,
   type CsWaitMessageSummary,
 } from '@/lib/ticketing/format';
 import { TicketStatsCards } from '@/components/ticketing/ticket-stats-cards';
@@ -51,6 +54,8 @@ import {
   ExternalLink,
   RotateCcw,
   Download,
+  CheckCircle2,
+  Calendar,
 } from 'lucide-react';
 
 export default function TicketingDashboardPage() {
@@ -62,6 +67,7 @@ export default function TicketingDashboardPage() {
   // Filter & Search & View Mode
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [todayOnly, setTodayOnly] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'card' | 'list'>('card');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
@@ -77,6 +83,7 @@ export default function TicketingDashboardPage() {
   const [isNewTicketModalOpen, setIsNewTicketModalOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string } | null>(null);
   const [requeuingId, setRequeuingId] = useState<string | null>(null);
+  const [forwardingId, setForwardingId] = useState<string | null>(null);
   const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
   const [activeMessagesMap, setActiveMessagesMap] = useState<Record<string, CsWaitMessageSummary[]>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -110,6 +117,62 @@ export default function TicketingDashboardPage() {
       );
     } finally {
       setRequeuingId(null);
+    }
+  };
+
+  const handleToggleForwardToUser = async (ticket: Ticket, e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (forwardingId === ticket.id) return;
+
+    const nextState = !Boolean(ticket.is_forwarded_to_user);
+    const nextForwardedAt = nextState ? new Date().toISOString() : null;
+
+    setForwardingId(ticket.id);
+    setTickets((prev) =>
+      prev.map((item) =>
+        item.id === ticket.id
+          ? { ...item, is_forwarded_to_user: nextState, forwarded_at: nextForwardedAt }
+          : item
+      )
+    );
+
+    try {
+      const res = await fetch(`/api/ticketing/${ticket.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          is_forwarded_to_user: nextState,
+          forwarded_at: nextForwardedAt,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memperbarui status forward user');
+      }
+      const supabase = createClient();
+      await broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
+    } catch (err: unknown) {
+      setTickets((prev) =>
+        prev.map((item) =>
+          item.id === ticket.id
+            ? {
+                ...item,
+                is_forwarded_to_user: Boolean(ticket.is_forwarded_to_user),
+                forwarded_at: ticket.forwarded_at ?? null,
+              }
+            : item
+        )
+      );
+      await showAlert(
+        'Gagal Memperbarui Status Forward',
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat menyimpan status forward.',
+        'error'
+      );
+    } finally {
+      setForwardingId(null);
     }
   };
 
@@ -570,9 +633,22 @@ export default function TicketingDashboardPage() {
     setTimeout(() => setCopiedId(null), 2500);
   };
 
+  const todayWitaKey = useMemo(() => getWitaDateKey(new Date(nowMs)), [nowMs]);
+
+  const todayTicketsCount = useMemo(() => {
+    return tickets.filter((t) => getWitaDateKey(t.created_at) === todayWitaKey).length;
+  }, [tickets, todayWitaKey]);
+
+  const baseTickets = useMemo(() => {
+    if (!todayOnly) return tickets;
+    return tickets.filter((t) => getWitaDateKey(t.created_at) === todayWitaKey);
+  }, [tickets, todayOnly, todayWitaKey]);
+
   const filteredTickets = useMemo(() => {
-    const result = tickets.filter((t) => {
-      if (statusFilter !== 'all' && t.status !== statusFilter) {
+    const result = baseTickets.filter((t) => {
+      if (statusFilter === 'non_ticket') {
+        if (!isNonTicketTicket(t)) return false;
+      } else if (statusFilter !== 'all' && t.status !== statusFilter) {
         return false;
       }
       if (searchQuery.trim()) {
@@ -600,7 +676,7 @@ export default function TicketingDashboardPage() {
     }
 
     return result;
-  }, [tickets, statusFilter, searchQuery, queueOrder]);
+  }, [baseTickets, statusFilter, searchQuery, queueOrder]);
 
   // Pagination calculations
   const totalItems = filteredTickets.length;
@@ -616,6 +692,7 @@ export default function TicketingDashboardPage() {
     { key: 'in_conversation', label: 'Sedang Berjalan' },
     { key: 'needs_admin', label: 'Butuh Admin' },
     { key: 'ticket_issued', label: 'Tiket Terbit' },
+    { key: 'non_ticket', label: 'Non Tiket' },
     { key: 'closed', label: 'Selesai' },
   ];
 
@@ -682,7 +759,7 @@ export default function TicketingDashboardPage() {
 
       {/* Stats Cards */}
       <TicketStatsCards
-        tickets={tickets}
+        tickets={baseTickets}
         activeFilter={statusFilter}
         onSelectFilter={setStatusFilter}
       />
@@ -724,8 +801,10 @@ export default function TicketingDashboardPage() {
           {statusTabs.map((tab) => {
             const count =
               tab.key === 'all'
-                ? tickets.length
-                : tickets.filter((t) => t.status === tab.key).length;
+                ? baseTickets.length
+                : tab.key === 'non_ticket'
+                ? baseTickets.filter((t) => isNonTicketTicket(t)).length
+                : baseTickets.filter((t) => t.status === tab.key).length;
             const isActive = statusFilter === tab.key;
 
             return (
@@ -738,7 +817,9 @@ export default function TicketingDashboardPage() {
                 }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 ${
                   isActive
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? tab.key === 'non_ticket'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-blue-600 text-white shadow-xs'
                     : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -746,7 +827,9 @@ export default function TicketingDashboardPage() {
                 <span
                   className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                     isActive
-                      ? 'bg-blue-700 text-white'
+                      ? tab.key === 'non_ticket'
+                        ? 'bg-amber-700 text-white'
+                        : 'bg-blue-700 text-white'
                       : 'bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-300'
                   }`}
                 >
@@ -757,8 +840,33 @@ export default function TicketingDashboardPage() {
           })}
         </div>
 
-        {/* Search Bar & View Switcher */}
-        <div className="flex items-center gap-2">
+        {/* Today Filter + Search Bar + View Switcher */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setTodayOnly((prev) => !prev);
+              setCurrentPage(1);
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
+              todayOnly
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
+            }`}
+            title="Filter hanya tiket yang dibuat hari ini (WITA)"
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            <span>Hari Ini</span>
+            <span
+              className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                todayOnly
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
+              }`}
+            >
+              {todayTicketsCount}
+            </span>
+          </button>
           <div className="relative flex-1 min-w-[180px] sm:min-w-[240px]">
             <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -854,14 +962,17 @@ export default function TicketingDashboardPage() {
             const globalIndex = startIndex + index;
             const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
             const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
+            const isForwarded = Boolean(ticket.is_forwarded_to_user);
 
             return (
               <div
                 key={ticket.id}
-                className={`bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4 ${
-                  csWait.isOver5Min
-                    ? 'border-2 border-rose-500 dark:border-rose-600 ring-2 ring-rose-500/20'
-                    : 'border border-gray-200/90 dark:border-slate-800 hover:border-blue-400 dark:hover:border-slate-700'
+                className={`rounded-3xl p-4 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4 ${
+                  isForwarded
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/35 border-2 border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/20'
+                    : csWait.isOver5Min
+                    ? 'bg-white dark:bg-slate-900 border-2 border-rose-500 dark:border-rose-600 ring-2 ring-rose-500/20'
+                    : 'bg-white dark:bg-slate-900 border border-gray-200/90 dark:border-slate-800 hover:border-blue-400 dark:hover:border-slate-700'
                 }`}
               >
                 {/* Header: Avatar, Nama, Status Badges, dan Action Buttons */}
@@ -951,6 +1062,20 @@ export default function TicketingDashboardPage() {
                           </span>
                         )}
 
+                        {isForwarded && (
+                          <span
+                            className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white border border-emerald-700 shadow-2xs flex items-center gap-1"
+                            title={
+                              ticket.forwarded_at
+                                ? `Sudah di-forward ke user pada ${formatDateWITA(ticket.forwarded_at)}`
+                                : 'Tiket sudah di-forward ke user'
+                            }
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>Sudah Forward User</span>
+                          </span>
+                        )}
+
                         <span className="text-[11px] font-medium text-gray-500 dark:text-slate-400 flex items-center gap-1 ml-1">
                           <Clock className="h-3 w-3 text-gray-400" />
                           <span>{formatDateWITA(ticket.created_at)}</span>
@@ -959,8 +1084,26 @@ export default function TicketingDashboardPage() {
                     </div>
                   </div>
 
-                  {/* Quick Action: Edit, Delete, Detail Chat */}
-                  <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                  {/* Quick Action: Forward User, Requeue, Edit, Delete, Detail Chat */}
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleForwardToUser(ticket, e)}
+                      disabled={forwardingId === ticket.id}
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                        isForwarded
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/80'
+                      }`}
+                      title={
+                        isForwarded
+                          ? 'Batalkan tanda hijau (belum forward user)'
+                          : 'Tandai sudah di-forward ke user dan hijaukan kartu tiket'
+                      }
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{isForwarded ? 'Sudah Forward' : 'Tandai Forward'}</span>
+                    </button>
                     {ticket.status !== 'queued' && (
                       <button
                         type="button"
@@ -1134,16 +1277,16 @@ export default function TicketingDashboardPage() {
                           }`}
                         >
                           {csWait.isOver5Min
-                            ? `${/^[A-Z0-9]{8}$/.test(ticket.ticket_number!) ? 'Nomor Tiket Resmi' : 'Output Tiket'} • ⚠️ Belum Ada Respon Penutupan CS (> ${csWait.elapsedMinutes} Menit)`
-                            : /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
+                            ? `${isOfficialTicketNumber(ticket.ticket_number) ? 'Nomor Tiket Resmi' : 'Output Tiket'} • ⚠️ Belum Ada Respon Penutupan CS (> ${csWait.elapsedMinutes} Menit)`
+                            : isOfficialTicketNumber(ticket.ticket_number)
                             ? 'Nomor Tiket Resmi'
-                            : 'Output / Kesimpulan Tiket'}
+                            : 'Output / Kesimpulan Non-Tiket'}
                         </span>
                         <span
                           className={`font-bold text-sm sm:text-base block mt-0.5 break-words ${
                             csWait.isOver5Min
                               ? 'font-mono text-rose-700 dark:text-rose-300 tracking-wider'
-                              : /^[A-Z0-9]{8}$/.test(ticket.ticket_number!)
+                              : isOfficialTicketNumber(ticket.ticket_number)
                               ? 'font-mono text-emerald-700 dark:text-emerald-300 tracking-wider'
                               : 'text-slate-900 dark:text-white'
                           }`}
@@ -1241,13 +1384,16 @@ export default function TicketingDashboardPage() {
               const globalIndex = startIndex + index;
               const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
               const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
+              const isForwarded = Boolean(ticket.is_forwarded_to_user);
 
               return (
                 <div
                   key={ticket.id}
                   onClick={() => router.push(`/ticketing/${ticket.id}`)}
                   className={`group px-3 sm:px-4 py-2 sm:py-2.5 transition-colors cursor-pointer flex flex-col lg:grid lg:grid-cols-12 gap-1.5 lg:gap-3 items-start lg:items-center ${
-                    csWait.isOver5Min
+                    isForwarded
+                      ? 'bg-emerald-50/85 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/45 border-l-4 border-l-emerald-500'
+                      : csWait.isOver5Min
                       ? 'bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/40 border-l-4 border-l-rose-500'
                       : 'hover:bg-blue-50/60 dark:hover:bg-slate-800/60'
                   }`}
@@ -1392,6 +1538,19 @@ export default function TicketingDashboardPage() {
                     onClick={(e) => e.stopPropagation()}
                     className="flex items-center justify-end gap-1 w-full lg:col-span-1 self-end lg:self-center shrink-0"
                   >
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleForwardToUser(ticket, e)}
+                      disabled={forwardingId === ticket.id}
+                      className={`p-1 rounded-md transition disabled:opacity-50 ${
+                        isForwarded
+                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          : 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                      }`}
+                      title={isForwarded ? 'Sudah Forward ke User (klik untuk batal)' : 'Tandai Sudah Forward ke User'}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </button>
                     {ticket.status !== 'queued' && (
                       <button
                         type="button"

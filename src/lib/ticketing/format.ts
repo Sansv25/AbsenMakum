@@ -73,6 +73,42 @@ export function formatTimeWITA(isoString?: string | null): string {
   }
 }
 
+export function getWitaDateKey(isoString?: string | Date | null): string {
+  if (!isoString) return '';
+  try {
+    const date = isoString instanceof Date ? isoString : new Date(isoString);
+    if (Number.isNaN(date.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Makassar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+export function isOfficialTicketNumber(ticketNumber?: string | null): boolean {
+  if (!ticketNumber) return false;
+  const trimmed = ticketNumber.trim().toUpperCase();
+  return /^[A-Z0-9]{6,12}$/.test(trimmed) && (/\d/.test(trimmed) || /^(?:R[A-Z]{7}|IN[A-Z]{6})$/.test(trimmed));
+}
+
+export function isNonTicketTicket(ticket: Pick<Ticket, 'status' | 'ticket_number'>): boolean {
+  if (isOfficialTicketNumber(ticket.ticket_number)) {
+    return false;
+  }
+  if (ticket.status === 'ticket_issued') {
+    return false;
+  }
+  return (
+    ticket.status === 'closed' ||
+    ticket.status === 'failed' ||
+    Boolean(ticket.ticket_number && ticket.ticket_number.trim().length > 0)
+  );
+}
+
 export interface TicketRunnerStatus {
   hasBotRunner: boolean;
   isOffline: boolean;

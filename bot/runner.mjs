@@ -482,12 +482,23 @@ function extractTicketOutcome(text) {
     lower.includes('chat akan kami akhiri') ||
     lower.includes('chat kami akan akhiri') ||
     lower.includes('percakapan kami akhiri') ||
-    lower.includes('sesi kami akhiri')
+    lower.includes('sesi kami akhiri') ||
+    lower.includes('sesi ini kami akhiri') ||
+    lower.includes('sesi kami tutup') ||
+    lower.includes('chat kami tutup') ||
+    lower.includes('percakapan kami tutup') ||
+    lower.includes('izin mengakhiri')
   ) {
     return { type: 'closed_by_cs', value: 'Sesi Diakhiri oleh CS ICONNET' };
   }
 
   return null;
+}
+
+function isOfficialTicketCode(val) {
+  if (!val || typeof val !== 'string') return false;
+  const trimmed = val.trim().toUpperCase();
+  return /^[A-Z0-9]{6,12}$/.test(trimmed) && (/\d/.test(trimmed) || /^(?:R[A-Z]{7}|IN[A-Z]{6})$/.test(trimmed));
 }
 
 // Konteks Waktu WITA (UTC+8) untuk Salam Penutup Alami
@@ -1213,14 +1224,24 @@ async function sendPendingOutboundMessages(page, activeTicket) {
         }
 
         console.log(`\n📤 [KIRIM MANUAL WEB -> IG] Mengirim pesan admin ke DM Instagram: "${msg.body}"`);
-        await sendMessageToDirectThread(page, msg.body);
+        try {
+          await sendMessageToDirectThread(page, msg.body);
 
-        await supabase
-          .from('ticket_messages')
-          .update({ ig_mid: `sent_${msg.id}` })
-          .eq('id', msg.id);
+          await supabase
+            .from('ticket_messages')
+            .update({ ig_mid: `sent_${msg.id}` })
+            .eq('id', msg.id);
 
-        console.log(`   ✓ Pesan manual admin sukses terkirim ke Instagram DM.`);
+          console.log(`   ✓ Pesan manual admin sukses terkirim ke Instagram DM.`);
+        } catch (sendErr) {
+          // Kembalikan status ig_mid ke pending agar dicoba ulang pada siklus berikutnya (anti macet di sending_)
+          await supabase
+            .from('ticket_messages')
+            .update({ ig_mid: `pending_retry_${Date.now()}_${msg.id}` })
+            .eq('id', msg.id)
+            .eq('ig_mid', `sending_${msg.id}`);
+          throw sendErr;
+        }
       } finally {
         currentlySendingMsgIds.delete(msg.id);
       }
@@ -1242,6 +1263,11 @@ function hasCsGoodbyePhrase(text, allowStandaloneGreeting = false) {
     lower.includes('chat kami akan akhiri') ||
     lower.includes('percakapan kami akhiri') ||
     lower.includes('sesi kami akhiri') ||
+    lower.includes('sesi ini kami akhiri') ||
+    lower.includes('sesi kami tutup') ||
+    lower.includes('chat kami tutup') ||
+    lower.includes('percakapan kami tutup') ||
+    lower.includes('izin mengakhiri') ||
     lower.includes('senang dapat membantu') ||
     lower.includes('selamat beraktivitas') ||
     lower.includes('sehat selalu') ||
@@ -1959,7 +1985,12 @@ async function syncActiveChat(activeTicket) {
     const combinedCsText = csBubbles.join('\n');
     const directOutcome = extractTicketOutcome(combinedCsText);
 
-    if (directOutcome && directOutcome.value !== activeTicket.ticket_number) {
+    const hasExistingOfficialTicket = isOfficialTicketCode(activeTicket.ticket_number);
+    if (
+      directOutcome &&
+      directOutcome.value !== activeTicket.ticket_number &&
+      (!hasExistingOfficialTicket || directOutcome.type === 'ticket')
+    ) {
       console.log(`\n🎉 [OUTPUT TERDETEKSI] "${directOutcome.value}" (Tipe: ${directOutcome.type})`);
       await supabase
         .from('tickets')
@@ -1971,8 +2002,13 @@ async function syncActiveChat(activeTicket) {
     // 2.1 JIKA TIKET INI MENDAPATKAN NOMOR TIKET RESMI CS ATAU RESOLUSI
     const isActualTicketFound =
       (directOutcome && directOutcome.type === 'ticket') ||
-      (activeTicket.ticket_number && /^[A-Z0-9]{8}$/.test(activeTicket.ticket_number));
-    const confirmedNumber = directOutcome?.value || activeTicket.ticket_number;
+      isOfficialTicketCode(activeTicket.ticket_number);
+    const confirmedNumber =
+      directOutcome?.type === 'ticket'
+        ? directOutcome.value
+        : isOfficialTicketCode(activeTicket.ticket_number)
+        ? activeTicket.ticket_number
+        : directOutcome?.value || activeTicket.ticket_number;
 
     if (isActualTicketFound && confirmedNumber) {
       console.log(`\n🎉 [TIKET RESMI DIDAPATKAN] Tiket "${activeTicket.name}" mendapatkan nomor tiket resmi: ${confirmedNumber}`);
@@ -2066,9 +2102,12 @@ async function syncActiveChat(activeTicket) {
       return;
     }
 
-    // 2.2 JIKA LAYANAN TERISOLIR (BELUM BAYAR) ATAU GANGGUAN MASSAL TERDETEKSI
+    // 2.2 JIKA LAYANAN TERISOLIR (BELUM BAYAR), GANGGUAN MASSAL, ATAU PERBAIKAN/RESTART SISTEM TERDETEKSI
     const isSpecialResolution =
-      directOutcome && (directOutcome.type === 'billing' || directOutcome.type === 'mass_outage');
+      directOutcome &&
+      (directOutcome.type === 'billing' ||
+        directOutcome.type === 'mass_outage' ||
+        directOutcome.type === 'restart');
 
     if (isSpecialResolution) {
       console.log(`\n📌 [RESOLUSI NON-TIKET] Terdeteksi status khusus: "${directOutcome.value}"`);
@@ -2086,6 +2125,7 @@ async function syncActiveChat(activeTicket) {
           (m.body || '').toLowerCase().includes('sudah cukup') ||
           (m.body || '').toLowerCase().includes('akan kami koordinasikan ke pelanggan') ||
           (m.body || '').toLowerCase().includes('akan kami informasikan ke pelanggan') ||
+          (m.body || '').toLowerCase().includes('akan kami infokan ke pelanggan') ||
           (m.body || '').toLowerCase().includes('kami tunggu proses normalisasinya')
       );
 
@@ -2107,6 +2147,8 @@ async function syncActiveChat(activeTicket) {
           replyMsg = `Baik Kak, sudah cukup dan terima kasih atas informasinya. Akan kami informasikan ke pelanggan terkait pembayaran. Terima kasih banyak Kak. ${timeCtx.greeting}!`;
         } else if (directOutcome.type === 'mass_outage') {
           replyMsg = `Baik Kak, sudah cukup dan terima kasih atas informasinya terkait pemeliharaan/gangguan massal. Kami tunggu proses normalisasinya Kak. ${timeCtx.greeting}!`;
+        } else if (directOutcome.type === 'restart') {
+          replyMsg = `Baik Kak, sudah cukup dan terima kasih atas bantuannya untuk perbaikan melalui sistem. Akan kami infokan ke pelanggan untuk menunggu 5-10 menit. ${timeCtx.greeting}!`;
         }
 
         console.log(`💬 [KIRIM BALASAN RESOLUSI] Mengirim balasan ke CS: "${replyMsg}"`);
@@ -2155,15 +2197,26 @@ async function syncActiveChat(activeTicket) {
 
     // Hitung durasi tiket aktif sejak started_at
     const ticketAgeMs = activeTicket.started_at ? (Date.now() - new Date(activeTicket.started_at).getTime()) : 0;
-    // Jika pesan menyebutkan 'tidak ada jawaban' tetapi tiket baru berjalan < 3 menit, itu pesan basi dari sesi CS sebelumnya!
-    const isStaleTimeoutMessage = lowerCombined.includes('tidak ada jawaban') && ticketAgeMs < 180000;
+    // Jika pesan menyebutkan 'tidak ada jawaban'/'tidak ada respon' tetapi tiket baru berjalan < 3 menit, itu pesan basi dari sesi CS sebelumnya!
+    const isInactivityClosureText =
+      lowerCombined.includes('tidak ada jawaban') ||
+      lowerCombined.includes('tidak ada respon') ||
+      lowerCombined.includes('belum ada jawaban') ||
+      lowerCombined.includes('belum ada respon');
+    const isStaleTimeoutMessage = isInactivityClosureText && ticketAgeMs < 180000;
 
     const isClosedByCs =
       !isStaleTimeoutMessage &&
-      (lowerCombined.includes('chat akan kami akhiri') ||
+      (isInactivityClosureText ||
+        lowerCombined.includes('chat akan kami akhiri') ||
         lowerCombined.includes('chat kami akan akhiri') ||
         lowerCombined.includes('percakapan kami akhiri') ||
         lowerCombined.includes('sesi kami akhiri') ||
+        lowerCombined.includes('sesi ini kami akhiri') ||
+        lowerCombined.includes('sesi kami tutup') ||
+        lowerCombined.includes('chat kami tutup') ||
+        lowerCombined.includes('percakapan kami tutup') ||
+        lowerCombined.includes('izin mengakhiri') ||
         ((lowerCombined.includes('terima kasih telah menghubungi') ||
           lowerCombined.includes('terima kasih telah mengubungi')) &&
           (lowerCombined.includes('selamat pagi') ||
@@ -2178,7 +2231,7 @@ async function syncActiveChat(activeTicket) {
         (directOutcome && directOutcome.type === 'ticket' ? directOutcome.value : null) ||
         activeTicket.ticket_number ||
         directOutcome?.value;
-      const isActualTicket = resolvedNumber && /^[A-Z0-9]{8}$/.test(resolvedNumber);
+      const isActualTicket = isOfficialTicketCode(resolvedNumber);
       const finalStatus = isActualTicket ? 'ticket_issued' : 'closed';
       const finalOutcome = resolvedNumber || 'Sesi Diakhiri CS (Selesai)';
 
@@ -2350,7 +2403,7 @@ async function syncActiveChat(activeTicket) {
             await waitForCsSessionClose(page, aiReply.text, activeTicket);
 
             const finalNow = new Date().toISOString();
-            const isActualTicket = detectedOutcome && /^[A-Z0-9]{8}$/.test(detectedOutcome);
+            const isActualTicket = isOfficialTicketCode(detectedOutcome || activeTicket.ticket_number);
             const finalStatus = isActualTicket ? 'ticket_issued' : 'closed';
 
             await supabase
@@ -2363,6 +2416,7 @@ async function syncActiveChat(activeTicket) {
                 ...(multiBotSchemaReady ? { pending_ai_reply: null } : {}),
               })
               .eq('id', activeTicket.id);
+            await broadcastTicketEvent('update', activeTicket.id);
 
             if (!multiBotSchemaReady) {
               await supabase
@@ -2614,18 +2668,31 @@ function setupRealtimeOutboundListener() {
               }
 
               const page = await getDirectThreadPage();
-              if (page) {
-                console.log(`\n⚡ [REALTIME WEB -> IG] Mengirim pesan manual admin: "${msg.body}"`);
-                await sendMessageToDirectThread(page, msg.body);
-
+              if (!page) {
                 await supabase
                   .from('ticket_messages')
-                  .update({ ig_mid: `sent_${msg.id}` })
-                  .eq('id', msg.id);
-
-                console.log(`   ✓ Pesan admin berhasil diketikkan ke Instagram DM secara instan.`);
+                  .update({ ig_mid: `pending_retry_${Date.now()}_${msg.id}` })
+                  .eq('id', msg.id)
+                  .eq('ig_mid', `sending_${msg.id}`);
+                return;
               }
+              console.log(`\n⚡ [REALTIME WEB -> IG] Mengirim pesan manual admin: "${msg.body}"`);
+              await sendMessageToDirectThread(page, msg.body);
+
+              await supabase
+                .from('ticket_messages')
+                .update({ ig_mid: `sent_${msg.id}` })
+                .eq('id', msg.id);
+
+              console.log(`   ✓ Pesan admin berhasil diketikkan ke Instagram DM secara instan.`);
             } catch (e) {
+              try {
+                await supabase
+                  .from('ticket_messages')
+                  .update({ ig_mid: `pending_retry_${Date.now()}_${msg.id}` })
+                  .eq('id', msg.id)
+                  .eq('ig_mid', `sending_${msg.id}`);
+              } catch { }
               console.warn('⚠️ Realtime outbound tertunda, akan dikirim pada siklus periksa berikutnya:', e.message);
             } finally {
               currentlySendingMsgIds.delete(msg.id);
@@ -2715,15 +2782,33 @@ async function claimNextQueuedTicket() {
     return null;
   }
 
-  const { data: candidates } = await supabase
-    .from('tickets')
-    .select('*')
-    .eq('status', 'queued')
-    .order('queue_order', { ascending: true })
-    .order('created_at', { ascending: true })
-    .limit(5);
+  const [{ data: rawCandidates }, { data: queueSetting }] = await Promise.all([
+    supabase
+      .from('tickets')
+      .select('*')
+      .eq('status', 'queued')
+      .order('queue_order', { ascending: true })
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', 'queue_order')
+      .maybeSingle(),
+  ]);
 
-  if (!candidates || candidates.length === 0) return null;
+  if (!rawCandidates || rawCandidates.length === 0) return null;
+
+  const orderList = Array.isArray(queueSetting?.value) ? queueSetting.value : [];
+  const candidates = [...rawCandidates].sort((a, b) => {
+    const idxA = orderList.indexOf(a.id);
+    const idxB = orderList.indexOf(b.id);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    const qoDiff = (a.queue_order ?? 0) - (b.queue_order ?? 0);
+    if (qoDiff !== 0) return qoDiff;
+    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+  });
 
   const nowIso = new Date().toISOString();
 
@@ -2837,7 +2922,12 @@ async function checkAndTriggerDailyAttendanceRecap() {
 
     const sess = await supabase.auth.getSession();
     const token = sess?.data?.session?.access_token;
-    const endpoint = 'https://www.magang-iconnet.online/api/cron/send-recap';
+    const siteBaseUrl = (
+      process.env.APP_BASE_URL ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      'https://www.magang-iconnet.online'
+    ).replace(/\/+$/, '');
+    const endpoint = `${siteBaseUrl}/api/cron/send-recap`;
 
     const res = await fetch(endpoint, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},

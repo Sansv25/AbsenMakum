@@ -77,6 +77,7 @@ function TicketDetailContent() {
   const [closingTicket, setClosingTicket] = useState(false);
   const [releasingTicket, setReleasingTicket] = useState(false);
   const [requeuingTicket, setRequeuingTicket] = useState(false);
+  const [togglingForward, setTogglingForward] = useState(false);
   const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedMessage, setCopiedMessage] = useState(false);
@@ -746,6 +747,43 @@ function TicketDetailContent() {
     }
   };
 
+  const handleToggleForwardUser = async () => {
+    if (!ticket || togglingForward) return;
+    const nextState = !Boolean(ticket.is_forwarded_to_user);
+    const nextForwardedAt = nextState ? new Date().toISOString() : null;
+    setTogglingForward(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/ticketing/${ticket.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          is_forwarded_to_user: nextState,
+          forwarded_at: nextForwardedAt,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status forward user');
+      setTicket((prev) =>
+        prev
+          ? { ...prev, is_forwarded_to_user: nextState, forwarded_at: nextForwardedAt }
+          : prev
+      );
+      const supabase = createClient();
+      await broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
+      setActionSuccess(
+        nextState
+          ? '✓ Tiket ditandai Sudah Forward ke User (kartu di dashboard kini hijau).'
+          : '✓ Tanda Sudah Forward ke User dibatalkan.'
+      );
+      setTimeout(() => setActionSuccess(null), 3500);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui status forward user');
+    } finally {
+      setTogglingForward(false);
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto p-4 sm:p-6 pb-16 space-y-6">
       {/* Top Breadcrumb & Controls */}
@@ -786,6 +824,12 @@ function TicketDetailContent() {
                 🔴 Belum Ada Respon CS ({csWait.elapsedMinutes} mnt)
               </span>
             )}
+            {ticket.is_forwarded_to_user && (
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white border border-emerald-700 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Sudah Forward User</span>
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
             <span className="flex items-center gap-1">
@@ -801,6 +845,29 @@ function TicketDetailContent() {
 
         {/* Right Action Controls */}
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={handleToggleForwardUser}
+            disabled={togglingForward}
+            className={`px-3.5 py-2 rounded-2xl text-xs font-bold border transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50 ${
+              ticket.is_forwarded_to_user
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+            }`}
+            title={
+              ticket.is_forwarded_to_user
+                ? 'Batalkan tanda Sudah Forward ke User'
+                : 'Tandai tiket sudah di-forward ke user (hijaukan div tiket)'
+            }
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>
+              {togglingForward
+                ? 'Menyimpan...'
+                : ticket.is_forwarded_to_user
+                ? 'Sudah Forward User'
+                : 'Tandai Forward User'}
+            </span>
+          </button>
           {ticket.status !== 'queued' && (
             <button
               onClick={handleRequeueTicket}
