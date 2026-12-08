@@ -794,10 +794,10 @@ export default function TicketingDashboardPage() {
         />
       )}
 
-      {/* Filter Tabs, Search Bar & View Mode Toggle */}
-      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-gray-200/80 dark:border-slate-800 shadow-2xs">
-        {/* Status Tabs with smooth invisible scrollbar */}
-        <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden pb-1 sm:pb-0">
+      {/* Filter Tabs, Today Toggle, Search Bar & View Mode Toggle */}
+      <div className="flex flex-col gap-2.5 bg-white dark:bg-slate-900 p-3 sm:p-3.5 rounded-2xl border border-gray-200/80 dark:border-slate-800 shadow-2xs">
+        {/* Baris 1: Status Tabs (wrap rapi tanpa terpotong di semua ukuran layar) */}
+        <div className="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-gray-100 dark:border-slate-800/80">
           {statusTabs.map((tab) => {
             const count =
               tab.key === 'all'
@@ -815,7 +815,7 @@ export default function TicketingDashboardPage() {
                   setStatusFilter(tab.key);
                   setCurrentPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer ${
                   isActive
                     ? tab.key === 'non_ticket'
                       ? 'bg-amber-600 text-white shadow-xs'
@@ -840,75 +840,80 @@ export default function TicketingDashboardPage() {
           })}
         </div>
 
-        {/* Today Filter + Search Bar + View Switcher */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setTodayOnly((prev) => !prev);
-              setCurrentPage(1);
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
-              todayOnly
-                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
-            }`}
-            title="Filter hanya tiket yang dibuat hari ini (WITA)"
-          >
-            <Calendar className="h-3.5 w-3.5" />
-            <span>Hari Ini</span>
-            <span
-              className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                todayOnly
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
-              }`}
-            >
-              {todayTicketsCount}
-            </span>
-          </button>
-          <div className="relative flex-1 min-w-[180px] sm:min-w-[240px]">
-            <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
+        {/* Baris 2: Filter Hari Ini, Search Bar & View Switcher */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTodayOnly((prev) => !prev);
                 setCurrentPage(1);
               }}
-              placeholder="Cari nama, ID, tiket, pembuat..."
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
+                todayOnly
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                  : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
+              }`}
+              title="Filter hanya tiket yang dibuat hari ini (WITA)"
+            >
+              <Calendar className="h-3.5 w-3.5" />
+              <span>{todayOnly ? 'Filter: Hari Ini (Aktif)' : 'Tiket Hari Ini'}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                  todayOnly
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
+                }`}
+              >
+                {todayTicketsCount}
+              </span>
+            </button>
           </div>
 
-          {/* Toggle View Mode: Card Lengkap vs Menu List */}
-          <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('card')}
-              className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-                viewMode === 'card'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
-              }`}
-              title="Tampilan Kartu Lengkap (Besar & Lega)"
-            >
-              <LayoutGrid className="h-4 w-4" />
-              <span className="hidden sm:inline">Kartu Lengkap</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-                viewMode === 'list'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
-              }`}
-              title="Tampilan Menu List"
-            >
-              <ListIcon className="h-4 w-4" />
-              <span className="hidden sm:inline">Menu List</span>
-            </button>
+          <div className="flex items-center gap-2 flex-1 sm:justify-end">
+            <div className="relative flex-1 sm:max-w-xs md:max-w-sm">
+              <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+                placeholder="Cari nama, ID, tiket, pembuat..."
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            {/* Toggle View Mode: Card Lengkap vs Menu List */}
+            <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('card')}
+                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  viewMode === 'card'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+                }`}
+                title="Tampilan Kartu Lengkap (Besar & Lega)"
+              >
+                <LayoutGrid className="h-4 w-4" />
+                <span className="hidden sm:inline">Kartu Lengkap</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+                }`}
+                title="Tampilan Menu List"
+              >
+                <ListIcon className="h-4 w-4" />
+                <span className="hidden sm:inline">Menu List</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
