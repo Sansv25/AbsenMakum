@@ -2,11 +2,15 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getSafeRedirectPath } from '@/lib/url';
 
-const SUPABASE_MIDDLEWARE_TIMEOUT_MS = 4500;
+const SUPABASE_MIDDLEWARE_TIMEOUT_MS = 7000;
 
 function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), SUPABASE_MIDDLEWARE_TIMEOUT_MS);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, SUPABASE_MIDDLEWARE_TIMEOUT_MS);
 
   const upstreamSignal = init?.signal;
   if (upstreamSignal) {
@@ -20,7 +24,62 @@ function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise
   return fetch(input, {
     ...init,
     signal: controller.signal,
-  }).finally(() => clearTimeout(timeoutId));
+  })
+    .catch((err: unknown) => {
+      if (timedOut) {
+        // Kembalikan HTTP 408 (bukan reject/5xx) agar @supabase/auth-js retryable() TIDAK mengulang loop 30 detik
+        return new Response(JSON.stringify({ message: 'Auth check timeout', code: 'middleware_timeout' }), {
+          status: 408,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw err;
+    })
+    .finally(() => clearTimeout(timeoutId));
+}
+
+function readLocalCookieUser(request: NextRequest): { id: string } | null {
+  try {
+    const authCookies = request.cookies
+      .getAll()
+      .filter((c) => c.name.startsWith('sb-') && c.name.includes('-auth-token'))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+    if (authCookies.length === 0) return null;
+
+    // Gabungkan cookie tunggal maupun chunked (.0, .1, ...)
+    const baseCookie = authCookies.find((c) => c.name.endsWith('-auth-token'));
+    const raw = baseCookie ? baseCookie.value : authCookies.map((c) => c.value).join('');
+    if (!raw) return null;
+
+    let jsonStr = raw;
+    if (raw.startsWith('base64-')) {
+      const b64 = raw.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      jsonStr = new TextDecoder().decode(bytes);
+    } else {
+      try {
+        jsonStr = decodeURIComponent(raw);
+      } catch {
+        jsonStr = raw;
+      }
+    }
+
+    const parsed = JSON.parse(jsonStr) as {
+      access_token?: string;
+      user?: { id?: string };
+    };
+    if (parsed?.user?.id) {
+      return { id: parsed.user.id };
+    }
+    if (parsed?.access_token) {
+      return { id: 'cookie-session' };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function middleware(request: NextRequest) {
@@ -89,22 +148,25 @@ export async function middleware(request: NextRequest) {
 
   let user: { id: string } | null = null;
   try {
-    const { data, error } = await supabase.auth.getUser();
-    if (!error && data.user) {
-      user = data.user;
-    } else if (error && (!error.status || error.status >= 500)) {
-      // Fallback ke cookie sesi lokal bila server Supabase mengalami gangguan 5xx sementara
-      const { data: sessionData } = await supabase.auth.getSession();
-      user = sessionData.session?.user ?? null;
+    const authPromise = supabase.auth.getUser().then((res) => ({ kind: 'auth' as const, res }));
+    const deadlinePromise = new Promise<{ kind: 'timeout' }>((resolve) =>
+      setTimeout(() => resolve({ kind: 'timeout' }), SUPABASE_MIDDLEWARE_TIMEOUT_MS + 500)
+    );
+    const outcome = await Promise.race([authPromise, deadlinePromise]);
+
+    if (outcome.kind === 'timeout') {
+      user = readLocalCookieUser(request);
+    } else {
+      const { data, error } = outcome.res;
+      if (!error && data.user) {
+        user = data.user;
+      } else if (error && (error.status === 408 || !error.status || error.status >= 500)) {
+        // Hanya fallback lokal saat timeout (408) atau gangguan server Supabase (5xx), JANGAN memanggil getSession() lagi
+        user = readLocalCookieUser(request);
+      }
     }
   } catch {
-    // Jika Supabase Auth timeout (> 4.5s) / jaringan Edge putus, hindari 504 dengan fallback sesi lokal
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      user = sessionData.session?.user ?? null;
-    } catch {
-      user = null;
-    }
+    user = readLocalCookieUser(request);
   }
 
   // Jika belum login dan mengakses halaman yang dilindungi
