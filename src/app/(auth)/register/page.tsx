@@ -26,6 +26,8 @@ export default function RegisterPage() {
   const [gisReady, setGisReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
   const rawNonceRef = useRef<string | null>(null);
+  const gisInitStartedRef = useRef(false);
+  const credentialHandlerRef = useRef<(response: { credential?: string }) => Promise<void>>(async () => {});
 
   const handleGoogleSignUp = useCallback(async () => {
     setError(null);
@@ -102,8 +104,13 @@ export default function RegisterPage() {
     [handleGoogleSignUp]
   );
 
+  credentialHandlerRef.current = handleGoogleCredentialResponse;
+
   const initGoogle = useCallback(async () => {
     if (typeof window === 'undefined' || !window.google?.accounts?.id) return;
+    if (gisInitStartedRef.current) return;
+    gisInitStartedRef.current = true;
+
     const clientId =
       process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
       '265734214863-3qgdbt7hu9jqh41bg5raoq7vrf5nibvq.apps.googleusercontent.com';
@@ -128,7 +135,7 @@ export default function RegisterPage() {
 
     const initOptions: Record<string, unknown> = {
       client_id: clientId,
-      callback: handleGoogleCredentialResponse,
+      callback: (res: { credential?: string }) => credentialHandlerRef.current(res),
       auto_select: false,
       cancel_on_tap_outside: true,
     };
@@ -154,7 +161,7 @@ export default function RegisterPage() {
       });
     }
     setGisReady(true);
-  }, [handleGoogleCredentialResponse]);
+  }, []);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.google?.accounts?.id) {

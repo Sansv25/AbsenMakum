@@ -14,6 +14,7 @@ interface GoogleIdInstance {
   initialize: (config: Record<string, unknown>) => void;
   renderButton: (parent: HTMLElement, options: Record<string, unknown>) => void;
   prompt: () => void;
+  cancel?: () => void;
 }
 
 declare global {
@@ -40,6 +41,8 @@ function LoginContent() {
   const [gisReady, setGisReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
   const rawNonceRef = useRef<string | null>(null);
+  const gisInitStartedRef = useRef(false);
+  const credentialHandlerRef = useRef<(response: { credential?: string }) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (errorParam) {
@@ -126,8 +129,13 @@ function LoginContent() {
     [handleGoogleLogin, redirectToParam]
   );
 
+  credentialHandlerRef.current = handleGoogleCredentialResponse;
+
   const initGoogle = useCallback(async () => {
     if (typeof window === 'undefined' || !window.google?.accounts?.id) return;
+    if (gisInitStartedRef.current) return;
+    gisInitStartedRef.current = true;
+
     const clientId =
       process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
       '265734214863-3qgdbt7hu9jqh41bg5raoq7vrf5nibvq.apps.googleusercontent.com';
@@ -152,7 +160,7 @@ function LoginContent() {
 
     const initOptions: Record<string, unknown> = {
       client_id: clientId,
-      callback: handleGoogleCredentialResponse,
+      callback: (res: { credential?: string }) => credentialHandlerRef.current(res),
       auto_select: false,
       cancel_on_tap_outside: true,
     };
@@ -178,18 +186,17 @@ function LoginContent() {
       });
     }
     setGisReady(true);
-
-    try {
-      window.google.accounts.id.prompt();
-    } catch {
-      // Ignored if prompt blocked or in cooldown
-    }
-  }, [handleGoogleCredentialResponse]);
+  }, []);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.google?.accounts?.id) {
       initGoogle();
     }
+    return () => {
+      try {
+        window.google?.accounts?.id?.cancel?.();
+      } catch {}
+    };
   }, [initGoogle]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
