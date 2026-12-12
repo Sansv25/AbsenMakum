@@ -5,6 +5,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { withNeonDataApi } from '@/lib/neon/data-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
+import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 
 export const dynamic = 'force-dynamic';
 
@@ -252,6 +253,29 @@ export async function GET(req: Request) {
     // Pembersihan otomatis pesan obrolan (feed_type = 'chat') yang lebih lama dari 168 jam (7 hari)
     const cleanupResult = await cleanupOldChatMessages(168, supabase);
     results.push({ type: 'cleanup_chat_168h', ...cleanupResult });
+
+    // Evaluasi & kirim pengingat WhatsApp (Fonnte) otomatis untuk petugas piket jadwal hari ini yang belum absen
+    try {
+      const reqUrl = new URL(req.url);
+      const rawFwd = req.headers.get('x-forwarded-host');
+      const fwdHost = rawFwd ? rawFwd.split(',')[0].trim() : null;
+      const baseOrigin =
+        fwdHost && !fwdHost.includes('localhost')
+          ? `https://${fwdHost}`
+          : process.env.NEXT_PUBLIC_SITE_URL || reqUrl.origin;
+
+      const waReminderResult = await runPiketWaReminders(supabase, {
+        force: false,
+        baseUrl: baseOrigin,
+      });
+      results.push({ type: 'piket_wa_reminder', ...waReminderResult });
+    } catch (waErr: unknown) {
+      results.push({
+        type: 'piket_wa_reminder',
+        success: false,
+        error: waErr instanceof Error ? waErr.message : 'Gagal menjalankan pengingat WA',
+      });
+    }
 
     if (!triggerDaily && !triggerWeekly && !triggerMonthly) {
       return NextResponse.json({

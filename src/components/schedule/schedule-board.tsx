@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import {
   CalendarDays,
   ChevronLeft,
@@ -29,6 +30,7 @@ import {
   ChevronDown,
   ChevronUp,
   Target,
+  MessageCircle,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -2373,6 +2375,16 @@ export function ScheduleBoard({
 
           {/* Month Switcher + Save Status */}
           <div className="flex items-center gap-2 flex-wrap">
+            {canEdit && (
+              <Link
+                href="/pengaturan/pengingat-wa"
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 px-3 py-1.5 rounded-xl transition"
+                title="Atur & kirim pengingat WhatsApp Fonnte bagi yang belum absen piket"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Pengingat WA</span>
+              </Link>
+            )}
             {liveConnected && (
               <span
                 title="Sinkronisasi realtime aktif — perubahan otomatis muncul di semua pengguna"

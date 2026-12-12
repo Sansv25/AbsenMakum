@@ -1,8 +1,8 @@
 import Link from 'next/link';
-import { SlidersHorizontal, Users, HardDrive, Mail } from 'lucide-react';
+import { SlidersHorizontal, Users, HardDrive, Mail, MessageCircle } from 'lucide-react';
 
 interface SettingsTabsProps {
-  activeTab: 'shifts' | 'users' | 'monitoring' | 'rekapan';
+  activeTab: 'shifts' | 'users' | 'monitoring' | 'rekapan' | 'pengingat-wa';
   isOwner?: boolean;
 }
 
@@ -20,6 +20,13 @@ export function SettingsTabs({ activeTab, isOwner = false }: SettingsTabsProps) 
       label: 'Manajemen Akun',
       href: '/pengaturan/users',
       icon: Users,
+      ownerOnly: false,
+    },
+    {
+      id: 'pengingat-wa',
+      label: 'Pengingat WA (Fonnte)',
+      href: '/pengaturan/pengingat-wa',
+      icon: MessageCircle,
       ownerOnly: false,
     },
     {
