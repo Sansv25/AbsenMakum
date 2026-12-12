@@ -1,30 +1,13 @@
 'use client';
 
-import { Suspense, useState, useEffect, useRef, useCallback } from 'react';
+import { Suspense, useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import Script from 'next/script';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getAuthClient } from '@/lib/auth/client';
 import { clearBrowserNeonJwtCache } from '@/lib/supabase/client';
 import { GoogleIcon } from '@/components/ui/google-icon';
 import { getSafeRedirectPath } from '@/lib/url';
 import { Loader2, Mail, Lock, AlertCircle, ArrowRight, Eye, EyeOff } from 'lucide-react';
-
-interface GoogleIdInstance {
-  initialize: (config: Record<string, unknown>) => void;
-  renderButton: (parent: HTMLElement, options: Record<string, unknown>) => void;
-  prompt: () => void;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        id?: GoogleIdInstance;
-      };
-    };
-  }
-}
 
 function LoginContent() {
   const router = useRouter();
@@ -38,9 +21,11 @@ function LoginContent() {
   const [needsOtpEmail, setNeedsOtpEmail] = useState<string | null>(null);
   const [needsOtpType, setNeedsOtpType] = useState<'email' | 'signup'>('email');
   const [showPassword, setShowPassword] = useState(false);
-  const [gisReady, setGisReady] = useState(false);
-  const googleBtnRef = useRef<HTMLDivElement>(null);
-  const rawNonceRef = useRef<string | null>(null);
+
+  // Pre-warm client chunk agar klik login/Google instan
+  useEffect(() => {
+    getAuthClient().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (errorParam) {
@@ -64,6 +49,11 @@ function LoginContent() {
       if (res?.error) {
         setError(res.error.message || 'Gagal login via Google.');
         setGoogleLoading(false);
+        return;
+      }
+      const dataObj = res?.data as { url?: string } | null | undefined;
+      if (dataObj?.url) {
+        window.location.href = dataObj.url;
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Terjadi kesalahan sistem.';
@@ -71,124 +61,6 @@ function LoginContent() {
       setGoogleLoading(false);
     }
   }, [redirectToParam]);
-
-  const handleGoogleCredentialResponse = useCallback(
-    async (response: { credential?: string }) => {
-      if (!response?.credential) return;
-      setError(null);
-      setGoogleLoading(true);
-
-      try {
-        const authClient = await getAuthClient();
-        const callbackUrl = new URL('/auth/callback', window.location.origin);
-        if (redirectToParam && redirectToParam !== '/') {
-          callbackUrl.searchParams.set('next', redirectToParam);
-        }
-        const res = await authClient.signIn.social({
-          provider: 'google',
-          callbackURL: callbackUrl.toString(),
-          idToken: {
-            token: response.credential,
-            nonce: rawNonceRef.current || undefined,
-          },
-        });
-
-        const dataObj = res?.data as { user?: unknown; url?: string; redirect?: boolean } | null | undefined;
-        if (res?.error || !dataObj) {
-          console.warn('Neon idToken login failed, falling back to OAuth redirect:', res?.error?.message);
-          await handleGoogleLogin();
-          return;
-        }
-
-        if (dataObj.url && !dataObj.user) {
-          window.location.href = dataObj.url;
-          return;
-        }
-
-        if (!dataObj.user) {
-          await handleGoogleLogin();
-          return;
-        }
-
-        clearBrowserNeonJwtCache();
-        const nextQuery =
-          redirectToParam && redirectToParam !== '/'
-            ? `?next=${encodeURIComponent(redirectToParam)}`
-            : '';
-        window.location.href = `/auth/callback${nextQuery}`;
-      } catch (err: unknown) {
-        console.warn('Error in handleGoogleCredentialResponse, fallback to OAuth:', err);
-        await handleGoogleLogin();
-      }
-    },
-    [handleGoogleLogin, redirectToParam]
-  );
-
-  const initGoogle = useCallback(async () => {
-    if (typeof window === 'undefined' || !window.google?.accounts?.id) return;
-    const clientId =
-      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
-      '265734214863-3qgdbt7hu9jqh41bg5raoq7vrf5nibvq.apps.googleusercontent.com';
-
-    let hashedNonce: string | undefined;
-    try {
-      if (window.crypto?.subtle) {
-        const array = new Uint8Array(32);
-        window.crypto.getRandomValues(array);
-        const rawNonce = Array.from(array, (b) => b.toString(16).padStart(2, '0')).join('');
-        rawNonceRef.current = rawNonce;
-
-        const encoder = new TextEncoder();
-        const encodedNonce = encoder.encode(rawNonce);
-        const hashBuffer = await window.crypto.subtle.digest('SHA-256', encodedNonce);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        hashedNonce = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      }
-    } catch (e) {
-      console.warn('Could not generate crypto nonce:', e);
-    }
-
-    const initOptions: Record<string, unknown> = {
-      client_id: clientId,
-      callback: handleGoogleCredentialResponse,
-      auto_select: false,
-      cancel_on_tap_outside: true,
-    };
-
-    if (hashedNonce) {
-      initOptions.nonce = hashedNonce;
-    }
-
-    window.google.accounts.id.initialize(
-      initOptions as unknown as Parameters<typeof window.google.accounts.id.initialize>[0]
-    );
-
-    if (googleBtnRef.current) {
-      googleBtnRef.current.innerHTML = '';
-      window.google.accounts.id.renderButton(googleBtnRef.current, {
-        type: 'standard',
-        theme: 'outline',
-        size: 'large',
-        text: 'signin_with',
-        shape: 'rectangular',
-        logo_alignment: 'left',
-        width: 320,
-      });
-    }
-    setGisReady(true);
-
-    try {
-      window.google.accounts.id.prompt();
-    } catch {
-      // Ignored if prompt blocked or in cooldown
-    }
-  }, [handleGoogleCredentialResponse]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.google?.accounts?.id) {
-      initGoogle();
-    }
-  }, [initGoogle]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -311,42 +183,32 @@ function LoginContent() {
         </p>
       </div>
 
-      {/* Script Google Identity Services */}
-      <Script
-        src="https://accounts.google.com/gsi/client"
-        strategy="afterInteractive"
-        onLoad={initGoogle}
-      />
-
       {redirectToParam.startsWith('/absen/join') && (
         <div className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 text-center font-medium">
           Masuk ke akun Anda untuk menyelesaikan verifikasi <strong>Absen Bersama (QR Code)</strong>.
         </div>
       )}
 
-      {/* Login Google */}
+      {/* Login Google (1-klik langsung Neon Auth OAuth) */}
       <div className="space-y-4 mb-6">
-        <div className="w-full flex justify-center items-center min-h-[44px]">
-          <div
-            ref={googleBtnRef}
-            className={gisReady ? 'w-full flex justify-center overflow-hidden rounded-xl' : 'hidden'}
-          />
-          {!gisReady && (
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={googleLoading || loading}
-              className="w-full flex items-center justify-center gap-3 py-2.5 px-4 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 font-medium text-sm rounded-xl border border-gray-300 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-50 min-h-[44px]"
-            >
-              {googleLoading ? (
-                <Loader2 className="h-5 w-5 animate-spin text-gray-500 dark:text-slate-400" />
-              ) : (
-                <GoogleIcon className="h-5 w-5" />
-              )}
+        <button
+          type="button"
+          onClick={handleGoogleLogin}
+          disabled={googleLoading || loading}
+          className="w-full flex items-center justify-center gap-3 py-2.5 px-4 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 font-medium text-sm rounded-xl border border-gray-300 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-60 min-h-[44px] cursor-pointer"
+        >
+          {googleLoading ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" />
+              <span>Menghubungkan ke Google...</span>
+            </>
+          ) : (
+            <>
+              <GoogleIcon className="h-5 w-5" />
               <span>Masuk dengan Google</span>
-            </button>
+            </>
           )}
-        </div>
+        </button>
 
         <div className="relative flex items-center justify-center">
           <div className="border-t border-gray-200 dark:border-slate-800 w-full" />

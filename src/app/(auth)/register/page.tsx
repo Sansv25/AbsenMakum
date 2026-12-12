@@ -1,10 +1,9 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import Script from 'next/script';
-import { createClient, clearBrowserNeonJwtCache } from '@/lib/supabase/client';
+import { createClient } from '@/lib/supabase/client';
 import { getAuthClient } from '@/lib/auth/client';
 import { GoogleIcon } from '@/components/ui/google-icon';
 import { Loader2, User, Mail, Lock, AlertCircle, ArrowRight, Eye, EyeOff, GraduationCap, Clock, Ticket, Briefcase } from 'lucide-react';
@@ -24,9 +23,10 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [gisReady, setGisReady] = useState(false);
-  const googleBtnRef = useRef<HTMLDivElement>(null);
-  const rawNonceRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    getAuthClient().catch(() => {});
+  }, []);
 
   const handleGoogleSignUp = useCallback(async () => {
     setError(null);
@@ -41,6 +41,11 @@ export default function RegisterPage() {
       if (res?.error) {
         setError(res.error.message || 'Gagal menghubungkan ke Google.');
         setGoogleLoading(false);
+        return;
+      }
+      const dataObj = res?.data as { url?: string } | null | undefined;
+      if (dataObj?.url) {
+        window.location.href = dataObj.url;
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Terjadi kesalahan sistem.';
@@ -48,110 +53,6 @@ export default function RegisterPage() {
       setGoogleLoading(false);
     }
   }, []);
-
-  const handleGoogleCredentialResponse = useCallback(
-    async (response: { credential?: string }) => {
-      if (!response?.credential) return;
-      setError(null);
-      setGoogleLoading(true);
-
-      try {
-        const authClient = await getAuthClient();
-        const res = await authClient.signIn.social({
-          provider: 'google',
-          callbackURL: `${window.location.origin}/auth/callback`,
-          idToken: {
-            token: response.credential,
-            nonce: rawNonceRef.current || undefined,
-          },
-        });
-
-        const dataObj = res?.data as { user?: unknown; url?: string; redirect?: boolean } | null | undefined;
-        if (res?.error || !dataObj) {
-          console.warn('Neon idToken signup failed, falling back to OAuth:', res?.error?.message);
-          await handleGoogleSignUp();
-          return;
-        }
-
-        if (dataObj.url && !dataObj.user) {
-          window.location.href = dataObj.url;
-          return;
-        }
-
-        if (!dataObj.user) {
-          await handleGoogleSignUp();
-          return;
-        }
-
-        clearBrowserNeonJwtCache();
-        window.location.href = '/auth/callback';
-      } catch (err: unknown) {
-        console.warn('Error in handleGoogleCredentialResponse, fallback to OAuth:', err);
-        await handleGoogleSignUp();
-      }
-    },
-    [handleGoogleSignUp]
-  );
-
-  const initGoogle = useCallback(async () => {
-    if (typeof window === 'undefined' || !window.google?.accounts?.id) return;
-    const clientId =
-      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
-      '265734214863-3qgdbt7hu9jqh41bg5raoq7vrf5nibvq.apps.googleusercontent.com';
-
-    let hashedNonce: string | undefined;
-    try {
-      if (window.crypto?.subtle) {
-        const array = new Uint8Array(32);
-        window.crypto.getRandomValues(array);
-        const rawNonce = Array.from(array, (b) => b.toString(16).padStart(2, '0')).join('');
-        rawNonceRef.current = rawNonce;
-
-        const encoder = new TextEncoder();
-        const encodedNonce = encoder.encode(rawNonce);
-        const hashBuffer = await window.crypto.subtle.digest('SHA-256', encodedNonce);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        hashedNonce = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      }
-    } catch (e) {
-      console.warn('Could not generate crypto nonce:', e);
-    }
-
-    const initOptions: Record<string, unknown> = {
-      client_id: clientId,
-      callback: handleGoogleCredentialResponse,
-      auto_select: false,
-      cancel_on_tap_outside: true,
-    };
-
-    if (hashedNonce) {
-      initOptions.nonce = hashedNonce;
-    }
-
-    window.google.accounts.id.initialize(
-      initOptions as unknown as Parameters<typeof window.google.accounts.id.initialize>[0]
-    );
-
-    if (googleBtnRef.current) {
-      googleBtnRef.current.innerHTML = '';
-      window.google.accounts.id.renderButton(googleBtnRef.current, {
-        type: 'standard',
-        theme: 'outline',
-        size: 'large',
-        text: 'signup_with',
-        shape: 'rectangular',
-        logo_alignment: 'left',
-        width: 320,
-      });
-    }
-    setGisReady(true);
-  }, [handleGoogleCredentialResponse]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.google?.accounts?.id) {
-      initGoogle();
-    }
-  }, [initGoogle]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -285,36 +186,26 @@ export default function RegisterPage() {
           </p>
         </div>
 
-        {/* Script Google Identity Services */}
-        <Script
-          src="https://accounts.google.com/gsi/client"
-          strategy="afterInteractive"
-          onLoad={initGoogle}
-        />
-
-        {/* Tombol Google OAuth */}
+        {/* Tombol Google OAuth (1-klik langsung Neon Auth) */}
         <div className="space-y-4 mb-6">
-          <div className="w-full flex justify-center items-center min-h-[44px]">
-            <div
-              ref={googleBtnRef}
-              className={gisReady ? 'w-full flex justify-center overflow-hidden rounded-xl' : 'hidden'}
-            />
-            {!gisReady && (
-              <button
-                type="button"
-                onClick={handleGoogleSignUp}
-                disabled={googleLoading || loading}
-                className="w-full flex items-center justify-center gap-3 py-2.5 px-4 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 font-medium text-sm rounded-xl border border-gray-300 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-50 min-h-[44px]"
-              >
-                {googleLoading ? (
-                  <Loader2 className="h-5 w-5 animate-spin text-gray-500 dark:text-slate-400" />
-                ) : (
-                  <GoogleIcon className="h-5 w-5" />
-                )}
+          <button
+            type="button"
+            onClick={handleGoogleSignUp}
+            disabled={googleLoading || loading}
+            className="w-full flex items-center justify-center gap-3 py-2.5 px-4 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 font-medium text-sm rounded-xl border border-gray-300 dark:border-slate-700 shadow-xs transition-colors disabled:opacity-60 min-h-[44px] cursor-pointer"
+          >
+            {googleLoading ? (
+              <>
+                <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" />
+                <span>Menghubungkan ke Google...</span>
+              </>
+            ) : (
+              <>
+                <GoogleIcon className="h-5 w-5" />
                 <span>Daftar dengan Google</span>
-              </button>
+              </>
             )}
-          </div>
+          </button>
 
           <div className="relative flex items-center justify-center">
             <div className="border-t border-gray-200 dark:border-slate-800 w-full" />
