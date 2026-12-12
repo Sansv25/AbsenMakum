@@ -1,11 +1,13 @@
 'use server';
 
-import { updateCurrentUserProfile, getCurrentUserProfile } from '@/lib/data/profile';
-import { getNeonAuth } from '@/lib/auth/server';
-import { redirect } from 'next/navigation';
+import { updateCurrentUserProfile } from '@/lib/data/profile';
 import type { AppRole } from '@/lib/supabase/types';
 
-export async function saveProfileDetails(formData: FormData) {
+export async function saveProfileDetails(formData: FormData): Promise<{
+  success?: boolean;
+  redirectTo?: string;
+  error?: string;
+}> {
   const fullName = (formData.get('fullName') as string) || '';
   const phone = (formData.get('phone') as string) || '';
   const requestedRole = (formData.get('requestedRole') as AppRole) || null;
@@ -19,24 +21,21 @@ export async function saveProfileDetails(formData: FormData) {
     return { error: 'Nomor Telepon tidak valid (minimal 9 digit).' };
   }
 
-  // Sinkronkan nama tampilan ke akun Neon Auth (opsional, non-blocking)
-  try {
-    await getNeonAuth().updateUser({ name: fullName.trim() });
-  } catch {
-    // Abaikan jika gagal update display name di upstream
-  }
-
-  // Simpan nama, nomor telepon, dan pengajuan role ke tabel public.profiles
+  // Simpan nama, nomor telepon, dan pengajuan role langsung ke public.profiles
   const result = await updateCurrentUserProfile(fullName, cleanedPhone, null, requestedRole);
   if (!result.success) {
     return { error: result.error || 'Gagal menyimpan data profil.' };
   }
 
-  // Cek status persetujuan akun
-  const profile = await getCurrentUserProfile();
-  if (!profile.isMaster && !profile.isApproved) {
-    redirect('/pending-approval');
-  }
+  const roles = result.roles ?? [];
+  const isOwner = roles.includes('owner') || Boolean(result.isMasterEmail);
+  const isAdmin = roles.includes('admin');
+  const isSenior = roles.includes('senior');
+  const isMaster = isOwner || isAdmin || (result.role === 'master' && !isSenior);
+  const isApproved = isMaster || isSenior ? true : Boolean(result.isApproved);
 
-  redirect('/');
+  return {
+    success: true,
+    redirectTo: !isMaster && !isApproved ? '/pending-approval' : '/',
+  };
 }

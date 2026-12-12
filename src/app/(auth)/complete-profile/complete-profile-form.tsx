@@ -33,6 +33,7 @@ export function CompleteProfileForm({
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -50,14 +51,33 @@ export function CompleteProfileForm({
     }
 
     setLoading(true);
-    const formData = new FormData();
-    formData.append('fullName', fullName.trim());
-    formData.append('phone', normalizedPhone);
-    formData.append('requestedRole', requestedRole);
+    try {
+      const formData = new FormData();
+      formData.append('fullName', fullName.trim());
+      formData.append('phone', normalizedPhone);
+      formData.append('requestedRole', requestedRole);
 
-    const res = await saveProfileDetails(formData);
-    if (res?.error) {
-      setError(res.error);
+      const res = await saveProfileDetails(formData);
+      if (res?.error) {
+        setError(res.error);
+        setLoading(false);
+        return;
+      }
+
+      if (res?.redirectTo) {
+        setRedirecting(true);
+        window.location.assign(res.redirectTo);
+        return;
+      }
+
+      setError('Respon server tidak lengkap. Silakan coba lagi.');
+      setLoading(false);
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? `Gagal menyimpan profil: ${err.message}`
+          : 'Terjadi gangguan saat menyimpan profil. Silakan coba lagi.'
+      );
       setLoading(false);
     }
   }
@@ -228,7 +248,7 @@ export function CompleteProfileForm({
         {loading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Menyimpan Profil...</span>
+            <span>{redirecting ? 'Mengalihkan...' : 'Menyimpan Profil...'}</span>
           </>
         ) : (
           <span>Simpan Profil &amp; Lanjutkan</span>

@@ -272,6 +272,15 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
   };
 }
 
+export interface UpdateProfileResult {
+  success: boolean;
+  error?: string;
+  role?: UserRole;
+  roles?: AppRole[];
+  isApproved?: boolean;
+  isMasterEmail?: boolean;
+}
+
 /**
  * Memperbarui data nama, nomor telepon, deskripsi akun, dan wallet pengguna aktif
  */
@@ -281,7 +290,7 @@ export async function updateCurrentUserProfile(
   description?: string | null,
   requestedRole?: AppRole | null,
   wallet?: WalletInfo
-): Promise<{ success: boolean; error?: string }> {
+): Promise<UpdateProfileResult> {
   const supabase = await createClient();
   const {
     data: { user },
@@ -290,6 +299,8 @@ export async function updateCurrentUserProfile(
   if (!user) {
     return { success: false, error: 'Tidak terautentikasi.' };
   }
+
+  const isMasterEmail = user.email?.toLowerCase() === MASTER_EMAIL.toLowerCase();
 
   const basePayload: {
     full_name: string;
@@ -309,7 +320,7 @@ export async function updateCurrentUserProfile(
   }
 
   if (requestedRole && ['magang', 'piket', 'freelance', 'tiket'].includes(requestedRole)) {
-    basePayload.roles = [requestedRole];
+    basePayload.roles = isMasterEmail ? ['owner', requestedRole] : [requestedRole];
     basePayload.exclude_from_recap = (requestedRole !== 'magang' && requestedRole !== 'piket' && requestedRole !== 'freelance');
   }
 
@@ -323,17 +334,23 @@ export async function updateCurrentUserProfile(
         }
       : basePayload;
 
-  const { error } = await supabase
+  const { data: initialRow, error } = await supabase
     .from('profiles')
     .update(updatePayload)
-    .eq('id', user.id);
+    .eq('id', user.id)
+    .select('role, roles, is_approved')
+    .maybeSingle();
+
+  let updatedRow = initialRow;
 
   if (error) {
     if (wallet !== undefined && isMissingWalletColumnError(error)) {
-      const { error: baseErr } = await supabase
+      const { data: baseRow, error: baseErr } = await supabase
         .from('profiles')
         .update(basePayload)
-        .eq('id', user.id);
+        .eq('id', user.id)
+        .select('role, roles, is_approved')
+        .maybeSingle();
 
       if (baseErr) {
         return { success: false, error: baseErr.message };
@@ -343,9 +360,37 @@ export async function updateCurrentUserProfile(
       if (fallbackRes.error) {
         return { success: false, error: fallbackRes.error };
       }
-      return { success: true };
+
+      const rowRoles = Array.isArray(baseRow?.roles) ? (baseRow.roles as AppRole[]) : undefined;
+      return {
+        success: true,
+        role: (baseRow?.role as UserRole | undefined) ?? (isMasterEmail ? 'master' : 'user'),
+        roles: rowRoles,
+        isApproved: isMasterEmail ? true : Boolean(baseRow?.is_approved),
+        isMasterEmail,
+      };
     }
     return { success: false, error: error.message };
+  }
+
+  // Fallback jika baris profil belum sempat terbuat sebelum submit
+  if (!updatedRow) {
+    const upsertRes = await supabase
+      .from('profiles')
+      .upsert({
+        id: user.id,
+        email: user.email ?? '',
+        role: isMasterEmail ? 'master' : 'user',
+        is_approved: isMasterEmail,
+        ...basePayload,
+      })
+      .select('role, roles, is_approved')
+      .maybeSingle();
+
+    if (upsertRes.error) {
+      return { success: false, error: upsertRes.error.message };
+    }
+    updatedRow = upsertRes.data;
   }
 
   // Pastikan fallback lama disinkronkan/dibersihkan saat kolom profiles sudah aktif
@@ -357,5 +402,15 @@ export async function updateCurrentUserProfile(
     });
   }
 
-  return { success: true };
+  const resolvedRoles = Array.isArray(updatedRow?.roles)
+    ? (updatedRow.roles as AppRole[])
+    : basePayload.roles;
+
+  return {
+    success: true,
+    role: (updatedRow?.role as UserRole | undefined) ?? (isMasterEmail ? 'master' : 'user'),
+    roles: resolvedRoles,
+    isApproved: isMasterEmail ? true : Boolean(updatedRow?.is_approved),
+    isMasterEmail,
+  };
 }
