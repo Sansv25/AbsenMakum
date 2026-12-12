@@ -15,10 +15,31 @@ export interface NeonAuthFacade {
   signOut: () => Promise<{ error: { message: string } | null }>;
 }
 
+const DEFAULT_NEON_DATA_API_URL =
+  'https://ep-weathered-field-binuscti.apirest.c-5.ap-southeast-1.aws.neon.tech/neondb/rest/v1';
+
+function resolveNeonDataApiUrl(): string {
+  const fromPublicEnv = process.env.NEXT_PUBLIC_NEON_DATA_API_URL;
+  if (fromPublicEnv) {
+    return fromPublicEnv;
+  }
+
+  // Fallback ke runtime env server bila build env Cloudflare CI belum diset
+  if (typeof process !== 'undefined' && process.env) {
+    const runtimeKey = ['NEON', 'DATA', 'API', 'URL'].join('_');
+    const fromRuntime = process.env[runtimeKey];
+    if (fromRuntime) {
+      return fromRuntime;
+    }
+  }
+
+  return DEFAULT_NEON_DATA_API_URL;
+}
+
 export function createNeonDataClient(
   getAccessToken: NeonTokenProvider
 ): NeonPostgrestClient | null {
-  const dataApiUrl = process.env.NEXT_PUBLIC_NEON_DATA_API_URL;
+  const dataApiUrl = resolveNeonDataApiUrl();
   if (!dataApiUrl) {
     return null;
   }
