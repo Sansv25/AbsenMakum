@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   }
 
   let body: {
-    mode?: 'direct' | 'open';
+    mode?: 'direct' | 'replace' | 'open';
     requesterSection?: 'magang' | 'freelance';
     requesterMemberId?: string;
     requesterMemberName?: string;
@@ -58,9 +58,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
   }
 
-  const mode = body.mode === 'open' ? 'open' : 'direct';
+  const mode =
+    body.mode === 'open' ? 'open' : body.mode === 'replace' ? 'replace' : 'direct';
   const requesterDate = String(body.requesterDate || '').trim();
-  const targetDate = mode === 'open' ? requesterDate : String(body.targetDate || '').trim();
+  const targetDate =
+    mode === 'direct' ? String(body.targetDate || '').trim() : requesterDate;
   const requesterSection = body.requesterSection === 'freelance' ? 'freelance' : 'magang';
   const targetSection = body.targetSection === 'freelance' ? 'freelance' : 'magang';
   const requesterMemberId = String(body.requesterMemberId || '').trim();
@@ -72,7 +74,7 @@ export async function POST(request: Request) {
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(requesterDate) ||
     (!requesterMemberId && !requesterMemberName) ||
-    (mode === 'direct' && (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || (!targetMemberId && !targetMemberName)))
+    (mode !== 'open' && (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || (!targetMemberId && !targetMemberName)))
   ) {
     return NextResponse.json(
       { error: 'Lengkapi tanggal dan nama petugas di jadwal terlebih dahulu.' },
@@ -80,14 +82,14 @@ export async function POST(request: Request) {
     );
   }
 
-  if (mode === 'direct') {
+  if (mode === 'direct' || mode === 'replace') {
     const isSelfSameCell =
       requesterDate === targetDate &&
       requesterMemberId === targetMemberId &&
       requesterMemberName.toLowerCase() === targetMemberName.toLowerCase();
     if (isSelfSameCell) {
       return NextResponse.json(
-        { error: 'Tanggal dan petugas tujuan tidak boleh sama persis dengan asal.' },
+        { error: 'Petugas asal dan tujuan/pengganti tidak boleh sama.' },
         { status: 400 }
       );
     }
@@ -202,9 +204,9 @@ export async function POST(request: Request) {
     ? String(tgtMember.cells?.[targetDate] || '').trim().toUpperCase() || 'L'
     : 'L';
 
-  if (mode === 'open' && reqCode === 'L') {
+  if ((mode === 'open' || mode === 'replace') && reqCode === 'L') {
     return NextResponse.json(
-      { error: 'Pilih tanggal di mana Anda memiliki shift aktif (bukan L/Libur) untuk dilepas.' },
+      { error: 'Pilih tanggal di mana terdapat shift aktif (bukan L/Libur) untuk digantikan/dilepas.' },
       { status: 400 }
     );
   }
@@ -221,8 +223,9 @@ export async function POST(request: Request) {
       (s.status === 'pending' || s.status === 'open') &&
       s.requesterMemberId === reqMember.id &&
       s.requesterDate === requesterDate &&
+      s.mode === mode &&
       (mode === 'open'
-        ? s.mode === 'open'
+        ? true
         : s.targetMemberId === tgtMember?.id && s.targetDate === targetDate)
   );
 
@@ -283,6 +286,8 @@ export async function POST(request: Request) {
       summary:
         mode === 'open'
           ? `Melepas shift ${reqMember.name} (${reqCode} pd ${requesterDate}) untuk cari pengganti terbuka`
+          : mode === 'replace'
+          ? `Mengajukan ganti petugas: ${reqMember.name} (${reqCode} pd ${requesterDate}) digantikan ${tgtMember?.name}`
           : `Mengajukan tukar jadwal ${reqMember.name} (${reqCode}, ${requesterDate}) ⇄ ${tgtMember?.name} (${tgtCode}, ${targetDate})`,
     },
     supabase
@@ -523,16 +528,27 @@ export async function PATCH(request: Request) {
     const nextTgtCells =
       reqMember === tgtMember ? nextReqCells : { ...(tgtMember.cells || {}) };
 
-    if (!liveTgtCode || liveTgtCode === 'L') {
+    if (targetSwap.mode === 'replace' || targetSwap.mode === 'open') {
+      // Penggantian satu arah: petugas asal menjadi Libur (L), pengganti mengambil shift asal
       delete nextReqCells[targetSwap.requesterDate];
+      if (!liveReqCode || liveReqCode === 'L') {
+        delete nextTgtCells[targetSwap.targetDate];
+      } else {
+        nextTgtCells[targetSwap.targetDate] = liveReqCode;
+      }
     } else {
-      nextReqCells[targetSwap.requesterDate] = liveTgtCode;
-    }
+      // Tukar jadwal 2 arah: saling menukar kode shift masing-masing
+      if (!liveTgtCode || liveTgtCode === 'L') {
+        delete nextReqCells[targetSwap.requesterDate];
+      } else {
+        nextReqCells[targetSwap.requesterDate] = liveTgtCode;
+      }
 
-    if (!liveReqCode || liveReqCode === 'L') {
-      delete nextTgtCells[targetSwap.targetDate];
-    } else {
-      nextTgtCells[targetSwap.targetDate] = liveReqCode;
+      if (!liveReqCode || liveReqCode === 'L') {
+        delete nextTgtCells[targetSwap.targetDate];
+      } else {
+        nextTgtCells[targetSwap.targetDate] = liveReqCode;
+      }
     }
 
     reqMember.cells = nextReqCells;
@@ -590,10 +606,12 @@ export async function PATCH(request: Request) {
       category: 'swap',
       summary:
         action === 'approve'
-          ? `Menyetujui tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterCode}, ${targetSwap.requesterDate}) ⇄ ${targetSwap.targetMemberName} (${targetSwap.targetCode}, ${targetSwap.targetDate})`
+          ? targetSwap.mode === 'replace' || targetSwap.mode === 'open'
+            ? `Menyetujui ganti petugas: ${targetSwap.requesterMemberName} (${targetSwap.requesterCode}, ${targetSwap.requesterDate}) digantikan ${targetSwap.targetMemberName}`
+            : `Menyetujui tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterCode}, ${targetSwap.requesterDate}) ⇄ ${targetSwap.targetMemberName} (${targetSwap.targetCode}, ${targetSwap.targetDate})`
           : action === 'reject'
-          ? `Menolak pengajuan tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`
-          : `Membatalkan pengajuan tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`,
+          ? `Menolak pengajuan jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`
+          : `Membatalkan pengajuan jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`,
     },
     supabase
   );

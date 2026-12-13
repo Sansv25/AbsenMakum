@@ -21,7 +21,7 @@ export const SCHEDULE_SWAPS_SETTING_KEY = 'piket_schedule_swaps';
 export const SCHEDULE_AUDIT_SETTING_KEY = 'piket_schedule_audit_logs';
 const PIKET_WA_REMINDER_SETTING_KEY = 'piket_wa_reminder_settings';
 
-export type ScheduleSwapMode = 'direct' | 'open';
+export type ScheduleSwapMode = 'direct' | 'replace' | 'open';
 export type ScheduleSwapStatus = 'open' | 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 export interface ScheduleSwapRequest {
@@ -495,7 +495,8 @@ export function normalizeScheduleSwaps(raw: unknown): ScheduleSwapRequest[] {
     const obj = row as Record<string, unknown>;
     const id = String(obj.id || '').trim();
     const requesterDate = String(obj.requesterDate || '').trim();
-    const mode: ScheduleSwapMode = obj.mode === 'open' ? 'open' : 'direct';
+    const mode: ScheduleSwapMode =
+      obj.mode === 'open' ? 'open' : obj.mode === 'replace' ? 'replace' : 'direct';
     const rawTargetDate = String(obj.targetDate || '').trim();
     const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate)
       ? rawTargetDate

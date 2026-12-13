@@ -80,6 +80,7 @@ interface ScheduleBoardProps {
   initialSwapDate?: string;
   initialSwapShift?: string;
   initialSwapJob?: string;
+  initialSwapMode?: 'direct' | 'replace' | 'open';
 }
 
 interface ActiveCellTarget {
@@ -100,6 +101,7 @@ export function ScheduleBoard({
   initialSwapDate,
   initialSwapShift,
   initialSwapJob,
+  initialSwapMode,
 }: ScheduleBoardProps) {
   const [selectedMonth, setSelectedMonth] = useState(initialMonth);
   const [data, setData] = useState<MonthlyScheduleData>(() =>
@@ -2739,16 +2741,16 @@ export function ScheduleBoard({
             </div>
           </div>
 
-          {/* Tombol Tukar Jadwal (selalu tampil di mobile, tablet, & desktop) */}
+          {/* Tombol Tukar / Ganti Jadwal (selalu tampil di mobile, tablet, & desktop) */}
           <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setSwapModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition shadow-2xs cursor-pointer"
-              title="Ajukan tukar jadwal shift piket dengan rekan"
+              title="Ajukan tukar jadwal atau ganti petugas shift piket dengan rekan"
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Ajukan Tukar Jadwal</span>
+              <span>Tukar / Ganti Jadwal</span>
             </button>
 
             <button
@@ -2759,10 +2761,10 @@ export function ScheduleBoard({
                   ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
                   : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
-              title="Lihat daftar pengajuan dan persetujuan tukar jadwal"
+              title="Lihat daftar pengajuan dan persetujuan tukar atau ganti jadwal"
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Daftar Tukar Jadwal</span>
+              <span>Pengajuan Jadwal</span>
               {pendingSwapsCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-white leading-none">
                   {pendingSwapsCount}
@@ -2919,6 +2921,7 @@ export function ScheduleBoard({
         initialSwapDate={initialSwapDate}
         initialSwapShift={initialSwapShift}
         initialSwapJob={initialSwapJob}
+        initialSwapMode={initialSwapMode}
         onSwapsUpdated={handleSwapsUpdated}
       />
 

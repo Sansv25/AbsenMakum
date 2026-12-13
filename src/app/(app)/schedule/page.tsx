@@ -12,6 +12,7 @@ interface SchedulePageProps {
     swapDate?: string;
     swapShift?: string;
     swapJob?: string;
+    mode?: string;
   }>;
 }
 
@@ -98,6 +99,9 @@ export default async function SchedulePage({ searchParams }: SchedulePageProps) 
         initialSwapDate={swapDate}
         initialSwapJob={params.swapJob}
         initialSwapShift={params.swapShift}
+        initialSwapMode={
+          params.mode === 'replace' ? 'replace' : params.mode === 'open' ? 'open' : undefined
+        }
       />
     </div>
   );

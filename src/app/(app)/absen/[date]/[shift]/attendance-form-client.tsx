@@ -311,7 +311,7 @@ export function AttendanceFormClient({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-slate-800 transition self-start sm:self-auto"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
-            <span>Tukar Jadwal</span>
+            <span>Tukar / Ganti Jadwal</span>
           </Link>
         </div>
       )}
@@ -338,11 +338,11 @@ export function AttendanceFormClient({
                 </div>
               </div>
               <Link
-                href={`/schedule?swapDate=${workDate}&swapShift=${shiftType}&swapJob=${attendance.job_type || 'marketer'}`}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition shrink-0"
+                href={`/schedule?swapDate=${workDate}&swapShift=${shiftType}&swapJob=${attendance.job_type || 'marketer'}&mode=replace`}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition w-full sm:w-auto shrink-0"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" />
-                <span>Ajukan Tukar Jadwal</span>
+                <span>Ajukan Tukar / Ganti</span>
               </Link>
             </div>
           )}
