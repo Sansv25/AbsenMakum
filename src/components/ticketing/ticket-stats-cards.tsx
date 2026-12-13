@@ -65,7 +65,7 @@ export function TicketStatsCards({
   ];
 
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
       {stats.map((s) => {
         const Icon = s.icon;
         const isActive = activeFilter === s.id;
@@ -75,18 +75,18 @@ export function TicketStatsCards({
             key={s.id}
             type="button"
             onClick={() => onSelectFilter?.(s.id === activeFilter ? 'all' : s.id)}
-            className={`text-left p-4 rounded-2xl border transition-all duration-200 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs flex flex-col justify-between ${
+            className={`text-left p-3.5 sm:p-4 rounded-2xl border transition-all duration-200 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-sm flex flex-col justify-between cursor-pointer ${
               isActive
                 ? s.borderActive
                 : 'border-gray-200/80 dark:border-slate-800 hover:border-gray-300 dark:hover:border-slate-700'
             }`}
           >
-            <div className="flex items-center justify-between w-full">
-              <span className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[11px] sm:text-xs font-semibold text-gray-500 dark:text-slate-400 leading-tight">
                 {s.label}
               </span>
-              <div className={`p-2 rounded-xl ${s.bgIcon} ${s.colorText} relative`}>
-                <Icon className="h-4 w-4" />
+              <div className={`p-1.5 sm:p-2 rounded-xl ${s.bgIcon} ${s.colorText} relative shrink-0`}>
+                <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 {s.isPulse && (
                   <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-blue-500 animate-ping" />
                 )}
@@ -96,11 +96,11 @@ export function TicketStatsCards({
               </div>
             </div>
 
-            <div className="mt-2.5">
-              <span className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 tracking-tight">
+            <div className="mt-2 sm:mt-2.5">
+              <span className="text-xl sm:text-2xl font-extrabold text-gray-900 dark:text-slate-100 tracking-tight">
                 {s.count}
               </span>
-              <p className="text-[11px] text-gray-400 dark:text-slate-500 mt-0.5 truncate">
+              <p className="text-[10px] sm:text-[11px] text-gray-400 dark:text-slate-500 mt-0.5 line-clamp-1">
                 {s.desc}
               </p>
             </div>

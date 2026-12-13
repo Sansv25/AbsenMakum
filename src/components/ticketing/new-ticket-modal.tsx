@@ -3,10 +3,10 @@
 import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { parseCustomerBlock } from '@/lib/ticketing/parseCustomerBlock';
-import { ticketInputSchema } from '@/lib/ticketing/validation';
+import { ticketInputSchema, ticketBaseIdentitySchema } from '@/lib/ticketing/validation';
 import { TicketImageUploader } from '@/components/ticketing/ticket-image-uploader';
 import type { CompressedImageResult } from '@/lib/ticketing/compressImage';
-import type { Ticket, TicketStatus } from '@/lib/ticketing/types';
+import type { Ticket, TicketCategory, TicketStatus } from '@/lib/ticketing/types';
 import {
   X,
   ClipboardPaste,
@@ -20,6 +20,10 @@ import {
   ArrowLeft,
   FileText,
   ImageIcon,
+  WifiOff,
+  KeyRound,
+  Receipt,
+  Calendar,
 } from 'lucide-react';
 import { customSwal, showToast } from '@/lib/swal';
 import { broadcastTicketChange } from '@/lib/ticketing/realtime';
@@ -32,12 +36,56 @@ interface NewTicketModalProps {
   currentUser: { id: string; name: string } | null;
 }
 
+type ChangeDataOption = 'password' | 'email' | 'phone' | 'other';
+
+const EMPTY_FORM_DATA = {
+  customer_id: '',
+  pln_id: '',
+  phone: '',
+  alt_phone: '',
+  name: '',
+  address: '',
+  email: '',
+  regional: '',
+  office: '',
+  complaint: '',
+  // Khusus Ubah Data
+  new_username: '',
+  new_password: '',
+  new_email: '',
+  new_phone: '',
+  // Khusus Fix Billing
+  last_payment_date: '',
+  payment_amount: '',
+  payment_channel: '',
+};
+
+function formatBillingDateIndonesian(dateStr: string): string {
+  if (!dateStr) return '-';
+  try {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    return new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(dt);
+  } catch {
+    return dateStr;
+  }
+}
+
 export function NewTicketModal({
   isOpen,
   onClose,
   onSuccess,
   currentUser,
 }: NewTicketModalProps) {
+  // Kategori input tiket: Gangguan, Ubah Data, Fix Billing
+  const [category, setCategory] = useState<TicketCategory>('gangguan');
+  const [changeOptions, setChangeOptions] = useState<ChangeDataOption[]>(['password']);
+
   // Wizard steps: 1 = Data Mentah, 2 = Form Input Manual, 3 = Upload Gambar Bukti
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
@@ -48,41 +96,48 @@ export function NewTicketModal({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [selectedImages, setSelectedImages] = useState<CompressedImageResult[]>([]);
 
-  const [formData, setFormData] = useState({
-    customer_id: '',
-    pln_id: '',
-    phone: '',
-    alt_phone: '',
-    name: '',
-    address: '',
-    email: '',
-    regional: '',
-    office: '',
-    complaint: '',
-  });
+  const [formData, setFormData] = useState(EMPTY_FORM_DATA);
 
   if (!isOpen) return null;
+
+  const toggleChangeOption = (opt: ChangeDataOption) => {
+    setChangeOptions((prev) => {
+      if (prev.includes(opt)) {
+        return prev.length > 1 ? prev.filter((item) => item !== opt) : prev;
+      }
+      return [...prev, opt];
+    });
+    setFormErrors((prev) => {
+      const next = { ...prev };
+      delete next.change_fields;
+      return next;
+    });
+  };
+
+  const handleCategoryChange = (nextCategory: TicketCategory) => {
+    setCategory(nextCategory);
+    setErrorMsg(null);
+    setFormErrors({});
+  };
 
   const handleParse = (text: string) => {
     setPasteInput(text);
     if (!text.trim()) {
-      setFormData({
-        customer_id: '',
-        pln_id: '',
-        phone: '',
-        alt_phone: '',
-        name: '',
-        address: '',
-        email: '',
-        regional: '',
-        office: '',
-        complaint: '',
-      });
+      setFormData(EMPTY_FORM_DATA);
       setFormErrors({});
       return;
     }
 
     const parsed = parseCustomerBlock(text);
+    // Deteksi tambahan dari teks mentah untuk kategori Ubah Data & Fix Billing
+    const emailNewMatch = text.match(/(?:email\s*baru)\s*[:=-]\s*([^\s\n]+)/i);
+    const phoneNewMatch = text.match(/(?:(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru)\s*[:=-]\s*([^\n]+)/i);
+    const userNewMatch = text.match(/(?:username|ssid)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
+    const passNewMatch = text.match(/(?:password|pw|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
+    const payDateIsoMatch = text.match(/(?:tanggal\s*bayar(?:\s*terakhir)?|tgl\s*bayar)\s*[:=-]\s*(\d{4}-\d{2}-\d{2})/i);
+    const payAmountMatch = text.match(/(?:nominal(?:\s*bayar)?|jumlah\s*bayar)\s*[:=-]\s*([^\n]+)/i);
+    const payChannelMatch = text.match(/(?:metode(?:\s*bayar)?|channel)\s*[:=-]\s*([^\n]+)/i);
+
     setFormData((prev) => ({
       ...prev,
       customer_id: parsed.customer_id || prev.customer_id,
@@ -95,6 +150,13 @@ export function NewTicketModal({
       regional: parsed.regional || prev.regional,
       office: parsed.office || prev.office,
       complaint: parsed.complaint || prev.complaint,
+      new_email: emailNewMatch?.[1]?.trim() || prev.new_email,
+      new_phone: phoneNewMatch?.[1]?.trim() || prev.new_phone,
+      new_username: userNewMatch?.[1]?.trim() || prev.new_username,
+      new_password: passNewMatch?.[1]?.trim() || prev.new_password,
+      last_payment_date: payDateIsoMatch?.[1]?.trim() || prev.last_payment_date,
+      payment_amount: payAmountMatch?.[1]?.trim() || prev.payment_amount,
+      payment_channel: payChannelMatch?.[1]?.trim() || prev.payment_channel,
     }));
     setFormErrors({});
   };
@@ -118,6 +180,35 @@ export function NewTicketModal({
   };
 
   const handleFillDemoData = () => {
+    if (category === 'ubah_data') {
+      const demoUbah = `ID Pelanggan: 151000663039
+ID PLN: 551400201269
+Telepon: +6281775447019
+Nama: I NYOMAN MUDANA
+Email: mudana63@yahoo.com
+Username Baru: ICONNET_Mudana
+Password Baru: Mudana2026#
+Email Baru: mudana.baru@gmail.com
+Permintaan ubah password WiFi dan email akun pelanggan.`;
+      setChangeOptions(['password', 'email']);
+      handleParse(demoUbah);
+      return;
+    }
+
+    if (category === 'fix_billing') {
+      const demoBilling = `ID Pelanggan: 151000663039
+ID PLN: 551400201269
+Telepon: +6281775447019
+Nama: I NYOMAN MUDANA
+Email: mudana63@yahoo.com
+Tanggal Bayar Terakhir: 2026-12-10
+Nominal Bayar: Rp 265.000
+Metode Bayar: PLN Mobile
+Pelanggan sudah melakukan pembayaran namun status tagihan masih muncul / layanan belum aktif.`;
+      handleParse(demoBilling);
+      return;
+    }
+
     const demo = `ID Pelanggan
 151000663039
 ID PLN
@@ -137,6 +228,62 @@ BALI
 
 Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     handleParse(demo);
+  };
+
+  const buildComposedComplaint = (): string => {
+    if (category === 'gangguan') {
+      return formData.complaint.trim();
+    }
+
+    if (category === 'ubah_data') {
+      const labels: Record<ChangeDataOption, string> = {
+        password: 'Ubah Password / Username WiFi',
+        email: 'Ubah Email',
+        phone: 'Ubah No. Telepon / WA',
+        other: 'Ubah Data Lainnya',
+      };
+      const lines: string[] = [
+        '[KATEGORI: UBAH DATA]',
+        `Jenis Permintaan: ${changeOptions.map((o) => labels[o]).join(', ')}`,
+      ];
+      if (changeOptions.includes('password')) {
+        if (formData.new_username.trim()) {
+          lines.push(`• Username / SSID Baru: ${formData.new_username.trim()}`);
+        }
+        if (formData.new_password.trim()) {
+          lines.push(`• Password Baru: ${formData.new_password.trim()}`);
+        }
+      }
+      if (changeOptions.includes('email') && formData.new_email.trim()) {
+        lines.push(`• Email Baru: ${formData.new_email.trim()}`);
+      }
+      if (changeOptions.includes('phone') && formData.new_phone.trim()) {
+        lines.push(`• No. Telepon / WA Baru: ${formData.new_phone.trim()}`);
+      }
+      if (formData.complaint.trim()) {
+        lines.push(`Keterangan: ${formData.complaint.trim()}`);
+      }
+      return lines.join('\n');
+    }
+
+    // Fix Billing
+    const lines: string[] = [
+      '[KATEGORI: FIX BILLING]',
+      `• Tanggal Bayar Terakhir: ${formatBillingDateIndonesian(formData.last_payment_date)}`,
+    ];
+    if (formData.payment_amount.trim()) {
+      lines.push(`• Nominal Pembayaran: ${formData.payment_amount.trim()}`);
+    }
+    if (formData.payment_channel.trim()) {
+      lines.push(`• Metode / Channel Bayar: ${formData.payment_channel.trim()}`);
+    }
+    lines.push(
+      `Keterangan: ${
+        formData.complaint.trim() ||
+        'Mohon bantu fix billing / sinkronisasi status pembayaran pelanggan.'
+      }`
+    );
+    return lines.join('\n');
   };
 
   const handleNextFromStep1 = () => {
@@ -163,16 +310,55 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     setErrorMsg(null);
     setFormErrors({});
 
-    const validation = ticketInputSchema.safeParse(formData);
-    if (!validation.success) {
+    if (category === 'gangguan') {
+      const validation = ticketInputSchema.safeParse(formData);
+      if (!validation.success) {
+        const errors: Record<string, string> = {};
+        validation.error.issues.forEach((issue) => {
+          const path = issue.path[0] as string;
+          errors[path] = issue.message;
+        });
+        setFormErrors(errors);
+        setErrorMsg('Mohon lengkapi kolom wajib: ID Pelanggan, Nama, dan Rincian Keluhan.');
+        return;
+      }
+    } else {
+      const baseCheck = ticketBaseIdentitySchema.safeParse(formData);
       const errors: Record<string, string> = {};
-      validation.error.issues.forEach((issue) => {
-        const path = issue.path[0] as string;
-        errors[path] = issue.message;
-      });
-      setFormErrors(errors);
-      setErrorMsg('Mohon lengkapi kolom wajib: ID Pelanggan, Nama, dan Rincian Keluhan.');
-      return;
+      if (!baseCheck.success) {
+        baseCheck.error.issues.forEach((issue) => {
+          const path = issue.path[0] as string;
+          errors[path] = issue.message;
+        });
+      }
+
+      if (category === 'ubah_data') {
+        const hasChangeDetail = Boolean(
+          (changeOptions.includes('password') &&
+            (formData.new_username.trim() || formData.new_password.trim())) ||
+            (changeOptions.includes('email') && formData.new_email.trim()) ||
+            (changeOptions.includes('phone') && formData.new_phone.trim()) ||
+            formData.complaint.trim()
+        );
+        if (!hasChangeDetail) {
+          errors.change_fields =
+            'Isi minimal salah satu data baru (Username/Password, Email baru, No. Telepon baru, atau Catatan perubahan).';
+        }
+      }
+
+      if (category === 'fix_billing' && !formData.last_payment_date.trim()) {
+        errors.last_payment_date = 'Tanggal bayar terakhir wajib diisi untuk Fix Billing.';
+      }
+
+      if (Object.keys(errors).length > 0) {
+        setFormErrors(errors);
+        setErrorMsg(
+          errors.change_fields ||
+            errors.last_payment_date ||
+            'Mohon lengkapi kolom wajib yang ditandai merah.'
+        );
+        return;
+      }
     }
 
     const cleanCustId = formData.customer_id.trim();
@@ -267,6 +453,8 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     try {
       const supabase = createClient();
 
+      const composedComplaint = buildComposedComplaint();
+
       // 1. Simpan tiket baru
       const insertPayload: Record<string, unknown> = {
         customer_id: formData.customer_id.trim(),
@@ -278,7 +466,7 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
         email: formData.email.trim() || null,
         regional: formData.regional.trim() || null,
         office: formData.office.trim() || null,
-        complaint: formData.complaint.trim(),
+        complaint: composedComplaint,
         status: 'queued' as const,
         mode: 'ai' as const,
         created_by: currentUser?.id || null,
@@ -294,8 +482,8 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
       // Fallback jika database Supabase belum menambahkan kolom alt_phone
       if (ticketError && ticketError.message?.includes('alt_phone')) {
         const fallbackComplaint = formData.alt_phone.trim()
-          ? `${formData.complaint.trim()}\n\nCP Alt: ${formData.alt_phone.trim()}`
-          : formData.complaint.trim();
+          ? `${composedComplaint}\n\nCP Alt: ${formData.alt_phone.trim()}`
+          : composedComplaint;
         const fallbackPayload: Record<string, unknown> = { ...insertPayload, complaint: fallbackComplaint };
         delete fallbackPayload.alt_phone;
 
@@ -384,56 +572,93 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
   };
 
   const handleResetAndClose = () => {
+    setCategory('gangguan');
+    setChangeOptions(['password']);
     setStep(1);
     setPasteInput('');
     setSelectedImages([]);
     setErrorMsg(null);
     setFormErrors({});
-    setFormData({
-      customer_id: '',
-      pln_id: '',
-      phone: '',
-      alt_phone: '',
-      name: '',
-      address: '',
-      email: '',
-      regional: '',
-      office: '',
-      complaint: '',
-    });
+    setFormData(EMPTY_FORM_DATA);
     onClose();
   };
 
+  const composedComplaintPreview = buildComposedComplaint();
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden my-6 flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-t-3xl sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden sm:my-6 flex flex-col max-h-[95dvh] sm:max-h-[92vh]">
         {/* MODAL HEADER */}
-        <div className="px-5 py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between bg-gray-50/50 dark:bg-slate-900/60 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-blue-100 dark:bg-blue-950/80 rounded-xl text-blue-600 dark:text-blue-400">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between bg-gray-50/50 dark:bg-slate-900/60 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-2 bg-blue-100 dark:bg-blue-950/80 rounded-xl text-blue-600 dark:text-blue-400 shrink-0">
               <TicketIcon className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="text-base font-bold text-gray-900 dark:text-slate-100 leading-tight">
-                Buat Tiket Keluhan Baru
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-slate-100 leading-tight truncate">
+                Buat Tiket Pelanggan Baru
               </h2>
-              <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                Alur cerdas 3 langkah: Data Mentah &bull; Input Terstruktur &bull; Bukti Foto
+              <p className="text-[11px] text-gray-500 dark:text-slate-400 truncate">
+                Pilih jenis layanan &bull; Data Mentah &bull; Form Input &bull; Bukti Foto
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleResetAndClose}
-            className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition"
+            className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition shrink-0"
             title="Tutup"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
+        {/* 3 NAVIGASI KATEGORI TIKET */}
+        <div className="px-4 sm:px-5 py-2.5 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 shrink-0">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60">
+            <button
+              type="button"
+              onClick={() => handleCategoryChange('gangguan')}
+              className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                category === 'gangguan'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Gangguan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleCategoryChange('ubah_data')}
+              className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                category === 'ubah_data'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Ubah Data</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleCategoryChange('fix_billing')}
+              className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                category === 'fix_billing'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <Receipt className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Fix Billing</span>
+            </button>
+          </div>
+        </div>
+
         {/* STEP PROGRESS WIZARD */}
-        <div className="px-5 py-3 bg-gray-100/70 dark:bg-slate-800/50 border-b border-gray-200/60 dark:border-slate-700/60 grid grid-cols-3 gap-2 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 bg-gray-100/70 dark:bg-slate-800/50 border-b border-gray-200/60 dark:border-slate-700/60 grid grid-cols-3 gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setStep(1)}
@@ -538,14 +763,14 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
               <textarea
                 value={pasteInput}
                 onChange={(e) => setPasteInput(e.target.value)}
-                rows={9}
-                placeholder="Tempelkan chat keluhan pelanggan dari WhatsApp / Telegram / Email di sini...
-Contoh format:
-ID Pelanggan: 151000xxxxxx
-Nama: Budi Santoso
-Telepon: 081234567890
-Alamat: Jl. Raya Denpasar No. 10
-Kendala: Lampu LOS merah kedip-kedip, internet tidak bisa connect."
+                rows={8}
+                placeholder={
+                  category === 'ubah_data'
+                    ? `Tempelkan permintaan ubah data pelanggan di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nUsername Baru: ICONNET_Budi\nPassword Baru: Budi2026#\nEmail Baru: budi.baru@gmail.com`
+                    : category === 'fix_billing'
+                    ? `Tempelkan data keluhan tagihan / fix billing di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nTanggal Bayar Terakhir: 2026-12-10\nNominal Bayar: Rp 265.000\nKeterangan: Sudah bayar via PLN Mobile tapi tagihan masih muncul.`
+                    : `Tempelkan chat keluhan pelanggan dari WhatsApp / Telegram / Email di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nAlamat: Jl. Raya Denpasar No. 10\nKendala: Lampu LOS merah kedip-kedip, internet tidak bisa connect.`
+                }
                 className="w-full p-3.5 text-xs font-mono rounded-2xl border border-gray-300 dark:border-slate-700 bg-gray-50/50 dark:bg-slate-800/50 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed"
               />
 
@@ -648,104 +873,336 @@ Kendala: Lampu LOS merah kedip-kedip, internet tidak bisa connect."
                     className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono"
                   />
                 </div>
-
-                {/* Telepon Alternatif */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                    No. Telepon Alternatif (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    name="alt_phone"
-                    value={formData.alt_phone}
-                    onChange={handleChange}
-                    placeholder="Contoh: 089876543210"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono"
-                  />
-                </div>
-
-                {/* Email Pelanggan */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                    Email Pelanggan (Opsional)
-                  </label>
-                  <input
-                    type="email"
-                    name="email"
-                    value={formData.email}
-                    onChange={handleChange}
-                    placeholder="pelanggan@email.com"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-
-                {/* Regional */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                    Regional (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    name="regional"
-                    value={formData.regional}
-                    onChange={handleChange}
-                    placeholder="BALI & NUSA TENGGARA"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-
-                {/* Kantor Perwakilan */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                    Kantor Perwakilan (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    name="office"
-                    value={formData.office}
-                    onChange={handleChange}
-                    placeholder="BALI"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
               </div>
 
-              {/* Alamat Lengkap */}
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                  Alamat Lengkap Pelanggan
-                </label>
-                <textarea
-                  name="address"
-                  value={formData.address}
-                  onChange={handleChange}
-                  rows={2}
-                  placeholder="Nama jalan, banjar, kelurahan, kecamatan, kabupaten/kota..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 leading-relaxed"
-                />
-              </div>
+              {/* Input Khusus Gangguan (tetap sama) */}
+              {category === 'gangguan' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {/* Telepon Alternatif */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        No. Telepon Alternatif (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="alt_phone"
+                        value={formData.alt_phone}
+                        onChange={handleChange}
+                        placeholder="Contoh: 089876543210"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono"
+                      />
+                    </div>
 
-              {/* Rincian Keluhan / Kendala */}
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
-                  Rincian Keluhan / Kendala <span className="text-red-500">*</span>
-                </label>
-                <textarea
-                  name="complaint"
-                  value={formData.complaint}
-                  onChange={handleChange}
-                  rows={3}
-                  placeholder="Jelaskan kendala koneksi, indikator lampu modem (LOS/PON), atau keluhan pelanggan..."
-                  className={`w-full px-3 py-2 text-xs rounded-xl border ${
-                    formErrors.complaint
-                      ? 'border-red-500 focus:ring-red-500 bg-red-50/30'
-                      : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800'
-                  } text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 leading-relaxed`}
-                />
-                {formErrors.complaint && (
-                  <p className="text-[10px] text-red-500 mt-0.5">{formErrors.complaint}</p>
-                )}
-              </div>
+                    {/* Email Pelanggan */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Email Pelanggan (Opsional)
+                      </label>
+                      <input
+                        type="email"
+                        name="email"
+                        value={formData.email}
+                        onChange={handleChange}
+                        placeholder="pelanggan@email.com"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    {/* Regional */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Regional (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="regional"
+                        value={formData.regional}
+                        onChange={handleChange}
+                        placeholder="BALI & NUSA TENGGARA"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    {/* Kantor Perwakilan */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Kantor Perwakilan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="office"
+                        value={formData.office}
+                        onChange={handleChange}
+                        placeholder="BALI"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Alamat Lengkap */}
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                      Alamat Lengkap Pelanggan
+                    </label>
+                    <textarea
+                      name="address"
+                      value={formData.address}
+                      onChange={handleChange}
+                      rows={2}
+                      placeholder="Nama jalan, banjar, kelurahan, kecamatan, kabupaten/kota..."
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 leading-relaxed"
+                    />
+                  </div>
+
+                  {/* Rincian Keluhan / Kendala */}
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                      Rincian Keluhan / Kendala <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      name="complaint"
+                      value={formData.complaint}
+                      onChange={handleChange}
+                      rows={3}
+                      placeholder="Jelaskan kendala koneksi, indikator lampu modem (LOS/PON), atau keluhan pelanggan..."
+                      className={`w-full px-3 py-2 text-xs rounded-xl border ${
+                        formErrors.complaint
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/30'
+                          : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                      } text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500 leading-relaxed`}
+                    />
+                    {formErrors.complaint && (
+                      <p className="text-[10px] text-red-500 mt-0.5">{formErrors.complaint}</p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* Input Khusus Ubah Data */}
+              {category === 'ubah_data' && (
+                <div className="space-y-3.5 p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-900/60">
+                  <div>
+                    <label className="block text-xs font-bold text-indigo-900 dark:text-indigo-200 mb-1.5">
+                      Pilih Data yang Ingin Diubah <span className="text-red-500">*</span>
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'password', label: 'Password / Username WiFi' },
+                          { id: 'email', label: 'Email Akun' },
+                          { id: 'phone', label: 'No. Telepon / WA' },
+                          { id: 'other', label: 'Lainnya' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = changeOptions.includes(opt.id);
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => toggleChangeOption(opt.id)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                : 'bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-indigo-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Email Lama (Opsional) */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Email Terdaftar Saat Ini (Opsional)
+                      </label>
+                      <input
+                        type="email"
+                        name="email"
+                        value={formData.email}
+                        onChange={handleChange}
+                        placeholder="email.lama@gmail.com"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    {changeOptions.includes('password') && (
+                      <>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                            Username / SSID WiFi Baru (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            name="new_username"
+                            value={formData.new_username}
+                            onChange={handleChange}
+                            placeholder="Contoh: ICONNET_Rumah"
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                            Password Baru
+                          </label>
+                          <input
+                            type="text"
+                            name="new_password"
+                            value={formData.new_password}
+                            onChange={handleChange}
+                            placeholder="Masukkan password baru yang diminta"
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {changeOptions.includes('email') && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                          Email Baru
+                        </label>
+                        <input
+                          type="email"
+                          name="new_email"
+                          value={formData.new_email}
+                          onChange={handleChange}
+                          placeholder="email.baru@gmail.com"
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </div>
+                    )}
+
+                    {changeOptions.includes('phone') && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                          No. Telepon / WA Baru
+                        </label>
+                        <input
+                          type="text"
+                          name="new_phone"
+                          value={formData.new_phone}
+                          onChange={handleChange}
+                          placeholder="Contoh: 081234567890"
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                      Catatan / Detail Tambahan (Opsional)
+                    </label>
+                    <textarea
+                      name="complaint"
+                      value={formData.complaint}
+                      onChange={handleChange}
+                      rows={2}
+                      placeholder="Contoh: Pelanggan meminta reset password WiFi & verifikasi ulang email..."
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 leading-relaxed"
+                    />
+                    {formErrors.change_fields && (
+                      <p className="text-[10px] text-red-500 mt-1">{formErrors.change_fields}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Input Khusus Fix Billing */}
+              {category === 'fix_billing' && (
+                <div className="space-y-3.5 p-3.5 rounded-2xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/60">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Tanggal Bayar Terakhir */}
+                    <div>
+                      <label className="block text-xs font-bold text-amber-950 dark:text-amber-200 mb-1 flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5 text-amber-600" />
+                        <span>Tanggal Bayar Terakhir</span>
+                        <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        name="last_payment_date"
+                        value={formData.last_payment_date}
+                        onChange={handleChange}
+                        className={`w-full px-3 py-2 text-xs rounded-xl border ${
+                          formErrors.last_payment_date
+                            ? 'border-red-500 focus:ring-red-500 bg-red-50/30'
+                            : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-800'
+                        } text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500`}
+                      />
+                      {formErrors.last_payment_date && (
+                        <p className="text-[10px] text-red-500 mt-0.5">
+                          {formErrors.last_payment_date}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Nominal Pembayaran */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Nominal Pembayaran (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="payment_amount"
+                        value={formData.payment_amount}
+                        onChange={handleChange}
+                        placeholder="Contoh: Rp 265.000"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* Channel Bayar */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Metode / Channel Bayar (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="payment_channel"
+                        value={formData.payment_channel}
+                        onChange={handleChange}
+                        placeholder="Contoh: PLN Mobile / VA BCA / QRIS"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* Email */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Email Pelanggan (Opsional)
+                      </label>
+                      <input
+                        type="email"
+                        name="email"
+                        value={formData.email}
+                        onChange={handleChange}
+                        placeholder="pelanggan@email.com"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                      Keterangan Kendala Billing (Opsional)
+                    </label>
+                    <textarea
+                      name="complaint"
+                      value={formData.complaint}
+                      onChange={handleChange}
+                      rows={2}
+                      placeholder="Contoh: Sudah melakukan pembayaran bulan ini namun tagihan masih belum ter-update / masih terisolir..."
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500 leading-relaxed"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -803,9 +1260,11 @@ Kendala: Lampu LOS merah kedip-kedip, internet tidak bisa connect."
                   </div>
                 </div>
                 <div className="pt-1 border-t border-gray-200/80 dark:border-slate-700/80">
-                  <span className="text-gray-400 block text-[10px]">Kendala:</span>
-                  <p className="text-gray-700 dark:text-slate-300 line-clamp-2 text-[11px] mt-0.5">
-                    {formData.complaint || '-'}
+                  <span className="text-gray-400 block text-[10px]">
+                    Detail Permintaan ({category === 'gangguan' ? 'Gangguan' : category === 'ubah_data' ? 'Ubah Data' : 'Fix Billing'}):
+                  </span>
+                  <p className="text-gray-700 dark:text-slate-300 whitespace-pre-wrap line-clamp-4 text-[11px] mt-0.5">
+                    {composedComplaintPreview || '-'}
                   </p>
                 </div>
               </div>

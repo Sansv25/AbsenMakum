@@ -13,4 +13,9 @@ export const ticketInputSchema = z.object({
   complaint: z.string().min(1, 'Keluhan gangguan pelanggan wajib diisi.'),
 });
 
+export const ticketBaseIdentitySchema = z.object({
+  customer_id: z.string().min(1, 'ID Pelanggan wajib diisi.'),
+  name: z.string().min(1, 'Nama Pelanggan wajib diisi.'),
+});
+
 export type TicketInput = z.infer<typeof ticketInputSchema>;

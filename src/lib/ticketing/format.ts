@@ -1,4 +1,4 @@
-import { TicketStatus, TicketMode, Ticket, BotStatusResponse, BotWorkerInfo } from './types';
+import { TicketStatus, TicketMode, TicketCategory, Ticket, BotStatusResponse, BotWorkerInfo } from './types';
 
 export function getStatusLabel(status: TicketStatus): string {
   switch (status) {
@@ -255,4 +255,42 @@ export function getCsWaitStatus(
     elapsedMinutes,
     waitingSince,
   };
+}
+
+export function getTicketCategory(complaint?: string | null): TicketCategory {
+  const text = (complaint || '').trim().toUpperCase();
+  if (text.startsWith('[KATEGORI: UBAH DATA]') || text.includes('[KATEGORI: UBAH DATA]')) {
+    return 'ubah_data';
+  }
+  if (text.startsWith('[KATEGORI: FIX BILLING]') || text.includes('[KATEGORI: FIX BILLING]')) {
+    return 'fix_billing';
+  }
+  return 'gangguan';
+}
+
+export function getTicketCategoryMeta(category: TicketCategory): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (category) {
+    case 'ubah_data':
+      return {
+        label: 'Ubah Data',
+        badgeClass:
+          'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/70',
+      };
+    case 'fix_billing':
+      return {
+        label: 'Fix Billing',
+        badgeClass:
+          'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70',
+      };
+    case 'gangguan':
+    default:
+      return {
+        label: 'Gangguan',
+        badgeClass:
+          'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/70',
+      };
+  }
 }

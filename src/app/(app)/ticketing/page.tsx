@@ -15,6 +15,8 @@ import {
   getWitaDateKey,
   isNonTicketTicket,
   isOfficialTicketNumber,
+  getTicketCategory,
+  getTicketCategoryMeta,
   type CsWaitMessageSummary,
 } from '@/lib/ticketing/format';
 import { TicketStatsCards } from '@/components/ticketing/ticket-stats-cards';
@@ -697,31 +699,31 @@ export default function TicketingDashboardPage() {
   ];
 
   return (
-    <div className="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+    <div className="max-w-7xl mx-auto p-3 sm:p-4 md:p-6 pb-24 md:pb-8 space-y-4 sm:space-y-6">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 shrink-0">
               <TicketIcon className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-xl md:text-2xl font-bold text-gray-900 dark:text-slate-100 tracking-tight">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold text-gray-900 dark:text-slate-100 tracking-tight truncate">
                 Ticketing Gangguan ICONNET
               </h1>
-              <p className="text-xs text-gray-500 dark:text-slate-400">
+              <p className="text-[11px] sm:text-xs text-gray-500 dark:text-slate-400 leading-snug">
                 Otomasi pelaporan keluhan pelanggan via Instagram &bull; Pencatatan nomor tiket resmi
               </p>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-center flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full lg:w-auto sm:flex-wrap">
           {canCreateTicket && (
             <button
               type="button"
               onClick={() => setIsNewTicketModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
+              className="col-span-2 sm:col-span-1 justify-center inline-flex items-center gap-1.5 px-3.5 py-2.5 sm:py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
             >
               <TicketIcon className="h-3.5 w-3.5" />
               <span>+ Buat Tiket Baru</span>
@@ -734,17 +736,18 @@ export default function TicketingDashboardPage() {
             rel="noopener noreferrer"
             download="Auto-ticketing-main.zip"
             title="Unduh paket Bot Piket Auto-Ticketing (ekstrak lalu jalankan 1_LOGIN_INSTAGRAM.bat dan 2_MULAI_PIKET.bat)"
-            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-950/80 transition shadow-2xs"
+            className="justify-center text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-950/80 transition shadow-2xs"
           >
-            <Download className="h-3.5 w-3.5" />
-            <span>Download Bot Tiket</span>
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Download Bot Tiket</span>
           </a>
 
           <Link
             href="/ticketing/settings"
-            className="text-xs font-semibold text-gray-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition"
+            className="justify-center text-xs font-semibold text-gray-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition"
           >
-            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+            <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+            <span className="sm:hidden truncate">Prompt AI</span>
             <span className="hidden sm:inline">Pengaturan Prompt AI</span>
           </Link>
         </div>
@@ -796,8 +799,8 @@ export default function TicketingDashboardPage() {
 
       {/* Filter Tabs, Today Toggle, Search Bar & View Mode Toggle */}
       <div className="flex flex-col gap-2.5 bg-white dark:bg-slate-900 p-3 sm:p-3.5 rounded-2xl border border-gray-200/80 dark:border-slate-800 shadow-2xs">
-        {/* Baris 1: Status Tabs (wrap rapi tanpa terpotong di semua ukuran layar) */}
-        <div className="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-gray-100 dark:border-slate-800/80">
+        {/* Baris 1: Status Tabs (scroll horizontal di HP sempit, wrap rapi di tablet/desktop) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-2.5 border-b border-gray-100 dark:border-slate-800/80">
           {statusTabs.map((tab) => {
             const count =
               tab.key === 'all'
@@ -842,7 +845,7 @@ export default function TicketingDashboardPage() {
 
         {/* Baris 2: Filter Hari Ini, Search Bar & View Switcher */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-2">
             <button
               type="button"
               onClick={() => {
@@ -868,6 +871,34 @@ export default function TicketingDashboardPage() {
                 {todayTicketsCount}
               </span>
             </button>
+
+            {/* Toggle View Mode Mobile (tampil di sebelah Tiket Hari Ini pada HP agar Search tetap lebar penuh) */}
+            <div className="flex sm:hidden items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('card')}
+                className={`p-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  viewMode === 'card'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+                }`}
+                title="Kartu Lengkap"
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`p-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+                }`}
+                title="Menu List"
+              >
+                <ListIcon className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-1 sm:justify-end">
@@ -881,12 +912,12 @@ export default function TicketingDashboardPage() {
                   setCurrentPage(1);
                 }}
                 placeholder="Cari nama, ID, tiket, pembuat..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full pl-9 pr-3 py-2 sm:py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
-            {/* Toggle View Mode: Card Lengkap vs Menu List */}
-            <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
+            {/* Toggle View Mode Desktop/Tablet */}
+            <div className="hidden sm:flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('card')}
@@ -898,7 +929,7 @@ export default function TicketingDashboardPage() {
                 title="Tampilan Kartu Lengkap (Besar & Lega)"
               >
                 <LayoutGrid className="h-4 w-4" />
-                <span className="hidden sm:inline">Kartu Lengkap</span>
+                <span className="hidden md:inline">Kartu Lengkap</span>
               </button>
               <button
                 type="button"
@@ -911,7 +942,7 @@ export default function TicketingDashboardPage() {
                 title="Tampilan Menu List"
               >
                 <ListIcon className="h-4 w-4" />
-                <span className="hidden sm:inline">Menu List</span>
+                <span className="hidden md:inline">Menu List</span>
               </button>
             </div>
           </div>
@@ -968,11 +999,12 @@ export default function TicketingDashboardPage() {
             const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
             const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
             const isForwarded = Boolean(ticket.is_forwarded_to_user);
+            const categoryMeta = getTicketCategoryMeta(getTicketCategory(ticket.complaint));
 
             return (
               <div
                 key={ticket.id}
-                className={`rounded-3xl p-4 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4 ${
+                className={`rounded-3xl p-4 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4 overflow-hidden ${
                   isForwarded
                     ? 'bg-emerald-50/90 dark:bg-emerald-950/35 border-2 border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/20'
                     : csWait.isOver5Min
@@ -981,7 +1013,7 @@ export default function TicketingDashboardPage() {
                 }`}
               >
                 {/* Header: Avatar, Nama, Status Badges, dan Action Buttons */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100 dark:border-slate-800/80">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-gray-100 dark:border-slate-800/80">
                   <div className="flex items-start gap-3.5 min-w-0">
                     {/* Urutan antrean (jika status antrean) */}
                     {isQueued && statusFilter === 'queued' && (
@@ -1027,6 +1059,12 @@ export default function TicketingDashboardPage() {
                           )}`}
                         >
                           {getStatusLabel(ticket.status as TicketStatus)}
+                        </span>
+
+                        <span
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border shadow-2xs ${categoryMeta.badgeClass}`}
+                        >
+                          {categoryMeta.label}
                         </span>
 
                         <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 flex items-center gap-1">
@@ -1090,70 +1128,72 @@ export default function TicketingDashboardPage() {
                   </div>
 
                   {/* Quick Action: Forward User, Requeue, Edit, Delete, Detail Chat */}
-                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => handleToggleForwardToUser(ticket, e)}
-                      disabled={forwardingId === ticket.id}
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                        isForwarded
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                          : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/80'
-                      }`}
-                      title={
-                        isForwarded
-                          ? 'Batalkan tanda hijau (belum forward user)'
-                          : 'Tandai sudah di-forward ke user dan hijaukan kartu tiket'
-                      }
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>{isForwarded ? 'Sudah Forward' : 'Tandai Forward'}</span>
-                    </button>
-                    {ticket.status !== 'queued' && (
+                  <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 w-full lg:w-auto shrink-0 pt-1 lg:pt-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleForwardToUser(ticket, e)}
+                        disabled={forwardingId === ticket.id}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[36px] ${
+                          isForwarded
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/80'
+                        }`}
+                        title={
+                          isForwarded
+                            ? 'Batalkan tanda hijau (belum forward user)'
+                            : 'Tandai sudah di-forward ke user dan hijaukan kartu tiket'
+                        }
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{isForwarded ? 'Sudah Forward' : 'Tandai Forward'}</span>
+                      </button>
+                      {ticket.status !== 'queued' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleRequeueTicket(ticket);
+                          }}
+                          disabled={requeuingId === ticket.id}
+                          className="p-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 transition shadow-2xs disabled:opacity-50 min-h-[36px]"
+                          title="Antrekan Ulang (Kirim Ulang Tiket ke Bot)"
+                        >
+                          <RotateCcw className={`h-4 w-4 ${requeuingId === ticket.id ? 'animate-spin' : ''}`} />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          handleRequeueTicket(ticket);
+                          setEditingTicket(ticket);
                         }}
-                        disabled={requeuingId === ticket.id}
-                        className="p-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 transition shadow-2xs disabled:opacity-50"
-                        title="Antrekan Ulang (Kirim Ulang Tiket ke Bot)"
+                        className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition shadow-2xs min-h-[36px]"
+                        title="Edit Tiket & Output"
                       >
-                        <RotateCcw className={`h-4 w-4 ${requeuingId === ticket.id ? 'animate-spin' : ''}`} />
+                        <Pencil className="h-4 w-4" />
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEditingTicket(ticket);
-                      }}
-                      className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition shadow-2xs"
-                      title="Edit Tiket & Output"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setDeletingTicket(ticket);
-                      }}
-                      className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition shadow-2xs"
-                      title={ticket.status === 'queued' ? 'Hapus dari Antrean' : 'Hapus Tiket'}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDeletingTicket(ticket);
+                        }}
+                        className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition shadow-2xs min-h-[36px]"
+                        title={ticket.status === 'queued' ? 'Hapus dari Antrean' : 'Hapus Tiket'}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
 
                     <Link
                       href={`/ticketing/${ticket.id}`}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs min-h-[36px]"
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
                       <span>Detail &amp; Chat</span>
@@ -1390,6 +1430,7 @@ export default function TicketingDashboardPage() {
               const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
               const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
               const isForwarded = Boolean(ticket.is_forwarded_to_user);
+              const categoryMeta = getTicketCategoryMeta(getTicketCategory(ticket.complaint));
 
               return (
                 <div
@@ -1447,6 +1488,11 @@ export default function TicketingDashboardPage() {
                           )}`}
                         >
                           {getStatusLabel(ticket.status as TicketStatus)}
+                        </span>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${categoryMeta.badgeClass}`}
+                        >
+                          {categoryMeta.label}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400">

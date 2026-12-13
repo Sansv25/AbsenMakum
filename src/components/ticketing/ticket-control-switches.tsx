@@ -121,12 +121,12 @@ export function TicketControlSwitches({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={onSync}
             disabled={syncing}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition border border-gray-200 dark:border-slate-700 min-h-[38px]"
+            className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 px-3 py-2 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition border border-gray-200 dark:border-slate-700 min-h-[38px] cursor-pointer"
             title="Sinkronkan obrolan Instagram untuk memeriksa apakah nomor tiket sudah diberikan CS"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-blue-500' : 'text-gray-500'}`} />
@@ -137,7 +137,7 @@ export function TicketControlSwitches({
             <button
               type="button"
               onClick={onCreateTicket}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs min-h-[38px] cursor-pointer"
+              className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs min-h-[38px] cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               <span>Buat Tiket Baru</span>
@@ -145,7 +145,7 @@ export function TicketControlSwitches({
           ) : (
             <Link
               href="/ticketing?create=true"
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs min-h-[38px]"
+              className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs min-h-[38px]"
             >
               <Plus className="h-4 w-4" />
               <span>Buat Tiket Baru</span>

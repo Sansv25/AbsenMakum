@@ -8,6 +8,8 @@ export type TicketStatus =
 
 export type TicketMode = 'ai' | 'manual';
 
+export type TicketCategory = 'gangguan' | 'ubah_data' | 'fix_billing';
+
 export type MessageDirection = 'in' | 'out';
 
 export type MessageSender = 'iconnet' | 'ai' | 'admin' | 'system';
