@@ -1,7 +1,9 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { updateProfileAction, changePasswordAction } from './actions';
+import { EmailPasswordResetPanel } from '@/components/auth/email-password-reset-panel';
 import { useTheme, type Theme } from '@/components/theme-provider';
 import { showAlert, showToast, showConfirm } from '@/lib/swal';
 import { logout } from '@/app/(auth)/login/actions';
@@ -50,10 +52,12 @@ interface ProfileFormProps {
     role: string;
     roles?: AppRole[];
     isApproved: boolean;
+    hasPasswordAccount?: boolean;
   };
 }
 
 export function ProfileForm({ initialData }: ProfileFormProps) {
+  const router = useRouter();
   const { theme, setTheme } = useTheme();
 
   const initialProvider = initialData.walletProvider ?? '';
@@ -91,6 +95,9 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
   const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [pwdLoading, setPwdLoading] = useState(false);
   const [pwdError, setPwdError] = useState<string | null>(null);
+  const [useEmailResetMode, setUseEmailResetMode] = useState(
+    initialData.hasPasswordAccount === false
+  );
 
   async function handlePasswordSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -594,151 +601,203 @@ export function ProfileForm({ initialData }: ProfileFormProps) {
       </form>
 
       {/* 3. KARTU KEAMANAN & PASSWORD AKUN */}
-      <form
-        onSubmit={handlePasswordSubmit}
-        className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4 transition-colors"
-      >
-        <div className="flex items-center gap-2.5 pb-3 border-b border-gray-100 dark:border-slate-800">
-          <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900">
-            <Lock className="h-4 w-4" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
-              Keamanan &amp; Password Akun
-            </h3>
-            <p className="text-[11px] text-gray-500 dark:text-slate-400">
-              Buat atau perbarui password untuk login manual di perangkat lain.
-            </p>
-          </div>
-        </div>
-
-        {pwdError && (
-          <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-400">
-            {pwdError}
-          </div>
-        )}
-
-        <div className="space-y-3">
-          <div>
-            <label
-              htmlFor="currentPassword"
-              className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-            >
-              Password Saat Ini <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
-              <input
-                id="currentPassword"
-                type={showCurrentPassword ? 'text' : 'password'}
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Masukkan password saat ini"
-                className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowCurrentPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
-                title={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                aria-label={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-              >
-                {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
+      <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4 transition-colors">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
+                Keamanan &amp; Password Akun
+              </h3>
+              <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                {initialData.hasPasswordAccount === false
+                  ? 'Akun Anda login via Google — atur password lewat konfirmasi email agar bisa login manual.'
+                  : 'Buat, perbarui, atau reset password akun lewat konfirmasi email.'}
+              </p>
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="newPassword"
-              className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-            >
-              Password Baru <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
-              <input
-                id="newPassword"
-                type={showNewPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimal 8 karakter"
-                className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowNewPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
-                title={showNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                aria-label={showNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-              >
-                {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="confirmNewPassword"
-              className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-            >
-              Konfirmasi Password Baru <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
-              <input
-                id="confirmNewPassword"
-                type={showConfirmNewPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                value={confirmNewPassword}
-                onChange={(e) => setConfirmNewPassword(e.target.value)}
-                placeholder="Ulangi password baru"
-                className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowConfirmNewPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
-                title={showConfirmNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                aria-label={showConfirmNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-              >
-                {showConfirmNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <div className="p-3 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60 rounded-xl flex items-start gap-2 text-xs text-blue-900 dark:text-blue-200">
-            <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              Dengan membuat atau mengubah password di sini, Anda dapat login di perangkat lain dengan memasukkan <strong>{initialData.email}</strong> dan password ini tanpa harus login akun Google.
-            </p>
-          </div>
-
-          <div className="pt-1">
+          {initialData.hasPasswordAccount !== false && (
             <button
-              type="submit"
-              disabled={pwdLoading}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors min-h-[44px] flex items-center justify-center gap-2 shadow-sm"
+              type="button"
+              onClick={() => {
+                setUseEmailResetMode((prev) => !prev);
+                setPwdError(null);
+              }}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
             >
-              {pwdLoading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Menyimpan Password...</span>
-                </>
-              ) : (
-                <>
-                  <Check className="h-4 w-4" />
-                  <span>Simpan Password Akun</span>
-                </>
-              )}
+              {useEmailResetMode ? 'Pakai Password Saat Ini' : 'Lupa Password? Reset via Email'}
             </button>
-          </div>
+          )}
         </div>
-      </form>
+
+        {useEmailResetMode ? (
+          <div className="space-y-3">
+            <div className="p-3 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60 rounded-xl flex items-start gap-2 text-xs text-blue-900 dark:text-blue-200">
+              <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                {initialData.hasPasswordAccount === false
+                  ? `Akun ${initialData.email || 'Anda'} belum memiliki password manual (terdaftar via Google). Konfirmasi lewat email terlebih dahulu untuk membuat password login manual.`
+                  : `Lupa password lama atau ingin reset cepat? Konfirmasi lewat email ${initialData.email || ''} untuk mengatur password baru.`}
+              </p>
+            </div>
+
+            <EmailPasswordResetPanel
+              defaultEmail={initialData.email ?? ''}
+              lockEmail
+              compact
+              onSuccess={() => {
+                showAlert(
+                  'Berhasil',
+                  'Password akun berhasil disimpan via konfirmasi email! Anda sekarang dapat login menggunakan email & password.',
+                  'success'
+                );
+                setUseEmailResetMode(false);
+                router.refresh();
+              }}
+            />
+          </div>
+        ) : (
+          <form onSubmit={handlePasswordSubmit} className="space-y-3">
+            {pwdError && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-400 space-y-2">
+                <p>{pwdError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseEmailResetMode(true);
+                    setPwdError(null);
+                  }}
+                  className="font-bold underline text-blue-600 dark:text-blue-400 cursor-pointer"
+                >
+                  Atur / Reset Password lewat Email Sekarang &rarr;
+                </button>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="currentPassword"
+                className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
+              >
+                Password Saat Ini <span className="text-red-500">*</span>
+              </label>
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
+                <input
+                  id="currentPassword"
+                  type={showCurrentPassword ? 'text' : 'password'}
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Masukkan password saat ini"
+                  className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
+                  title={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  aria-label={showCurrentPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                >
+                  {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="newPassword"
+                className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
+              >
+                Password Baru <span className="text-red-500">*</span>
+              </label>
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
+                <input
+                  id="newPassword"
+                  type={showNewPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimal 8 karakter"
+                  className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
+                  title={showNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  aria-label={showNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                >
+                  {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="confirmNewPassword"
+                className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
+              >
+                Konfirmasi Password Baru <span className="text-red-500">*</span>
+              </label>
+              <div className="relative">
+                <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
+                <input
+                  id="confirmNewPassword"
+                  type={showConfirmNewPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Ulangi password baru"
+                  className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 p-1 rounded-lg transition-colors"
+                  title={showConfirmNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  aria-label={showConfirmNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                >
+                  {showConfirmNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60 rounded-xl flex items-start gap-2 text-xs text-blue-900 dark:text-blue-200">
+              <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                Dengan membuat atau mengubah password di sini, Anda dapat login di perangkat lain dengan memasukkan <strong>{initialData.email}</strong> dan password ini tanpa harus login akun Google.
+              </p>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={pwdLoading}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors min-h-[44px] flex items-center justify-center gap-2 shadow-sm"
+              >
+                {pwdLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Menyimpan Password...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-4 w-4" />
+                    <span>Simpan Password Akun</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
 
       {/* 4. KARTU KELUAR (LOGOUT) */}
       <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex items-center justify-between">

@@ -5,6 +5,8 @@ import { getSafeRedirectPath } from '@/lib/url';
 const PUBLIC_ROUTES = [
   '/login',
   '/register',
+  '/forgot-password',
+  '/reset-password',
   '/verify-otp',
   '/auth/callback',
   '/pending-approval',

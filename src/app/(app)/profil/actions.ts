@@ -75,8 +75,14 @@ export async function changePasswordAction(formData: FormData) {
 
     if (error) {
       const msg = (error.message || '').toLowerCase();
-      if (msg.includes('invalid password') || msg.includes('credential')) {
-        return { error: 'Password saat ini salah (atau akun Google belum memiliki password manual — minta Admin untuk set password).' };
+      if (msg.includes('identity not found') || msg.includes('credential')) {
+        return {
+          error:
+            'Akun Google Anda belum memiliki password manual. Gunakan menu "Konfirmasi & Atur Password via Email" di bawah.',
+        };
+      }
+      if (msg.includes('invalid password')) {
+        return { error: 'Password saat ini salah.' };
       }
       return { error: error.message || 'Gagal mengubah password akun.' };
     }

@@ -266,12 +266,20 @@ function LoginContent() {
         </div>
 
         <div>
-          <label
-            htmlFor="password"
-            className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1"
-          >
-            Password
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label
+              htmlFor="password"
+              className="block text-xs font-semibold text-gray-700 dark:text-slate-300"
+            >
+              Password
+            </label>
+            <Link
+              href="/forgot-password"
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 hover:underline"
+            >
+              Lupa password?
+            </Link>
+          </div>
           <div className="relative">
             <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 dark:text-slate-500" />
             <input

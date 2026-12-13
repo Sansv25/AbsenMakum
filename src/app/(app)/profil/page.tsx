@@ -1,4 +1,5 @@
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { getNeonAuth } from '@/lib/auth/server';
 import { getPiketWaReminderSettings } from '@/lib/data/piket-reminder';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { WaActivationCard } from '@/components/wa-activation-card';
@@ -7,10 +8,17 @@ import { ProfileForm } from './profile-form';
 export const dynamic = 'force-dynamic';
 
 export default async function ProfilPage() {
-  const [profile, waSettings] = await Promise.all([
+  const [profile, waSettings, accountsRes] = await Promise.all([
     getCurrentUserProfile(),
     getPiketWaReminderSettings(),
+    getNeonAuth()
+      .listAccounts()
+      .catch(() => ({ data: [] as Array<{ providerId?: string }> })),
   ]);
+  const accountsList = Array.isArray(accountsRes?.data)
+    ? (accountsRes.data as Array<{ providerId?: string }>)
+    : [];
+  const hasPasswordAccount = accountsList.some((acc) => acc.providerId === 'credential');
   const myWa = toWhatsAppNumber(profile.phone);
   const isWaActivated = Boolean(myWa && waSettings.waActivatedPhones[myWa]);
 
@@ -45,6 +53,7 @@ export default async function ProfilPage() {
           role: profile.role,
           roles: profile.roles,
           isApproved: profile.isApproved,
+          hasPasswordAccount,
         }}
       />
     </div>
