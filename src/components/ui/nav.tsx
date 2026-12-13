@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  LayoutDashboard,
+  Home,
   MessagesSquare,
   History,
   CalendarOff,
@@ -25,7 +25,7 @@ import {
   ClipboardCheck,
   Clock,
   Briefcase,
-  LayoutGrid,
+  Blocks,
   CalendarDays,
 } from 'lucide-react';
 import { logout } from '@/app/(auth)/login/actions';
@@ -201,7 +201,7 @@ function getNavigationSections(
       {
         href: '/',
         label: 'Dashboard Absen Piket',
-        icon: LayoutDashboard,
+        icon: Home,
       },
       {
         href: '/riwayat',
@@ -284,7 +284,7 @@ function getNavigationSections(
 
   sections.push({
     title: 'Aplikasi & Utilitas',
-    items: [{ href: '/more-app', label: 'More App', icon: LayoutGrid }],
+    items: [{ href: '/more-app', label: 'More App', icon: Blocks }],
   });
 
   sections.push({
@@ -707,7 +707,7 @@ export function AppNavigation({
                     : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-100'
                 }`}
               >
-                <LayoutDashboard className="h-4 w-4 mb-0.5" />
+                <Home className="h-4 w-4 mb-0.5" />
                 <span>Absen Piket</span>
               </Link>
             ) : userCanAccessHarian ? (
@@ -808,7 +808,7 @@ export function AppNavigation({
                     : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-100'
                 }`}
               >
-                <LayoutGrid className="h-4 w-4 mb-0.5" />
+                <Blocks className="h-4 w-4 mb-0.5" />
                 <span>More App</span>
               </Link>
             )}
@@ -861,7 +861,7 @@ export function AppNavigation({
                     : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-100'
                 }`}
               >
-                <LayoutGrid className="h-4 w-4 mb-0.5" />
+                <Blocks className="h-4 w-4 mb-0.5" />
                 <span>More App</span>
               </Link>
             ) : (

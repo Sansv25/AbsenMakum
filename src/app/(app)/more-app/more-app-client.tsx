@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  LayoutGrid,
+  Blocks,
   Plus,
   Search,
   ExternalLink,
@@ -218,7 +218,7 @@ export function MoreAppClient({
         <div>
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-100 dark:border-blue-900/60 text-blue-600 dark:text-blue-400">
-              <LayoutGrid className="h-5 w-5" />
+              <Blocks className="h-5 w-5" />
             </div>
             <div>
               <h1 className="text-xl font-bold text-gray-900 dark:text-slate-100">More App</h1>
@@ -302,7 +302,7 @@ export function MoreAppClient({
       {filteredItems.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-10 border border-gray-100 dark:border-slate-800 shadow-sm text-center">
           <div className="w-12 h-12 rounded-2xl bg-gray-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3 text-gray-400 dark:text-slate-500">
-            <LayoutGrid className="h-6 w-6" />
+            <Blocks className="h-6 w-6" />
           </div>
           <p className="text-sm font-semibold text-gray-800 dark:text-slate-200">
             {normalizedQuery ? 'Shortcut tidak ditemukan' : 'Belum ada aplikasi yang ditambahkan'}
