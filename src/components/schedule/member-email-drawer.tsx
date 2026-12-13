@@ -262,7 +262,7 @@ export function MemberEmailDrawer({
                           .map((r) => (
                             <span
                               key={r}
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
+                              className={`px-1.5 py-0.5 leading-none rounded text-[9px] font-extrabold uppercase ${
                                 r === 'piket'
                                   ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300'
                                   : r === 'freelance'

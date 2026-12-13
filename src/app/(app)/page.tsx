@@ -525,7 +525,7 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
             <div className="flex items-center gap-2">
               <ClipboardList className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <h3 className="font-bold text-gray-900 dark:text-slate-100 text-sm sm:text-base">
-                Jadwal &amp; Riwayat Piket Saya
+                Riwayat Kehadiran Piket Saya
               </h3>
             </div>
             <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">

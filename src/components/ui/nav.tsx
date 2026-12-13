@@ -60,20 +60,57 @@ export interface AppNavProps {
   children: React.ReactNode;
 }
 
-export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaster?: boolean }) {
-  const activeRoles: AppRole[] =
+const ROLE_PRIORITY: Record<AppRole, number> = {
+  owner: 0,
+  admin: 1,
+  senior: 2,
+  piket: 3,
+  freelance: 4,
+  tiket: 5,
+  magang: 6,
+};
+
+export function RoleBadgeGroup({
+  roles,
+  isMaster,
+  maxVisible,
+  compact = false,
+}: {
+  roles?: AppRole[];
+  isMaster?: boolean;
+  maxVisible?: number;
+  compact?: boolean;
+}) {
+  const rawRoles: AppRole[] =
     roles && roles.length > 0 ? roles : isMaster ? ['admin'] : ['magang'];
+
+  const activeRoles = Array.from(new Set(rawRoles)).sort(
+    (a, b) => (ROLE_PRIORITY[a] ?? 99) - (ROLE_PRIORITY[b] ?? 99)
+  );
+
+  const visibleRoles =
+    typeof maxVisible === 'number' && maxVisible > 0
+      ? activeRoles.slice(0, maxVisible)
+      : activeRoles;
+  const hiddenRoles =
+    typeof maxVisible === 'number' && maxVisible > 0
+      ? activeRoles.slice(maxVisible)
+      : [];
+
+  const sizeClass = compact
+    ? 'text-[9.5px] px-1.5 py-0.5 rounded-md'
+    : 'text-[10px] px-2 py-0.5 rounded-full';
 
   return (
     <div className="flex items-center gap-1 flex-wrap">
-      {activeRoles.map((role) => {
+      {visibleRoles.map((role) => {
         if (role === 'owner') {
           return (
             <span
               key={role}
-              className="text-[10px] bg-amber-100 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-semibold inline-flex items-center gap-1`}
             >
-              <Crown className="h-2.5 w-2.5" /> Owner
+              <Crown className="h-2.5 w-2.5 shrink-0" /> Owner
             </span>
           );
         }
@@ -81,9 +118,9 @@ export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaste
           return (
             <span
               key={role}
-              className="text-[10px] bg-blue-100 dark:bg-blue-950/80 border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-300 font-semibold inline-flex items-center gap-1`}
             >
-              <ShieldCheck className="h-2.5 w-2.5" /> Admin Piket
+              <ShieldCheck className="h-2.5 w-2.5 shrink-0" /> Admin Piket
             </span>
           );
         }
@@ -91,9 +128,9 @@ export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaste
           return (
             <span
               key={role}
-              className="text-[10px] bg-purple-100 dark:bg-purple-950/80 border border-purple-300 dark:border-purple-800 text-purple-800 dark:text-purple-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-500/30 text-purple-800 dark:text-purple-300 font-semibold inline-flex items-center gap-1`}
             >
-              <Star className="h-2.5 w-2.5" /> Senior
+              <Star className="h-2.5 w-2.5 shrink-0" /> Senior
             </span>
           );
         }
@@ -101,9 +138,9 @@ export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaste
           return (
             <span
               key={role}
-              className="text-[10px] bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-indigo-800 dark:text-indigo-300 font-semibold inline-flex items-center gap-1`}
             >
-              <Clock className="h-2.5 w-2.5" /> Petugas Piket
+              <Clock className="h-2.5 w-2.5 shrink-0" /> Petugas Piket
             </span>
           );
         }
@@ -111,9 +148,9 @@ export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaste
           return (
             <span
               key={role}
-              className="text-[10px] bg-teal-100 dark:bg-teal-950/80 border border-teal-300 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-teal-50 dark:bg-teal-500/15 border border-teal-200 dark:border-teal-500/30 text-teal-800 dark:text-teal-300 font-semibold inline-flex items-center gap-1`}
             >
-              <Briefcase className="h-2.5 w-2.5" /> Freelance
+              <Briefcase className="h-2.5 w-2.5 shrink-0" /> Freelance
             </span>
           );
         }
@@ -121,21 +158,29 @@ export function RoleBadgeGroup({ roles, isMaster }: { roles?: AppRole[]; isMaste
           return (
             <span
               key={role}
-              className="text-[10px] bg-cyan-100 dark:bg-cyan-950/80 border border-cyan-300 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+              className={`${sizeClass} leading-none bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 text-cyan-800 dark:text-cyan-300 font-semibold inline-flex items-center gap-1`}
             >
-              <Ticket className="h-2.5 w-2.5" /> Tiket
+              <Ticket className="h-2.5 w-2.5 shrink-0" /> Tiket
             </span>
           );
         }
         return (
           <span
             key={role}
-            className="text-[10px] bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 font-medium px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
+            className={`${sizeClass} leading-none bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1`}
           >
-            <GraduationCap className="h-2.5 w-2.5" /> Magang
+            <GraduationCap className="h-2.5 w-2.5 shrink-0" /> Magang
           </span>
         );
       })}
+      {hiddenRoles.length > 0 && (
+        <span
+          title={`Role lainnya: ${hiddenRoles.join(', ')}`}
+          className={`${sizeClass} leading-none bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300 font-semibold`}
+        >
+          +{hiddenRoles.length}
+        </span>
+      )}
     </div>
   );
 }
@@ -414,7 +459,7 @@ export function AppNavigation({
                     </div>
                     {badge && (
                       <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                        className={`text-[9px] font-bold px-1.5 py-0.5 leading-none min-w-[18px] text-center rounded-full shrink-0 ${
                           badgeColor || 'bg-blue-500 text-white'
                         }`}
                       >
@@ -432,20 +477,28 @@ export function AppNavigation({
         <div className="pt-3 border-t border-gray-100 dark:border-slate-800 mt-auto">
           <Link
             href="/profil"
-            className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800/70 transition-all text-gray-700 dark:text-slate-300 group"
+            title={`${displayName}${userEmail ? ` (${userEmail})` : ''} — Klik untuk buka Profil`}
+            className="block p-2.5 rounded-2xl border border-gray-100 dark:border-slate-800/80 bg-gray-50/70 dark:bg-slate-800/40 hover:bg-gray-100 dark:hover:bg-slate-800/80 transition-all text-gray-700 dark:text-slate-300 group space-y-2"
           >
-            <div className="h-8 w-8 rounded-lg bg-gradient-to-tr from-blue-600 to-sky-400 text-white flex items-center justify-center font-bold text-xs shadow-xs flex-shrink-0">
-              {initial}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold truncate leading-tight group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                {displayName}
-              </p>
-              <div className="mt-0.5">
-                <RoleBadgeGroup roles={roles} isMaster={isMaster} />
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-sky-400 text-white flex items-center justify-center font-bold text-xs shadow-xs flex-shrink-0">
+                {initial}
               </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-bold text-gray-900 dark:text-slate-100 truncate leading-tight group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                  {displayName}
+                </p>
+                {userEmail && (
+                  <p className="text-[10px] text-gray-500 dark:text-slate-400 truncate mt-0.5">
+                    {userEmail}
+                  </p>
+                )}
+              </div>
+              <ChevronRight className="h-3.5 w-3.5 text-gray-400 group-hover:translate-x-0.5 transition-transform flex-shrink-0" />
             </div>
-            <ChevronRight className="h-3.5 w-3.5 text-gray-400 group-hover:translate-x-0.5 transition-transform flex-shrink-0" />
+            <div className="pt-1 border-t border-gray-200/70 dark:border-slate-700/60">
+              <RoleBadgeGroup roles={roles} isMaster={isMaster} maxVisible={2} compact />
+            </div>
           </Link>
         </div>
       </aside>
@@ -519,7 +572,7 @@ export function AppNavigation({
                         </div>
                         {badge && (
                           <span
-                            className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                            className={`text-[9px] font-bold px-1.5 py-0.5 leading-none min-w-[18px] text-center rounded-full shrink-0 ${
                               badgeColor || 'bg-blue-500 text-white'
                             }`}
                           >
@@ -589,14 +642,16 @@ export function AppNavigation({
             </Link>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <Link
               href="/profil"
-              className="p-2 text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors min-h-[40px] flex items-center justify-center"
+              className="p-1.5 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors min-h-[40px] flex items-center justify-center"
               title="Profil & Tema"
               aria-label="Profil"
             >
-              <User className="h-4 w-4" />
+              <span className="h-7 w-7 rounded-lg bg-gradient-to-tr from-blue-600 to-sky-400 text-white flex items-center justify-center font-bold text-[11px] shadow-xs">
+                {initial}
+              </span>
             </Link>
             <form action={logout}>
               <button
@@ -847,7 +902,12 @@ export function AppNavigation({
               className="w-full flex flex-col items-center justify-center py-1.5 text-[10px] text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-100 transition-colors"
               aria-label="Buka Menu Lengkap"
             >
-              <Menu className="h-4 w-4 mb-0.5" />
+              <div className="relative">
+                <Menu className="h-4 w-4 mb-0.5" />
+                {pendingSwapCount > 0 && (
+                  <span className="absolute -top-1 -right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
+                )}
+              </div>
               <span>Menu</span>
             </button>
           </li>
