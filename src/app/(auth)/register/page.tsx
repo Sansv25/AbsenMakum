@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { getAuthClient } from '@/lib/auth/client';
 import { GoogleIcon } from '@/components/ui/google-icon';
+import { IconnetLogo } from '@/components/ui/iconnet-logo';
 import { Loader2, User, Mail, Lock, AlertCircle, ArrowRight, Eye, EyeOff, GraduationCap, Clock, Ticket, Briefcase } from 'lucide-react';
 import { normalizeIndonesianPhone, isValidIndonesianPhone, extractLocalPhoneDigits } from '@/lib/phone';
 
@@ -161,19 +162,8 @@ export default function RegisterPage() {
       <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-2xl shadow-md p-6 sm:p-8">
         {/* Header */}
         <div className="flex flex-col items-center mb-6">
-          <div className="p-3 rounded-2xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900 shadow-sm mb-3 flex items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/images/iconnet-colored.svg"
-              alt="ICONNET"
-              className="h-14 w-auto object-contain"
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                if (!target.src.includes('logo.svg')) {
-                  target.src = '/images/logo.svg';
-                }
-              }}
-            />
+          <div className="p-3 rounded-2xl bg-sky-50/80 dark:bg-slate-800/90 border border-sky-100 dark:border-slate-700/80 shadow-sm mb-3 flex items-center justify-center">
+            <IconnetLogo className="h-14 w-auto" />
           </div>
           <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-slate-100">
             Daftar Akun Petugas &amp; Magang ICONNET

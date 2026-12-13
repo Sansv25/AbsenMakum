@@ -29,6 +29,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { logout } from '@/app/(auth)/login/actions';
+import { IconnetLogo } from '@/components/ui/iconnet-logo';
 import type { AppRole } from '@/lib/supabase/types';
 
 export interface NavItem {
@@ -410,19 +411,8 @@ export function AppNavigation({
       <aside className="hidden md:flex flex-col w-64 min-h-screen bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-800 p-4 fixed top-0 left-0 bottom-0 z-20 transition-colors select-none">
         {/* Brand Header */}
         <div className="mb-4 px-2 py-1 flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900 shadow-xs inline-flex items-center justify-center flex-shrink-0">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/images/iconnet-colored.svg"
-              alt="ICONNET"
-              className="h-7 w-auto object-contain"
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                if (!target.src.includes('logo.svg')) {
-                  target.src = '/images/logo.svg';
-                }
-              }}
-            />
+          <div className="p-2 rounded-xl bg-sky-50 dark:bg-slate-800/90 border border-sky-100 dark:border-slate-700/80 shadow-xs inline-flex items-center justify-center flex-shrink-0">
+            <IconnetLogo className="h-7 w-auto" />
           </div>
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-gray-900 dark:text-slate-100 leading-tight truncate">
@@ -623,13 +613,8 @@ export function AppNavigation({
             </button>
 
             <Link href="/" className="flex items-center gap-2">
-              <div className="p-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900 shadow-2xs flex items-center justify-center flex-shrink-0">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="/images/iconnet-colored.svg"
-                  alt="ICONNET"
-                  className="h-5 w-auto object-contain"
-                />
+              <div className="p-1.5 rounded-lg bg-sky-50 dark:bg-slate-800/90 border border-sky-100 dark:border-slate-700/80 shadow-2xs flex items-center justify-center flex-shrink-0">
+                <IconnetLogo className="h-5 w-auto" />
               </div>
               <div>
                 <span className="font-bold text-gray-900 dark:text-slate-100 text-xs leading-none block">
