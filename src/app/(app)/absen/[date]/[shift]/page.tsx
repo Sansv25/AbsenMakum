@@ -8,8 +8,12 @@ import { getRequiredShifts, shiftLabel, JOB_TYPES, jobLabel, type JobType } from
 import { formatIndonesia, todayWITA } from '@/lib/dates';
 import { AttendanceFormClient } from './attendance-form-client';
 import { AttendanceOfficerCard } from '@/components/attendance/attendance-officer-card';
+import {
+  buildSlotAccessKey,
+  getScheduleAccessForSlots,
+} from '@/lib/schedule/attendance-lock';
 import type { ShiftType } from '@/lib/supabase/types';
-import { ArrowLeft, AlertCircle, ShieldAlert, Sun, Moon } from 'lucide-react';
+import { ArrowLeft, AlertCircle, ShieldAlert, Sun, Moon, Lock } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
@@ -161,6 +165,13 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
   const jobStatusMap = new Map<JobType, 'lengkap' | 'sebagian' | 'kosong'>();
   JOB_TYPES.forEach((jt) => jobStatusMap.set(jt, 'kosong'));
 
+  const scheduleAccessMap = await getScheduleAccessForSlots(
+    JOB_TYPES.map((jt) => ({ workDate: date, shiftType, jobType: jt })),
+    profile,
+    supabase
+  );
+  const currentSlotAccess = scheduleAccessMap.get(buildSlotAccessKey(date, shiftType, jobType));
+
   for (const a of allShiftAttendances ?? []) {
     const jKind = (a.job_type || 'marketer') as JobType;
     const atts = (allShiftAttachments ?? []).filter((at) => at.attendance_id === a.id);
@@ -264,6 +275,8 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
         {JOB_TYPES.map((jt) => {
           const isActive = jt === jobType;
           const status = jobStatusMap.get(jt) ?? 'kosong';
+          const tabAccess = scheduleAccessMap.get(buildSlotAccessKey(date, shiftType, jt));
+          const isTabLocked = tabAccess ? !tabAccess.isAllowed : false;
 
           return (
             <Link
@@ -275,6 +288,12 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
                   : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
               }`}
             >
+              {isTabLocked && (
+                <Lock
+                  className="h-3 w-3 text-amber-500 flex-shrink-0"
+                  aria-label="Terkunci sesuai jadwal"
+                />
+              )}
               <span>{jobLabel(jt)}</span>
               {status === 'lengkap' ? (
                 <span className="h-2 w-2 rounded-full bg-green-500 shadow-xs" title="Lengkap" />
@@ -357,6 +376,7 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
         shiftType={shiftType}
         isMaster={isMaster}
         today={today}
+        scheduleAccess={currentSlotAccess}
       />
     </div>
   );

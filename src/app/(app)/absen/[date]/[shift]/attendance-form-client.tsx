@@ -16,6 +16,8 @@ import {
   ShieldAlert,
   FileDown,
   Eye,
+  ArrowLeftRight,
+  CalendarDays,
 } from 'lucide-react';
 import { isWithin48Hours } from '@/lib/dates';
 import { showAlert, showConfirm, showToast } from '@/lib/swal';
@@ -26,6 +28,7 @@ import {
 import { generateSingleFormPdf } from '@/lib/pdf';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import type { AttendanceDetail, AttachmentWithUrl } from '@/lib/data/attendance';
+import type { ScheduleSlotAccess } from '@/lib/schedule/attendance-lock';
 import type { ShiftType } from '@/lib/supabase/types';
 
 interface AttendanceFormClientProps {
@@ -36,6 +39,7 @@ interface AttendanceFormClientProps {
   shiftType: ShiftType;
   isMaster: boolean;
   today: string;
+  scheduleAccess?: ScheduleSlotAccess;
 }
 
 export function AttendanceFormClient({
@@ -46,6 +50,7 @@ export function AttendanceFormClient({
   shiftType,
   isMaster,
   today,
+  scheduleAccess,
 }: AttendanceFormClientProps) {
   const router = useRouter();
 
@@ -78,7 +83,7 @@ export function AttendanceFormClient({
   const isPhotoRestricted = !isMaster && isPastShift;
 
   let canEdit = true;
-  let lockReason: 'locked' | 'expired' | 'future' | 'other_user' | null = null;
+  let lockReason: 'locked' | 'expired' | 'future' | 'other_user' | 'not_scheduled' | null = null;
 
   if (!isMaster) {
     if (isFuture) {
@@ -90,6 +95,9 @@ export function AttendanceFormClient({
     } else if (isLocked) {
       canEdit = false;
       lockReason = 'locked';
+    } else if (scheduleAccess && scheduleAccess.hasScheduleAssignment && !scheduleAccess.isAssignedUser) {
+      canEdit = false;
+      lockReason = 'not_scheduled';
     } else if (!isAuthor && hasExistingData) {
       canEdit = false;
       lockReason = 'other_user';
@@ -275,8 +283,60 @@ export function AttendanceFormClient({
         </div>
       )}
 
+      {scheduleAccess?.hasScheduleAssignment && canEdit && (
+        <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-blue-900 dark:text-blue-200">
+          <div className="flex items-center gap-2.5">
+            <CalendarDays className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0" />
+            <div>
+              <span className="font-bold">Petugas Terjadwal (Jadwal Piket): </span>
+              <span className="font-semibold">
+                {scheduleAccess.assignedOfficers
+                  .map((o) => `${o.memberName} (${o.shiftCode})`)
+                  .join(', ')}
+              </span>
+            </div>
+          </div>
+          <Link
+            href={`/schedule?swapDate=${workDate}&swapShift=${shiftType}&swapJob=${attendance.job_type || 'marketer'}`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-slate-800 transition self-start sm:self-auto"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+            <span>Tukar Jadwal</span>
+          </Link>
+        </div>
+      )}
+
       {!isMaster && !canEdit && (
         <>
+          {lockReason === 'not_scheduled' && (
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 dark:text-amber-300 text-xs shadow-sm">
+              <div className="flex items-start gap-3">
+                <Lock className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-amber-900 dark:text-amber-200 text-sm">
+                    Absensi Terkunci Sesuai Jadwal Piket
+                  </p>
+                  <p className="text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
+                    Slot piket ini dijadwalkan untuk{' '}
+                    <strong>
+                      {scheduleAccess?.assignedOfficers
+                        .map((o) => `${o.memberName} (${o.shiftCode})`)
+                        .join(', ') || 'petugas terjadwal'}
+                    </strong>
+                    . Hanya petugas yang terjadwal atau Akun Master yang dapat mengisi absensi ini.
+                  </p>
+                </div>
+              </div>
+              <Link
+                href={`/schedule?swapDate=${workDate}&swapShift=${shiftType}&swapJob=${attendance.job_type || 'marketer'}`}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition shrink-0"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>Ajukan Tukar Jadwal</span>
+              </Link>
+            </div>
+          )}
+
           {lockReason === 'other_user' && (
             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 flex items-start gap-3 text-amber-900 dark:text-amber-300 text-xs shadow-sm">
               <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />

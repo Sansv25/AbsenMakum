@@ -162,7 +162,7 @@ function getNavigationSections(
       },
       {
         href: '/schedule',
-        label: 'Schedule',
+        label: 'Jadwal Piket',
         icon: CalendarDays,
       }
     );

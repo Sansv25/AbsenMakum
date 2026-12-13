@@ -31,8 +31,11 @@ import {
   ChevronUp,
   Target,
   MessageCircle,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { SwapSchedulePanel } from '@/components/schedule/swap-schedule-panel';
+import type { ScheduleSwapRequest } from '@/lib/schedule/attendance-lock';
 import {
   MonthlyScheduleData,
   ScheduleMember,
@@ -64,7 +67,11 @@ interface ScheduleBoardProps {
   initialMonth: string;
   todayStr: string;
   canEdit: boolean;
+  currentUserId?: string;
   userName: string;
+  initialSwapDate?: string;
+  initialSwapShift?: string;
+  initialSwapJob?: string;
 }
 
 interface ActiveCellTarget {
@@ -79,7 +86,11 @@ export function ScheduleBoard({
   initialMonth,
   todayStr,
   canEdit,
+  currentUserId = '',
   userName,
+  initialSwapDate,
+  initialSwapShift,
+  initialSwapJob,
 }: ScheduleBoardProps) {
   const [selectedMonth, setSelectedMonth] = useState(initialMonth);
   const [data, setData] = useState<MonthlyScheduleData>(() =>
@@ -197,6 +208,53 @@ export function ScheduleBoard({
   const [liveConnected, setLiveConnected] = useState(false);
   const [importingExcel, setImportingExcel] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  // State Tukar Jadwal Piket & Approval Admin
+  const [swaps, setSwaps] = useState<ScheduleSwapRequest[]>([]);
+  const [swapsLoading, setSwapsLoading] = useState(true);
+  const [swapPanelOpen, setSwapPanelOpen] = useState(false);
+  const [swapModalOpen, setSwapModalOpen] = useState(Boolean(initialSwapDate));
+
+  const loadScheduleSwaps = useCallback(async () => {
+    try {
+      const res = await fetch('/api/schedule/swaps', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { swaps?: ScheduleSwapRequest[] };
+      const list = Array.isArray(json.swaps) ? json.swaps : [];
+      setSwaps(list);
+      if (list.some((s) => s.status === 'pending')) {
+        setSwapPanelOpen(true);
+      }
+    } catch {
+      // Abaikan jika gagal memuat sementara
+    } finally {
+      setSwapsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadScheduleSwaps();
+  }, [loadScheduleSwaps]);
+
+  const handleSwapsUpdated = useCallback(
+    (nextSwaps: ScheduleSwapRequest[], updatedSchedules?: MonthlyScheduleData[]) => {
+      setSwaps(nextSwaps);
+      if (updatedSchedules && updatedSchedules.length > 0) {
+        const matched = updatedSchedules.find((s) => s.month === selectedMonthRef.current);
+        if (matched) {
+          setData(mergeScheduleWithRoster(matched, rosterRef.current));
+          broadcastChannelRef.current?.send({
+            type: 'broadcast',
+            event: 'schedule-update',
+            payload: { schedule: matched },
+          });
+        }
+      }
+    },
+    []
+  );
+
+  const pendingSwapsCount = swaps.filter((s) => s.status === 'pending').length;
 
   const handleSyncTableScroll = useCallback(
     (sourceSection: 'magang' | 'freelance', scrollLeft: number) => {
@@ -1118,7 +1176,7 @@ export function ScheduleBoard({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Schedule_${selectedMonth}.xlsx`;
+      a.download = `Jadwal_Piket_${selectedMonth}.xlsx`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -2366,10 +2424,10 @@ export function ScheduleBoard({
           <div className="space-y-1">
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
               <CalendarDays className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-              <span>Schedule Piket &amp; Freelance</span>
+              <span>Jadwal Piket &amp; Freelance</span>
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Jadwal mandiri (terpisah dari absen &amp; tiket). Klik kotak tanggal manapun untuk memilih shift piket.
+              Terhubung otomatis dengan kunci Absen Piket. Klik kotak tanggal untuk mengatur shift atau ajukan tukar jadwal.
             </p>
           </div>
 
@@ -2535,6 +2593,38 @@ export function ScheduleBoard({
             </div>
           </div>
 
+          {/* Tombol Tukar Jadwal (selalu tampil di mobile, tablet, & desktop) */}
+          <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setSwapModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition shadow-2xs cursor-pointer"
+              title="Ajukan tukar jadwal shift piket dengan rekan"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Ajukan Tukar Jadwal</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSwapPanelOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                swapPanelOpen || pendingSwapsCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+              title="Lihat daftar pengajuan dan persetujuan tukar jadwal"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Daftar Tukar Jadwal</span>
+              {pendingSwapsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-white leading-none">
+                  {pendingSwapsCount}
+                </span>
+              )}
+            </button>
+          </div>
+
           {/* Action Buttons (selalu tampil di tablet/desktop, collapsible di mobile) */}
           <div className={`${showMobileTools ? 'flex' : 'hidden sm:flex'} items-center justify-end gap-2 flex-wrap`}>
             {!canEdit && (
@@ -2637,6 +2727,26 @@ export function ScheduleBoard({
           <span>{errorMsg}</span>
         </div>
       )}
+
+      <SwapSchedulePanel
+        selectedMonth={selectedMonth}
+        todayStr={todayStr}
+        data={data}
+        shiftLegend={shiftLegend}
+        canEdit={canEdit}
+        currentUserId={currentUserId}
+        userName={userName}
+        swaps={swaps}
+        swapsLoading={swapsLoading}
+        panelOpen={swapPanelOpen}
+        onTogglePanel={() => setSwapPanelOpen((prev) => !prev)}
+        modalOpen={swapModalOpen}
+        onCloseModal={() => setSwapModalOpen(false)}
+        initialSwapDate={initialSwapDate}
+        initialSwapShift={initialSwapShift}
+        initialSwapJob={initialSwapJob}
+        onSwapsUpdated={handleSwapsUpdated}
+      />
 
       {loading ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-12 flex flex-col items-center justify-center gap-3">

@@ -18,7 +18,14 @@ import {
   ClipboardList,
   LayoutDashboard,
   Clock,
+  Lock,
+  ArrowLeftRight,
+  CalendarDays,
 } from 'lucide-react';
+import {
+  buildSlotAccessKey,
+  getScheduleAccessForSlots,
+} from '@/lib/schedule/attendance-lock';
 import { RekapPiketSection } from './rekap-piket-section';
 
 export const dynamic = 'force-dynamic';
@@ -184,6 +191,13 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
 
   // Hari ini data
   const requiredShiftsToday = getRequiredShifts(today, holidaySet);
+  const scheduleAccessTodayMap = await getScheduleAccessForSlots(
+    requiredShiftsToday.flatMap((shift) =>
+      JOB_TYPES.map((job) => ({ workDate: today, shiftType: shift, jobType: job }))
+    ),
+    profile,
+    supabase
+  );
   const isHolidayToday = holidaySet.has(today);
   const [ty, tm, td] = today.split('-').map(Number);
   const dowToday = new Date(Date.UTC(ty, tm - 1, td)).getUTCDay();
@@ -258,11 +272,24 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                     const key = `${today}-${shift}-${job}`;
                     const att = attendanceMap.get(key);
                     const status = att?.status ?? 'kosong';
+                    const slotAccess = scheduleAccessTodayMap.get(
+                      buildSlotAccessKey(today, shift, job)
+                    );
+                    const hasScheduled = Boolean(slotAccess?.hasScheduleAssignment);
+                    const isScheduleLocked = Boolean(slotAccess && !slotAccess.isAllowed);
+                    const scheduledNames =
+                      slotAccess?.assignedOfficers
+                        .map((o) => `${o.memberName} (${o.shiftCode})`)
+                        .join(', ') ?? '';
 
                     return (
                       <div
                         key={job}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 sm:p-4 rounded-xl bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 shadow-xs gap-3 sm:gap-4"
+                        className={`flex flex-col sm:flex-row sm:items-center justify-between p-3.5 sm:p-4 rounded-xl bg-white dark:bg-slate-900 border shadow-xs gap-3 sm:gap-4 ${
+                          isScheduleLocked
+                            ? 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/20 dark:bg-slate-900'
+                            : 'border-gray-100 dark:border-slate-800'
+                        }`}
                       >
                         {/* Baris Atas Mobile / Kiri Desktop: Ikon + Nama Pekerjaan + Nama Petugas */}
                         <div className="flex items-center gap-3 min-w-0">
@@ -272,6 +299,32 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                               <p className="font-semibold text-gray-900 dark:text-slate-100 text-sm sm:text-base">
                                 {jobLabel(job)}
                               </p>
+                              {hasScheduled && (
+                                <span
+                                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 border max-w-[230px] ${
+                                    slotAccess?.isAssignedUser
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                      : isScheduleLocked
+                                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                      : 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                                  }`}
+                                  title={`Jadwal Piket: ${scheduledNames}`}
+                                >
+                                  {isScheduleLocked ? (
+                                    <Lock className="h-3 w-3 flex-shrink-0" />
+                                  ) : (
+                                    <CalendarDays className="h-3 w-3 flex-shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {slotAccess?.isAssignedUser
+                                      ? `Jadwal Anda (${slotAccess.assignedOfficers
+                                          .filter((o) => o.isCurrentUser)
+                                          .map((o) => o.shiftCode)
+                                          .join(', ')})`
+                                      : `Jadwal: ${scheduledNames}`}
+                                  </span>
+                                </span>
+                              )}
                               {status !== 'kosong' && att?.authorName && (
                                 <span
                                   className="text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5 max-w-[200px]"
@@ -285,12 +338,13 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                             {/* Di desktop: status tampil di bawah nama pekerjaan */}
                             <p className={`hidden sm:block text-xs capitalize font-medium ${statusColor(status)} mt-0.5`}>
                               {status}
+                              {isScheduleLocked ? ' • Terkunci sesuai Jadwal Piket' : ''}
                             </p>
                           </div>
                         </div>
 
                         {/* Baris Bawah Mobile (Atas-Bawah): Status di kiri dan Tombol Edit di kanan */}
-                        <div className="flex items-center justify-between sm:justify-end gap-3 pt-2.5 sm:pt-0 border-t border-gray-100 dark:border-slate-800/80 sm:border-0">
+                        <div className="flex items-center justify-between sm:justify-end gap-2 pt-2.5 sm:pt-0 border-t border-gray-100 dark:border-slate-800/80 sm:border-0">
                           <div className="sm:hidden flex items-center gap-1.5">
                             <span className="text-xs text-gray-400 dark:text-slate-500">Status:</span>
                             <span className={`text-xs capitalize font-semibold ${statusColor(status)}`}>
@@ -298,12 +352,35 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                             </span>
                           </div>
 
-                          <Link
-                            href={`/absen/${today}/${shift}?job=${job}`}
-                            className="shrink-0 text-xs font-semibold px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-xs transition-colors min-h-[38px] flex items-center justify-center whitespace-nowrap"
-                          >
-                            {status === 'kosong' ? 'Isi Absen' : 'Lihat / Edit'}
-                          </Link>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isScheduleLocked && (
+                              <Link
+                                href={`/schedule?swapDate=${today}&swapShift=${shift}&swapJob=${job}`}
+                                className="shrink-0 text-xs font-semibold px-3 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap"
+                                title="Ajukan tukar jadwal dengan petugas terjadwal"
+                              >
+                                <ArrowLeftRight className="h-3.5 w-3.5" />
+                                <span>Tukar Jadwal</span>
+                              </Link>
+                            )}
+                            <Link
+                              href={`/absen/${today}/${shift}?job=${job}`}
+                              className={`shrink-0 text-xs font-semibold px-4 py-2 rounded-xl shadow-xs transition-colors min-h-[38px] flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                                isScheduleLocked
+                                  ? 'bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+                              }`}
+                            >
+                              {isScheduleLocked && <Lock className="h-3.5 w-3.5" />}
+                              <span>
+                                {isScheduleLocked
+                                  ? 'Terkunci'
+                                  : status === 'kosong'
+                                  ? 'Isi Absen'
+                                  : 'Lihat / Edit'}
+                              </span>
+                            </Link>
+                          </div>
                         </div>
                       </div>
                     );

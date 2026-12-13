@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { checkAttendanceScheduleAccessById } from '@/lib/schedule/attendance-lock';
 import type { Attendance, Attachment, ShiftType, JobType, AttachmentKind } from '@/lib/supabase/types';
 
 export interface AttachmentWithUrl extends Attachment {
@@ -121,7 +122,16 @@ export async function updateNote(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: 'Tidak terautentikasi' };
 
-  const { isMaster } = await getCurrentUserProfile();
+  const profile = await getCurrentUserProfile();
+  const { isMaster } = profile;
+
+  const scheduleAccess = await checkAttendanceScheduleAccessById(supabase, attendanceId, profile);
+  if (scheduleAccess && !scheduleAccess.isAllowed) {
+    return {
+      success: false,
+      error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+    };
+  }
 
   const { data: att } = await supabase
     .from('attendances')
@@ -179,6 +189,15 @@ export async function saveAttachmentRecord(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { attachment: null, error: 'Tidak terautentikasi' };
 
+  const profile = await getCurrentUserProfile();
+  const scheduleAccess = await checkAttendanceScheduleAccessById(supabase, attendanceId, profile);
+  if (scheduleAccess && !scheduleAccess.isAllowed) {
+    return {
+      attachment: null,
+      error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+    };
+  }
+
   // For 'mulai' or 'selesai', if one already exists, delete old file & record first
   if (kind === 'mulai' || kind === 'selesai') {
     const { data: existing } = await supabase
@@ -222,6 +241,29 @@ export async function deleteAttachmentRecord(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: 'Tidak terautentikasi' };
 
+  const profile = await getCurrentUserProfile();
+  if (!profile.isMaster) {
+    const { data: targetAtt } = await supabase
+      .from('attachments')
+      .select('attendance_id')
+      .eq('id', attachmentId)
+      .maybeSingle();
+
+    if (targetAtt?.attendance_id) {
+      const scheduleAccess = await checkAttendanceScheduleAccessById(
+        supabase,
+        targetAtt.attendance_id,
+        profile
+      );
+      if (scheduleAccess && !scheduleAccess.isAllowed) {
+        return {
+          success: false,
+          error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+        };
+      }
+    }
+  }
+
   // Remove from storage
   await supabase.storage.from('evidence').remove([storagePath]);
 
@@ -263,7 +305,16 @@ export async function claimDeviceForAttendance(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: 'Tidak terautentikasi' };
 
-  const { isMaster } = await getCurrentUserProfile();
+  const profile = await getCurrentUserProfile();
+  const { isMaster } = profile;
+
+  const scheduleAccess = await checkAttendanceScheduleAccessById(supabase, attendanceId, profile);
+  if (scheduleAccess && !scheduleAccess.isAllowed) {
+    return {
+      success: false,
+      error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+    };
+  }
 
   const { data: current } = await supabase
     .from('attendances')
@@ -322,7 +373,16 @@ export async function lockAttendance(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: 'Tidak terautentikasi' };
 
-  const { isMaster } = await getCurrentUserProfile();
+  const profile = await getCurrentUserProfile();
+  const { isMaster } = profile;
+
+  const scheduleAccess = await checkAttendanceScheduleAccessById(supabase, attendanceId, profile);
+  if (scheduleAccess && !scheduleAccess.isAllowed) {
+    return {
+      success: false,
+      error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+    };
+  }
 
   if (!isMaster) {
     const { data: att } = await supabase
