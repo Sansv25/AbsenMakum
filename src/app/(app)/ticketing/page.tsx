@@ -4,7 +4,13 @@ import { useEffect, useState, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import type { Ticket, TicketStatus, PendingAiReplyDraft, BotStatusResponse } from '@/lib/ticketing/types';
+import type {
+  Ticket,
+  TicketStatus,
+  TicketCategory,
+  PendingAiReplyDraft,
+  BotStatusResponse,
+} from '@/lib/ticketing/types';
 import {
   getStatusBadgeClass,
   getStatusLabel,
@@ -58,7 +64,38 @@ import {
   Download,
   CheckCircle2,
   Calendar,
+  X,
+  Wifi,
+  UserCog,
+  Receipt,
+  Send,
 } from 'lucide-react';
+
+type CategoryFilter = 'all' | TicketCategory;
+type ForwardFilter = 'all' | 'pending_forward' | 'forwarded';
+
+const TICKETING_FILTER_STORAGE_KEY = 'icnt_ticketing_filters_v1';
+const VALID_STATUS_FILTERS = new Set([
+  'all',
+  'queued',
+  'in_conversation',
+  'needs_admin',
+  'ticket_issued',
+  'non_ticket',
+  'closed',
+]);
+const VALID_CATEGORY_FILTERS = new Set<CategoryFilter>([
+  'all',
+  'gangguan',
+  'ubah_data',
+  'fix_billing',
+]);
+const VALID_FORWARD_FILTERS = new Set<ForwardFilter>([
+  'all',
+  'pending_forward',
+  'forwarded',
+]);
+const VALID_PAGE_SIZES = new Set([10, 20, 50, 100]);
 
 export default function TicketingDashboardPage() {
   const router = useRouter();
@@ -66,13 +103,16 @@ export default function TicketingDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Filter & Search & View Mode
+  // Filter & Search & View Mode (disimpan di URL + localStorage)
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [todayOnly, setTodayOnly] = useState<boolean>(false);
+  const [forwardFilter, setForwardFilter] = useState<ForwardFilter>('all');
   const [viewMode, setViewMode] = useState<'card' | 'list'>('card');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
+  const [filtersHydrated, setFiltersHydrated] = useState<boolean>(false);
   const [syncing, setSyncing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -191,15 +231,130 @@ export default function TicketingDashboardPage() {
   const [editedDraftTexts, setEditedDraftTexts] = useState<Record<string, string>>({});
   const [processingDraftId, setProcessingDraftId] = useState<string | null>(null);
 
-  // Cek query ?create=true atau ?new=true saat pertama kali dibuka
+  // Cek query ?create=true / ?new=true dan pulihkan filter tersimpan (URL query -> localStorage)
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('create') === 'true' || urlParams.get('new') === 'true') {
-        setIsNewTicketModalOpen(true);
+    if (typeof window === 'undefined') return;
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('create') === 'true' || urlParams.get('new') === 'true') {
+      setIsNewTicketModalOpen(true);
+    }
+
+    const filterKeys = ['q', 'status', 'category', 'today', 'forward', 'view', 'page', 'size'];
+    const hasUrlFilter = filterKeys.some((k) => urlParams.has(k));
+
+    if (hasUrlFilter) {
+      const q = urlParams.get('q') || '';
+      const status = urlParams.get('status') || 'all';
+      const category = (urlParams.get('category') || 'all') as CategoryFilter;
+      const today = urlParams.get('today') === '1' || urlParams.get('today') === 'true';
+      const forward = (urlParams.get('forward') || 'all') as ForwardFilter;
+      const view = urlParams.get('view') === 'list' ? 'list' : 'card';
+      const page = Math.max(1, Number(urlParams.get('page') || '1') || 1);
+      const sizeNum = Number(urlParams.get('size') || '10');
+
+      setSearchQuery(q);
+      if (VALID_STATUS_FILTERS.has(status)) setStatusFilter(status);
+      if (VALID_CATEGORY_FILTERS.has(category)) setCategoryFilter(category);
+      setTodayOnly(today);
+      if (VALID_FORWARD_FILTERS.has(forward)) setForwardFilter(forward);
+      setViewMode(view);
+      setCurrentPage(page);
+      if (VALID_PAGE_SIZES.has(sizeNum)) setPageSize(sizeNum);
+      setFiltersHydrated(true);
+      return;
+    }
+
+    try {
+      const rawSaved = window.localStorage.getItem(TICKETING_FILTER_STORAGE_KEY);
+      if (rawSaved) {
+        const saved = JSON.parse(rawSaved) as Partial<{
+          searchQuery: string;
+          statusFilter: string;
+          categoryFilter: CategoryFilter;
+          todayOnly: boolean;
+          forwardFilter: ForwardFilter;
+          viewMode: 'card' | 'list';
+          currentPage: number;
+          pageSize: number;
+        }>;
+        if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+        if (typeof saved.statusFilter === 'string' && VALID_STATUS_FILTERS.has(saved.statusFilter)) {
+          setStatusFilter(saved.statusFilter);
+        }
+        if (typeof saved.categoryFilter === 'string' && VALID_CATEGORY_FILTERS.has(saved.categoryFilter)) {
+          setCategoryFilter(saved.categoryFilter);
+        }
+        if (typeof saved.todayOnly === 'boolean') setTodayOnly(saved.todayOnly);
+        if (typeof saved.forwardFilter === 'string' && VALID_FORWARD_FILTERS.has(saved.forwardFilter)) {
+          setForwardFilter(saved.forwardFilter);
+        }
+        if (saved.viewMode === 'card' || saved.viewMode === 'list') setViewMode(saved.viewMode);
+        if (typeof saved.pageSize === 'number' && VALID_PAGE_SIZES.has(saved.pageSize)) {
+          setPageSize(saved.pageSize);
+        }
+        if (typeof saved.currentPage === 'number' && saved.currentPage >= 1) {
+          setCurrentPage(saved.currentPage);
+        }
       }
+    } catch {
+      // Abaikan jika localStorage tidak valid
+    } finally {
+      setFiltersHydrated(true);
     }
   }, []);
+
+  // Sinkronkan perubahan filter/search/halaman ke localStorage dan URL tanpa reload
+  useEffect(() => {
+    if (!filtersHydrated || typeof window === 'undefined') return;
+
+    try {
+      window.localStorage.setItem(
+        TICKETING_FILTER_STORAGE_KEY,
+        JSON.stringify({
+          searchQuery,
+          statusFilter,
+          categoryFilter,
+          todayOnly,
+          forwardFilter,
+          viewMode,
+          currentPage,
+          pageSize,
+        })
+      );
+    } catch {
+      // Abaikan jika storage penuh / mode privat
+    }
+
+    const nextParams = new URLSearchParams(window.location.search);
+    const managedKeys = ['q', 'status', 'category', 'today', 'forward', 'view', 'page', 'size'];
+    for (const k of managedKeys) nextParams.delete(k);
+
+    if (searchQuery.trim()) nextParams.set('q', searchQuery);
+    if (statusFilter !== 'all') nextParams.set('status', statusFilter);
+    if (categoryFilter !== 'all') nextParams.set('category', categoryFilter);
+    if (todayOnly) nextParams.set('today', '1');
+    if (forwardFilter !== 'all') nextParams.set('forward', forwardFilter);
+    if (viewMode !== 'card') nextParams.set('view', viewMode);
+    if (currentPage > 1) nextParams.set('page', String(currentPage));
+    if (pageSize !== 10) nextParams.set('size', String(pageSize));
+
+    const qs = nextParams.toString();
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, [
+    filtersHydrated,
+    searchQuery,
+    statusFilter,
+    categoryFilter,
+    todayOnly,
+    forwardFilter,
+    viewMode,
+    currentPage,
+    pageSize,
+  ]);
 
   // Load initial settings
   useEffect(() => {
@@ -641,10 +796,54 @@ export default function TicketingDashboardPage() {
     return tickets.filter((t) => getWitaDateKey(t.created_at) === todayWitaKey).length;
   }, [tickets, todayWitaKey]);
 
-  const baseTickets = useMemo(() => {
+  const todayScopedTickets = useMemo(() => {
     if (!todayOnly) return tickets;
     return tickets.filter((t) => getWitaDateKey(t.created_at) === todayWitaKey);
   }, [tickets, todayOnly, todayWitaKey]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<CategoryFilter, number> = {
+      all: todayScopedTickets.length,
+      gangguan: 0,
+      ubah_data: 0,
+      fix_billing: 0,
+    };
+    for (const t of todayScopedTickets) {
+      counts[getTicketCategory(t.complaint)] += 1;
+    }
+    return counts;
+  }, [todayScopedTickets]);
+
+  const baseTickets = useMemo(() => {
+    return todayScopedTickets.filter((t) => {
+      if (categoryFilter !== 'all' && getTicketCategory(t.complaint) !== categoryFilter) {
+        return false;
+      }
+      if (forwardFilter === 'forwarded' && !t.is_forwarded_to_user) {
+        return false;
+      }
+      if (forwardFilter === 'pending_forward' && t.is_forwarded_to_user) {
+        return false;
+      }
+      return true;
+    });
+  }, [todayScopedTickets, categoryFilter, forwardFilter]);
+
+  const hasActiveFilter =
+    todayOnly ||
+    categoryFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    forwardFilter !== 'all' ||
+    searchQuery.trim().length > 0;
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setCategoryFilter('all');
+    setTodayOnly(false);
+    setForwardFilter('all');
+    setCurrentPage(1);
+  };
 
   const filteredTickets = useMemo(() => {
     const result = baseTickets.filter((t) => {
@@ -654,13 +853,16 @@ export default function TicketingDashboardPage() {
         return false;
       }
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         return (
           t.name.toLowerCase().includes(q) ||
           t.customer_id.toLowerCase().includes(q) ||
-          t.ticket_number?.toLowerCase().includes(q) ||
-          t.creator_name?.toLowerCase().includes(q) ||
-          t.pln_id?.toLowerCase().includes(q)
+          (t.ticket_number || '').toLowerCase().includes(q) ||
+          (t.creator_name || '').toLowerCase().includes(q) ||
+          (t.pln_id || '').toLowerCase().includes(q) ||
+          (t.phone || '').toLowerCase().includes(q) ||
+          (t.alt_phone || '').toLowerCase().includes(q) ||
+          (t.complaint || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -764,7 +966,10 @@ export default function TicketingDashboardPage() {
       <TicketStatsCards
         tickets={baseTickets}
         activeFilter={statusFilter}
-        onSelectFilter={setStatusFilter}
+        onSelectFilter={(next) => {
+          setStatusFilter(next);
+          setCurrentPage(1);
+        }}
       />
 
       {/* Control Center Switches */}
@@ -797,9 +1002,135 @@ export default function TicketingDashboardPage() {
         />
       )}
 
-      {/* Filter Tabs, Today Toggle, Search Bar & View Mode Toggle */}
+      {/* Filter Periode & Kategori, Status Tabs, Forward Filter, Search Bar & View Mode Toggle */}
       <div className="flex flex-col gap-2.5 bg-white dark:bg-slate-900 p-3 sm:p-3.5 rounded-2xl border border-gray-200/80 dark:border-slate-800 shadow-2xs">
-        {/* Baris 1: Status Tabs (scroll horizontal di HP sempit, wrap rapi di tablet/desktop) */}
+        {/* Baris 1: Periode Hari Ini + Kategori Layanan + View Switcher Desktop */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2.5 border-b border-gray-100 dark:border-slate-800/80">
+          <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setTodayOnly((prev) => !prev);
+                setCurrentPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
+                todayOnly
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                  : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
+              }`}
+              title="Filter hanya tiket yang dibuat hari ini (WITA)"
+            >
+              <Calendar className="h-3.5 w-3.5" />
+              <span>{todayOnly ? 'Hari Ini: Aktif' : 'Tiket Hari Ini'}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                  todayOnly
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
+                }`}
+              >
+                {todayTicketsCount}
+              </span>
+            </button>
+
+            <span className="hidden sm:inline-block h-5 w-px bg-gray-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+
+            {(
+              [
+                {
+                  key: 'all' as CategoryFilter,
+                  label: 'Semua Kategori',
+                  icon: LayoutGrid,
+                  activeCls: 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-100',
+                  badgeCls: 'bg-slate-700 dark:bg-slate-300 text-white dark:text-slate-900',
+                },
+                {
+                  key: 'gangguan' as CategoryFilter,
+                  label: 'Gangguan',
+                  icon: Wifi,
+                  activeCls: 'bg-sky-600 text-white border-sky-600',
+                  badgeCls: 'bg-sky-700 text-white',
+                },
+                {
+                  key: 'ubah_data' as CategoryFilter,
+                  label: 'Ubah Data',
+                  icon: UserCog,
+                  activeCls: 'bg-indigo-600 text-white border-indigo-600',
+                  badgeCls: 'bg-indigo-700 text-white',
+                },
+                {
+                  key: 'fix_billing' as CategoryFilter,
+                  label: 'Fix Billing',
+                  icon: Receipt,
+                  activeCls: 'bg-amber-600 text-white border-amber-600',
+                  badgeCls: 'bg-amber-700 text-white',
+                },
+              ]
+            ).map((cat) => {
+              const Icon = cat.icon;
+              const isActive = categoryFilter === cat.key;
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter(cat.key);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
+                    isActive
+                      ? `${cat.activeCls} shadow-xs`
+                      : 'bg-gray-50 dark:bg-slate-800/80 text-gray-600 dark:text-slate-300 border-gray-200/80 dark:border-slate-700/80 hover:bg-gray-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{cat.label}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                      isActive
+                        ? cat.badgeCls
+                        : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {categoryCounts[cat.key]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Toggle View Mode Desktop/Tablet */}
+          <div className="hidden lg:flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0 self-end lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setViewMode('card')}
+              className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                viewMode === 'card'
+                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                  : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+              }`}
+              title="Tampilan Kartu Lengkap (Besar & Lega)"
+            >
+              <LayoutGrid className="h-4 w-4" />
+              <span>Kartu Lengkap</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                viewMode === 'list'
+                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                  : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
+              }`}
+              title="Tampilan Menu List"
+            >
+              <ListIcon className="h-4 w-4" />
+              <span>Menu List</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Baris 2: Status Tabs (scroll horizontal di HP sempit, wrap rapi di tablet/desktop) */}
         <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-2.5 border-b border-gray-100 dark:border-slate-800/80">
           {statusTabs.map((tab) => {
             const count =
@@ -843,37 +1174,85 @@ export default function TicketingDashboardPage() {
           })}
         </div>
 
-        {/* Baris 2: Filter Hari Ini, Search Bar & View Switcher */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-          <div className="flex items-center justify-between sm:justify-start gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setTodayOnly((prev) => !prev);
+        {/* Baris 3: Search Bar, Status Forward ke User & View Switcher Mobile/Tablet */}
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2">
+          <div className="relative flex-1 md:max-w-md">
+            <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 border shrink-0 cursor-pointer ${
-                todayOnly
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                  : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
-              }`}
-              title="Filter hanya tiket yang dibuat hari ini (WITA)"
-            >
-              <Calendar className="h-3.5 w-3.5" />
-              <span>{todayOnly ? 'Filter: Hari Ini (Aktif)' : 'Tiket Hari Ini'}</span>
-              <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                  todayOnly
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200'
-                }`}
+              placeholder="Cari nama, ID, no tiket, HP, pembuat, keluhan..."
+              className="w-full pl-9 pr-8 py-2 sm:py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setCurrentPage(1);
+                }}
+                aria-label="Hapus kata kunci pencarian"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 hover:bg-gray-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
               >
-                {todayTicketsCount}
-              </span>
-            </button>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
 
-            {/* Toggle View Mode Mobile (tampil di sebelah Tiket Hari Ini pada HP agar Search tetap lebar penuh) */}
-            <div className="flex sm:hidden items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
+          <div className="flex items-center justify-between md:justify-end gap-2 flex-wrap">
+            {/* Filter Status Forward ke User */}
+            <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
+              <span className="hidden sm:inline-flex items-center gap-1 pl-2 pr-1 text-[10px] font-bold uppercase tracking-wide text-gray-400 dark:text-slate-500">
+                <Send className="h-3 w-3" />
+                Forward:
+              </span>
+              {(
+                [
+                  { key: 'all' as ForwardFilter, label: 'Semua' },
+                  { key: 'pending_forward' as ForwardFilter, label: 'Belum Forward' },
+                  { key: 'forwarded' as ForwardFilter, label: 'Sudah Forward' },
+                ]
+              ).map((fw) => (
+                <button
+                  key={fw.key}
+                  type="button"
+                  onClick={() => {
+                    setForwardFilter(fw.key);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition cursor-pointer ${
+                    forwardFilter === fw.key
+                      ? fw.key === 'forwarded'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : fw.key === 'pending_forward'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'bg-white dark:bg-slate-900 text-gray-900 dark:text-slate-100 shadow-xs'
+                      : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {fw.label}
+                </button>
+              ))}
+            </div>
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-800/70 flex items-center gap-1 transition shrink-0 cursor-pointer"
+                title="Kembalikan semua filter & pencarian ke awal"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            )}
+
+            {/* Toggle View Mode Mobile & Tablet */}
+            <div className="flex lg:hidden items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('card')}
@@ -900,53 +1279,45 @@ export default function TicketingDashboardPage() {
               </button>
             </div>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2 flex-1 sm:justify-end">
-            <div className="relative flex-1 sm:max-w-xs md:max-w-sm">
-              <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Cari nama, ID, tiket, pembuat..."
-                className="w-full pl-9 pr-3 py-2 sm:py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            {/* Toggle View Mode Desktop/Tablet */}
-            <div className="hidden sm:flex items-center gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode('card')}
-                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                  viewMode === 'card'
-                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
-                }`}
-                title="Tampilan Kartu Lengkap (Besar & Lega)"
-              >
-                <LayoutGrid className="h-4 w-4" />
-                <span className="hidden md:inline">Kartu Lengkap</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                  viewMode === 'list'
-                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                    : 'text-gray-500 hover:text-gray-700 dark:text-slate-400'
-                }`}
-                title="Tampilan Menu List"
-              >
-                <ListIcon className="h-4 w-4" />
-                <span className="hidden md:inline">Menu List</span>
-              </button>
+        {/* Ringkasan filter aktif agar mudah dipahami kombinasi filter yang sedang berjalan */}
+        {hasActiveFilter && (
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-gray-200 dark:border-slate-800 text-[11px] text-gray-500 dark:text-slate-400 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span>Menampilkan <strong className="text-gray-800 dark:text-slate-200">{filteredTickets.length}</strong> tiket</span>
+              {todayOnly && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800/70">
+                  Hari Ini ({todayWitaKey})
+                </span>
+              )}
+              {categoryFilter !== 'all' && (
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold border border-indigo-200 dark:border-indigo-800/70">
+                  {categoryFilter === 'gangguan'
+                    ? 'Gangguan'
+                    : categoryFilter === 'ubah_data'
+                    ? 'Ubah Data'
+                    : 'Fix Billing'}
+                </span>
+              )}
+              {statusFilter !== 'all' && (
+                <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold border border-blue-200 dark:border-blue-800/70">
+                  {statusTabs.find((s) => s.key === statusFilter)?.label || statusFilter}
+                </span>
+              )}
+              {forwardFilter !== 'all' && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold border border-amber-200 dark:border-amber-800/70">
+                  {forwardFilter === 'forwarded' ? 'Sudah Forward' : 'Belum Forward'}
+                </span>
+              )}
+              {searchQuery.trim() && (
+                <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold border border-slate-200 dark:border-slate-700">
+                  Cari: &ldquo;{searchQuery.trim()}&rdquo;
+                </span>
+              )}
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Ticket Cards Grid / List */}
@@ -973,20 +1344,32 @@ export default function TicketingDashboardPage() {
                   : 'Belum ada tiket keluhan di kategori ini.'}
               </p>
             </div>
-            {canCreateTicket ? (
-              <button
-                type="button"
-                onClick={() => setIsNewTicketModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
-              >
-                <TicketIcon className="h-3.5 w-3.5" />
-                <span>Buat Tiket Baru Sekarang</span>
-              </button>
-            ) : (
-              <p className="text-[11px] text-gray-400 dark:text-slate-500">
-                Pembuatan tiket gangguan hanya diizinkan untuk akun dengan <strong>Role Tiket</strong>.
-              </p>
-            )}
+            <div className="flex items-center justify-center gap-2 flex-wrap">
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Semua Filter</span>
+                </button>
+              )}
+              {canCreateTicket ? (
+                <button
+                  type="button"
+                  onClick={() => setIsNewTicketModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
+                >
+                  <TicketIcon className="h-3.5 w-3.5" />
+                  <span>Buat Tiket Baru Sekarang</span>
+                </button>
+              ) : (
+                <p className="text-[11px] text-gray-400 dark:text-slate-500">
+                  Pembuatan tiket gangguan hanya diizinkan untuk akun dengan <strong>Role Tiket</strong>.
+                </p>
+              )}
+            </div>
           </div>
         ) : viewMode === 'card' ? (
           /* ========================================================================= */
@@ -1768,7 +2151,11 @@ export default function TicketingDashboardPage() {
         onClose={() => {
           setIsNewTicketModalOpen(false);
           if (typeof window !== 'undefined' && (window.location.search.includes('create') || window.location.search.includes('new'))) {
-            window.history.replaceState(null, '', window.location.pathname);
+            const p = new URLSearchParams(window.location.search);
+            p.delete('create');
+            p.delete('new');
+            const qs = p.toString();
+            window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
           }
         }}
         currentUser={currentUser}
