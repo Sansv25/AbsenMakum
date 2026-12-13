@@ -20,6 +20,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { showAlert } from '@/lib/swal';
+import { GoogleDriveBackupCard } from '@/components/backup/google-drive-backup-card';
 
 interface MonitoringViewProps {
   initialStats: StorageStats;
@@ -491,6 +492,8 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
           )}
         </div>
       )}
+      {/* GOOGLE DRIVE BACKUP VIA GOOGLE APPS SCRIPT */}
+      <GoogleDriveBackupCard />
     </div>
   );
 }

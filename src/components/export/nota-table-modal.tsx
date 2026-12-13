@@ -14,6 +14,7 @@ import {
   Briefcase,
   GraduationCap,
   FileText,
+  CloudUpload,
 } from 'lucide-react';
 import {
   generateAttendancePdf,
@@ -430,7 +431,7 @@ export function NotaTableModal({
     }
   }
 
-  async function handleGeneratePdf() {
+  async function handleGeneratePdf(backupToDrive = false) {
     setErrorMsg(null);
     setGenerating(true);
     setProgressMsg('Menyiapkan dokumen Nota & PDF Piket...');
@@ -446,20 +447,50 @@ export function NotaTableModal({
     };
 
     try {
-      await generateAttendancePdf(
+      const { blob, filename } = await generateAttendancePdf(
         attendances,
         startDate,
         endDate,
         (current, total, msg) => {
-          const percent = 15 + Math.round((current / total) * 80);
+          const percent = 15 + Math.round((current / total) * (backupToDrive ? 65 : 80));
           setProgressPercent(percent);
           setProgressMsg(msg);
         },
         notaConfig
       );
 
-      setProgressPercent(100);
-      setProgressMsg('Dokumen PDF berhasil diunduh!');
+      if (backupToDrive) {
+        setProgressPercent(85);
+        setProgressMsg('Mengunggah PDF ke Google Drive...');
+        const form = new FormData();
+        form.set('file', blob, filename);
+        form.set('filename', filename);
+        form.set('subFolderName', `Absen Piket/${startDate.slice(0, 7)}`);
+
+        const uploadRes = await fetch('/api/backup/google-drive', {
+          method: 'POST',
+          body: form,
+        });
+        const uploadJson = await uploadRes.json().catch(() => ({}));
+        if (!uploadRes.ok || !uploadJson.success) {
+          throw new Error(
+            uploadJson.error ||
+              'PDF berhasil diunduh ke perangkat, tetapi gagal backup ke Google Drive. Cek pengaturan Drive di Pengaturan -> Monitoring.'
+          );
+        }
+
+        setProgressPercent(100);
+        setProgressMsg('PDF diunduh & berhasil dibackup ke Google Drive!');
+        await showAlert(
+          'Berhasil Backup ke Google Drive!',
+          `File ${uploadJson.fileName || filename} berhasil tersimpan di Google Drive Anda.`,
+          'success'
+        );
+      } else {
+        setProgressPercent(100);
+        setProgressMsg('Dokumen PDF berhasil diunduh!');
+      }
+
       onSuccess();
       onClose();
     } catch (err: unknown) {
@@ -958,7 +989,7 @@ export function NotaTableModal({
             Total Gabungan: <strong className="text-gray-800 dark:text-slate-200">Rp {formatNominalDisplay(magangTotal + freelanceTotal) || '0'}</strong> • Urutan PDF: Tabel &amp; Foto Magang, lalu Tabel &amp; Foto Freelance (grid ringkas).
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={generating}
@@ -970,18 +1001,37 @@ export function NotaTableModal({
             <button
               type="button"
               disabled={generating}
-              onClick={handleGeneratePdf}
-              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm min-h-[42px] cursor-pointer"
+              onClick={() => handleGeneratePdf(false)}
+              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm min-h-[42px] cursor-pointer"
             >
               {generating ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Membuat PDF...</span>
+                  <span>Memproses PDF...</span>
                 </>
               ) : (
                 <>
                   <FileDown className="h-4 w-4" />
-                  <span>Buat &amp; Download PDF</span>
+                  <span>Download PDF</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => handleGeneratePdf(true)}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm min-h-[42px] cursor-pointer"
+              title="Download PDF sekaligus upload otomatis ke folder Google Drive via Google Apps Script"
+            >
+              {generating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Proses...</span>
+                </>
+              ) : (
+                <>
+                  <CloudUpload className="h-4 w-4" />
+                  <span>Download + Backup Drive</span>
                 </>
               )}
             </button>

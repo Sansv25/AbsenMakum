@@ -1,10 +1,11 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { fetchExportData } from './actions';
 import type { PdfAttendanceItem } from '@/lib/pdf';
 import { NotaTableModal } from '@/components/export/nota-table-modal';
-import { FileDown, Loader2, AlertCircle, CheckCircle, Clock } from 'lucide-react';
+import { FileDown, Loader2, AlertCircle, CheckCircle, Clock, CloudUpload } from 'lucide-react';
 
 interface ExportFormProps {
   defaultStartDate: string;
@@ -193,6 +194,21 @@ export function ExportForm({ defaultStartDate, defaultEndDate }: ExportFormProps
           </>
         )}
       </button>
+
+      <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 flex items-center justify-between gap-3 text-xs">
+        <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+          <CloudUpload className="h-4 w-4 shrink-0" />
+          <span>
+            PDF dokumentasi foto absen juga bisa langsung di-backup ke <strong>Google Drive</strong> (via Google Apps Script).
+          </span>
+        </span>
+        <Link
+          href="/pengaturan/monitoring#drive-backup"
+          className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline whitespace-nowrap"
+        >
+          Atur Drive &rarr;
+        </Link>
+      </div>
     </form>
 
     <NotaTableModal

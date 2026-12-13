@@ -892,8 +892,9 @@ export async function generateAttendancePdf(
   startDate: string,
   endDate: string,
   onProgress?: ProgressCallback,
-  notaConfig?: NotaPdfConfig
-): Promise<void> {
+  notaConfig?: NotaPdfConfig,
+  options?: { skipDownload?: boolean }
+): Promise<{ blob: Blob; filename: string }> {
   const hasNota = Boolean(notaConfig);
   const doc = new jsPDF({
     orientation: hasNota ? 'landscape' : 'portrait',
@@ -1088,7 +1089,11 @@ export async function generateAttendancePdf(
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
   const filename = `${safeTitle || 'absensi-piket'}_${startDate}_sd_${endDate}.pdf`;
-  doc.save(filename);
+  const blob = doc.output('blob');
+  if (!options?.skipDownload) {
+    doc.save(filename);
+  }
+  return { blob, filename };
 }
 
 export async function generateSingleFormPdf(

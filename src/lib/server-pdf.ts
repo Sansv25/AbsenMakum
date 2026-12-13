@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { Attendance, Attachment, Holiday } from '@/lib/supabase/types';
 import type { DailyAttendanceRecapResult } from '@/lib/data/daily-attendance-recap';
+import type { PdfAttendanceItem } from '@/lib/pdf';
 
 export interface RecapPdfOptions {
   periodTitle: string; // e.g. "Mingguan (03 Nov 2026 - 09 Nov 2026)"
@@ -547,6 +548,442 @@ export function generateDailyAttendancePdf(options: {
     doc.setLineWidth(0.3);
     doc.line(MARGIN, PAGE_HEIGHT - 10, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 10);
     doc.text(`Dicetak Otomatis Sistem Absensi ICONNET • ${printTimeStr} WITA`, MARGIN, PAGE_HEIGHT - 6.5);
+    doc.text(`Halaman ${i} dari ${totalPages}`, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 6.5, { align: 'right' });
+  }
+
+  return Buffer.from(doc.output('arraybuffer'));
+}
+
+async function fetchJpegImageForPdf(url: string): Promise<{ bytes: Uint8Array; format: 'JPEG' | 'PNG' } | null> {
+  if (!url) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const arr = await res.arrayBuffer();
+    if (arr.byteLength === 0) return null;
+    const bytes = new Uint8Array(arr);
+    // Deteksi signature PNG (89 50 4E 47) atau JPEG (FF D8)
+    const isPng =
+      contentType.includes('png') ||
+      (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47);
+    const isJpeg =
+      contentType.includes('jpeg') ||
+      contentType.includes('jpg') ||
+      (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8);
+
+    if (!isPng && !isJpeg) return null;
+    return { bytes, format: isPng ? 'PNG' : 'JPEG' };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchImagesInBatches<T extends { url: string }>(
+  items: T[],
+  batchSize = 4
+): Promise<Map<string, { bytes: Uint8Array; format: 'JPEG' | 'PNG' } | null>> {
+  const map = new Map<string, { bytes: Uint8Array; format: 'JPEG' | 'PNG' } | null>();
+  const uniqueUrls = Array.from(new Set(items.map((i) => i.url).filter(Boolean)));
+  for (let i = 0; i < uniqueUrls.length; i += batchSize) {
+    const slice = uniqueUrls.slice(i, i + batchSize);
+    const fetched = await Promise.all(slice.map((u) => fetchJpegImageForPdf(u)));
+    slice.forEach((u, idx) => {
+      map.set(u, fetched[idx]);
+    });
+  }
+  return map;
+}
+
+/**
+ * Generator PDF server-side untuk Backup Foto Absen Harian ke Google Drive
+ */
+export async function generateDailyPhotoBackupPdf(options: {
+  workDate: string;
+  dateFormatted: string;
+  recap: DailyAttendanceRecapResult;
+}): Promise<Buffer> {
+  const { workDate, dateFormatted, recap } = options;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const PAGE_WIDTH = 210;
+  const PAGE_HEIGHT = 297;
+  const MARGIN = 14;
+  const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
+
+  function drawHeader(yStart: number) {
+    doc.setFillColor(0, 59, 112);
+    doc.rect(MARGIN, yStart, CONTENT_WIDTH, 2.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('PT INDONESIA COMNETS PLUS (PLN ICON PLUS)', MARGIN, yStart + 8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Backup Foto & Rekapan Absensi Harian Anak Magang', MARGIN, yStart + 13);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(0, 59, 112);
+    doc.text('DOKUMENTASI FOTO ABSEN HARIAN', MARGIN, yStart + 21);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Tanggal: ${dateFormatted} (${workDate})`, MARGIN, yStart + 26);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.line(MARGIN, yStart + 29, MARGIN + CONTENT_WIDTH, yStart + 29);
+    return yStart + 34;
+  }
+
+  let curY = drawHeader(MARGIN);
+
+  // Summary bar
+  const cardW = (CONTENT_WIDTH - 6) / 3;
+  const cardH = 14;
+  const cards = [
+    { label: 'Total Magang', val: `${recap.totalInterns} orang`, color: [29, 78, 216] },
+    { label: `Hadir (${recap.persentaseHadir}%)`, val: `${recap.totalHadir} orang`, color: [21, 128, 61] },
+    { label: 'Tidak Hadir', val: `${recap.totalTidakHadir} orang`, color: [190, 18, 60] },
+  ];
+  cards.forEach((c, idx) => {
+    const cx = MARGIN + idx * (cardW + 3);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(cx, curY, cardW, cardH, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(c.label, cx + 3.5, curY + 4.8);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    doc.setTextColor(c.color[0], c.color[1], c.color[2]);
+    doc.text(c.val, cx + 3.5, curY + 11.2);
+  });
+  curY += cardH + 7;
+
+  const hadirList = recap.records.filter((r) => r.isHadir);
+  const tidakHadirList = recap.records.filter((r) => !r.isHadir);
+
+  // Daftar ringkas hadir & tidak hadir
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(21, 128, 61);
+  doc.text(`Daftar Hadir (${hadirList.length})`, MARGIN, curY);
+  curY += 4.5;
+
+  hadirList.forEach((rec, idx) => {
+    if (curY > PAGE_HEIGHT - 20) {
+      doc.addPage();
+      curY = drawHeader(MARGIN);
+    }
+    const timeStr = rec.attendanceTime
+      ? rec.attendanceTime.includes('WITA')
+        ? rec.attendanceTime
+        : `${rec.attendanceTime} WITA`
+      : '-';
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `${idx + 1}. ${rec.user.full_name || '-'}  •  ${timeStr}  (${rec.methodLabel || 'Absen Foto'})`,
+      MARGIN + 2,
+      curY
+    );
+    curY += 4.2;
+  });
+
+  if (tidakHadirList.length > 0) {
+    curY += 3;
+    if (curY > PAGE_HEIGHT - 25) {
+      doc.addPage();
+      curY = drawHeader(MARGIN);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(190, 18, 60);
+    doc.text(`Belum / Tidak Hadir (${tidakHadirList.length})`, MARGIN, curY);
+    curY += 4.5;
+    tidakHadirList.forEach((rec, idx) => {
+      if (curY > PAGE_HEIGHT - 20) {
+        doc.addPage();
+        curY = drawHeader(MARGIN);
+      }
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(127, 29, 29);
+      doc.text(`${idx + 1}. ${rec.user.full_name || '-'}`, MARGIN + 2, curY);
+      curY += 4.2;
+    });
+  }
+
+  // Ambil foto bukti unik untuk yang hadir & punya photoUrl
+  const photoRecords = hadirList.filter((r) => Boolean(r.photoUrl));
+  if (photoRecords.length > 0) {
+    const imgMap = await fetchImagesInBatches(
+      photoRecords.map((r) => ({ url: r.photoUrl! })),
+      4
+    );
+
+    curY += 6;
+    if (curY > PAGE_HEIGHT - 85) {
+      doc.addPage();
+      curY = drawHeader(MARGIN);
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(0, 59, 112);
+    doc.text(`Lampiran Foto Bukti Kehadiran (${photoRecords.length} foto)`, MARGIN, curY);
+    curY += 5;
+
+    const colGap = 6;
+    const colW = (CONTENT_WIDTH - colGap) / 2;
+    const imgH = 56;
+    const boxH = imgH + 14;
+
+    for (let i = 0; i < photoRecords.length; i += 2) {
+      if (curY + boxH > PAGE_HEIGHT - 16) {
+        doc.addPage();
+        curY = drawHeader(MARGIN);
+      }
+
+      for (let col = 0; col < 2; col++) {
+        const rec = photoRecords[i + col];
+        if (!rec) continue;
+
+        const bx = MARGIN + col * (colW + colGap);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(bx, curY, colW, boxH, 2, 2, 'FD');
+
+        const loaded = rec.photoUrl ? imgMap.get(rec.photoUrl) : null;
+        if (loaded) {
+          try {
+            doc.addImage(loaded.bytes, loaded.format, bx + 2, curY + 2, colW - 4, imgH);
+          } catch {
+            doc.setFont('helvetica', 'italic');
+            doc.setFontSize(7.5);
+            doc.setTextColor(148, 163, 184);
+            doc.text('Foto tidak dapat dirender', bx + colW / 2, curY + imgH / 2, { align: 'center' });
+          }
+        } else {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(7.5);
+          doc.setTextColor(148, 163, 184);
+          doc.text('Foto tidak tersedia / bukan JPEG/PNG', bx + colW / 2, curY + imgH / 2, { align: 'center' });
+        }
+
+        const timeStr = rec.attendanceTime
+          ? rec.attendanceTime.includes('WITA')
+            ? rec.attendanceTime
+            : `${rec.attendanceTime} WITA`
+          : '-';
+        const capName = (rec.user.full_name || 'Magang').slice(0, 32);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(capName, bx + 3, curY + imgH + 6.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`${timeStr} • ${rec.methodLabel || 'Absen Foto'}`, bx + 3, curY + imgH + 11);
+      }
+
+      curY += boxH + 5;
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  const printTimeStr = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Makassar' });
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.line(MARGIN, PAGE_HEIGHT - 10, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 10);
+    doc.text(`Backup Foto Absen Harian ICONNET • ${printTimeStr} WITA`, MARGIN, PAGE_HEIGHT - 6.5);
+    doc.text(`Halaman ${i} dari ${totalPages}`, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 6.5, { align: 'right' });
+  }
+
+  return Buffer.from(doc.output('arraybuffer'));
+}
+
+/**
+ * Generator PDF server-side untuk Backup Foto Absen Piket ke Google Drive (dipakai cron mingguan / backup manual)
+ */
+export async function generatePiketPhotoBackupPdf(options: {
+  periodTitle: string;
+  startDate: string;
+  endDate: string;
+  items: PdfAttendanceItem[];
+}): Promise<Buffer> {
+  const { periodTitle, startDate, endDate, items } = options;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const PAGE_WIDTH = 210;
+  const PAGE_HEIGHT = 297;
+  const MARGIN = 14;
+  const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
+
+  function drawHeader(yStart: number) {
+    doc.setFillColor(0, 59, 112);
+    doc.rect(MARGIN, yStart, CONTENT_WIDTH, 2.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('PT INDONESIA COMNETS PLUS (PLN ICON PLUS)', MARGIN, yStart + 8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Arsip Dokumentasi Foto Absensi Piket ICONNET', MARGIN, yStart + 13);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12.5);
+    doc.setTextColor(0, 59, 112);
+    doc.text('BACKUP FOTO BUKTI PIKET', MARGIN, yStart + 20.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${periodTitle} (${startDate} s/d ${endDate})`, MARGIN, yStart + 25.5);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.line(MARGIN, yStart + 28.5, MARGIN + CONTENT_WIDTH, yStart + 28.5);
+    return yStart + 33.5;
+  }
+
+  // Kumpulkan semua URL foto piket untuk batch download
+  const allUrls: Array<{ url: string }> = [];
+  for (const item of items) {
+    if (item.mulaiUrl) allUrls.push({ url: item.mulaiUrl });
+    if (item.selesaiUrl) allUrls.push({ url: item.selesaiUrl });
+    for (const u of item.aktivitasUrls || []) allUrls.push({ url: u });
+    for (const u of item.ticketUrls || []) allUrls.push({ url: u });
+  }
+  const imgMap = await fetchImagesInBatches(allUrls, 4);
+
+  let curY = drawHeader(MARGIN);
+
+  if (items.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Tidak ada dokumentasi foto piket pada rentang tanggal ini.', MARGIN, curY + 6);
+  } else {
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      if (idx > 0 && curY > PAGE_HEIGHT - 85) {
+        doc.addPage();
+        curY = drawHeader(MARGIN);
+      }
+
+      const jobText = (item.job_type || 'marketer').toUpperCase();
+      const shiftText = item.shift_type === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)';
+      doc.setFillColor(239, 246, 255);
+      doc.setDrawColor(191, 219, 254);
+      doc.roundedRect(MARGIN, curY, CONTENT_WIDTH, 11, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(30, 64, 175);
+      doc.text(
+        `${item.work_date} • ${shiftText} • ${jobText} — ${item.author_name || 'Petugas'}`,
+        MARGIN + 3,
+        curY + 6.8
+      );
+      curY += 14;
+
+      if (item.note && item.note.trim()) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(71, 85, 105);
+        const noteLine = `Catatan: ${item.note.trim().slice(0, 110)}`;
+        doc.text(noteLine, MARGIN, curY);
+        curY += 5;
+      }
+
+      const photos: Array<{ label: string; url: string }> = [];
+      if (item.mulaiUrl) photos.push({ label: 'Mulai Kerja', url: item.mulaiUrl });
+      if (item.selesaiUrl) photos.push({ label: 'Selesai Kerja', url: item.selesaiUrl });
+      (item.aktivitasUrls || []).forEach((u, aIdx) =>
+        photos.push({ label: `Aktivitas #${aIdx + 1}`, url: u })
+      );
+      (item.ticketUrls || []).forEach((u, tIdx) =>
+        photos.push({ label: `Tiket #${tIdx + 1}`, url: u })
+      );
+
+      const colGap = 5;
+      const colW = (CONTENT_WIDTH - colGap) / 2;
+      const imgH = 48;
+      const boxH = imgH + 8;
+
+      for (let p = 0; p < photos.length; p += 2) {
+        if (curY + boxH > PAGE_HEIGHT - 16) {
+          doc.addPage();
+          curY = drawHeader(MARGIN);
+        }
+        for (let c = 0; c < 2; c++) {
+          const ph = photos[p + c];
+          if (!ph) continue;
+          const bx = MARGIN + c * (colW + colGap);
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.roundedRect(bx, curY, colW, boxH, 1.5, 1.5, 'FD');
+
+          const loaded = imgMap.get(ph.url);
+          if (loaded) {
+            try {
+              doc.addImage(loaded.bytes, loaded.format, bx + 1.5, curY + 1.5, colW - 3, imgH);
+            } catch {
+              doc.setFont('helvetica', 'italic');
+              doc.setFontSize(7);
+              doc.setTextColor(148, 163, 184);
+              doc.text('Gagal render foto', bx + colW / 2, curY + imgH / 2, { align: 'center' });
+            }
+          } else {
+            doc.setFont('helvetica', 'italic');
+            doc.setFontSize(7);
+            doc.setTextColor(148, 163, 184);
+            doc.text('Foto tidak tersedia', bx + colW / 2, curY + imgH / 2, { align: 'center' });
+          }
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(51, 65, 85);
+          doc.text(ph.label, bx + 2.5, curY + imgH + 5.5);
+        }
+        curY += boxH + 4;
+      }
+
+      curY += 4;
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  const printTimeStr = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Makassar' });
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.line(MARGIN, PAGE_HEIGHT - 10, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 10);
+    doc.text(`Backup Foto Piket ICONNET • ${printTimeStr} WITA`, MARGIN, PAGE_HEIGHT - 6.5);
     doc.text(`Halaman ${i} dari ${totalPages}`, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 6.5, { align: 'right' });
   }
 

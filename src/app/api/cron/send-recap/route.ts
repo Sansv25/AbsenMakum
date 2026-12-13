@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { resolveCronRequestClient } from '@/lib/neon/cron-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
 import { sendDailyRecapWaNow } from '@/lib/data/daily-wa-recap';
+import {
+  backupDailyAttendancePhotosToDrive,
+  backupPiketPhotosToDrive,
+  getGoogleDriveBackupSettings,
+} from '@/lib/data/drive-backup';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 
@@ -185,6 +190,69 @@ export async function GET(req: Request) {
     }
 
     if (!triggerDaily && !triggerDailyWa && !triggerWeekly && !triggerMonthly) {
+      // Tetap cek backup otomatis Google Drive jika aktif
+    }
+
+    // Backup otomatis PDF foto absen ke Google Drive (Google Apps Script) jika diaktifkan
+    let triggeredDriveBackup = false;
+    try {
+      const driveSettings = await getGoogleDriveBackupSettings(supabase);
+      if (driveSettings.webhookUrl) {
+        const currentMinutes = currentHour * 60 + wita.getMinutes();
+
+        if (
+          driveSettings.autoBackupDailyEnabled &&
+          !isDayOff &&
+          driveSettings.autoDailyLastBackupDate !== todayWitaStr
+        ) {
+          const [dHour, dMin] = (settings.dailySendTime || '18:00').split(':').map(Number);
+          if (currentMinutes >= dHour * 60 + (dMin || 0)) {
+            triggeredDriveBackup = true;
+            const driveDailyRes = await backupDailyAttendancePhotosToDrive(todayWitaStr, supabase, {
+              isScheduledAuto: true,
+              skipAuthCheck: true,
+            });
+            results.push({ type: 'drive_backup_daily', ...driveDailyRes });
+          }
+        }
+
+        if (driveSettings.autoBackupWeeklyPiketEnabled && dayOfWeek === 1) {
+          const [pHour, pMin] = (settings.sendTime || '08:00').split(':').map(Number);
+          if (currentMinutes >= pHour * 60 + (pMin || 0)) {
+            const baseDate = new Date(Date.UTC(yyyy, wita.getMonth(), wita.getDate()));
+            const prevSun = new Date(baseDate.getTime() - 1 * 86400000);
+            const prevMon = new Date(baseDate.getTime() - 7 * 86400000);
+            const lastMonStr = prevMon.toISOString().slice(0, 10);
+            const lastSunStr = prevSun.toISOString().slice(0, 10);
+            const weekKey = `${lastMonStr}_sd_${lastSunStr}`;
+
+            if (driveSettings.autoWeeklyLastBackupWeek !== weekKey) {
+              triggeredDriveBackup = true;
+              const driveWeeklyRes = await backupPiketPhotosToDrive(
+                lastMonStr,
+                lastSunStr,
+                'all_with_photos',
+                supabase,
+                {
+                  isScheduledAuto: true,
+                  weekKey,
+                  skipAuthCheck: true,
+                }
+              );
+              results.push({ type: 'drive_backup_weekly_piket', ...driveWeeklyRes });
+            }
+          }
+        }
+      }
+    } catch (driveErr: unknown) {
+      results.push({
+        type: 'drive_backup_error',
+        success: false,
+        error: driveErr instanceof Error ? driveErr.message : 'Gagal backup Google Drive',
+      });
+    }
+
+    if (!triggerDaily && !triggerDailyWa && !triggerWeekly && !triggerMonthly && !triggeredDriveBackup) {
       return NextResponse.json({
         message: 'No recap scheduled for right now. Old chat cleanup completed.',
         dayOfWeek,
