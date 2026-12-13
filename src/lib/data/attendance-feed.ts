@@ -410,3 +410,103 @@ export async function cleanupOldChatMessages(
     return { deletedCount: 0, error: msg };
   }
 }
+
+/**
+ * Menghapus file foto absen harian (absen_pagi & group_attendance) yang berumur lebih dari 14 hari
+ * dari bucket storage 'evidence', lalu mengosongkan media_paths tanpa menghapus baris kehadiran.
+ */
+export async function cleanupOldDailyPhotos(
+  retentionDays = 14,
+  customClient?: SupabaseClient | null
+): Promise<{ cleanedRows: number; removedFiles: number; error?: string }> {
+  try {
+    const supabase = customClient || (await createClient());
+
+    // Hitung tanggal batas (WITA UTC+8) = hari ini - retentionDays
+    const cutoffWitaDate = new Date(
+      Date.now() + 8 * 3600000 - retentionDays * 86400000
+    )
+      .toISOString()
+      .slice(0, 10);
+
+    const [{ data: oldFeeds, error: feedErr }, { data: oldSessions }] = await Promise.all([
+      supabase
+        .from('attendance_feed')
+        .select('id, media_paths')
+        .in('feed_type', ['absen_pagi', 'group_attendance'])
+        .lt('work_date', cutoffWitaDate),
+      supabase
+        .from('group_attendance_sessions')
+        .select('id, photo_storage_path')
+        .lt('work_date', cutoffWitaDate),
+    ]);
+
+    if (feedErr) {
+      return { cleanedRows: 0, removedFiles: 0, error: feedErr.message };
+    }
+
+    const feedRowsWithMedia = (oldFeeds ?? []).filter(
+      (r) => Array.isArray(r.media_paths) && r.media_paths.length > 0
+    );
+    const sessionRowsWithPhoto = (oldSessions ?? []).filter(
+      (s) => Boolean(s.photo_storage_path && String(s.photo_storage_path).trim())
+    );
+
+    const pathsToRemove = new Set<string>();
+    for (const r of feedRowsWithMedia) {
+      for (const p of (r.media_paths as string[]) || []) {
+        if (p && typeof p === 'string' && p.trim()) {
+          pathsToRemove.add(p.trim());
+        }
+      }
+    }
+    for (const s of sessionRowsWithPhoto) {
+      if (s.photo_storage_path) {
+        pathsToRemove.add(String(s.photo_storage_path).trim());
+      }
+    }
+
+    const allPaths = Array.from(pathsToRemove);
+    let removedFiles = 0;
+    if (allPaths.length > 0 && supabase.storage) {
+      for (let i = 0; i < allPaths.length; i += 50) {
+        const batch = allPaths.slice(i, i + 50);
+        try {
+          const { error: rmErr } = await supabase.storage.from('evidence').remove(batch);
+          if (!rmErr) {
+            removedFiles += batch.length;
+          }
+        } catch {
+          // Lanjutkan pembersihan metadata agar tidak berulang
+        }
+      }
+    }
+
+    if (feedRowsWithMedia.length > 0) {
+      const feedIds = feedRowsWithMedia.map((r) => r.id);
+      await supabase
+        .from('attendance_feed')
+        .update({ media_paths: [] })
+        .in('id', feedIds);
+    }
+
+    if (sessionRowsWithPhoto.length > 0) {
+      const sessionIds = sessionRowsWithPhoto.map((s) => s.id);
+      await supabase
+        .from('group_attendance_sessions')
+        .update({ photo_storage_path: null })
+        .in('id', sessionIds);
+    }
+
+    return {
+      cleanedRows: feedRowsWithMedia.length + sessionRowsWithPhoto.length,
+      removedFiles,
+    };
+  } catch (err: unknown) {
+    return {
+      cleanedRows: 0,
+      removedFiles: 0,
+      error: err instanceof Error ? err.message : 'Gagal membersihkan foto absen harian lama',
+    };
+  }
+}

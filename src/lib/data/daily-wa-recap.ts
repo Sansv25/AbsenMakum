@@ -4,8 +4,10 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { getDailyAttendanceRecap, type DailyAttendanceRecapResult } from '@/lib/data/daily-attendance-recap';
 import { getEmailRecapSettings } from '@/lib/data/email-recap';
 import { getPiketWaReminderSettings, isUsableWaNumber, sendFonnteWhatsApp } from '@/lib/data/piket-reminder';
+import { createSignedDailyRecapPdfUrl } from '@/lib/public-recap-link';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
+import { CANONICAL_APP_URL } from '@/lib/url';
 
 /**
  * Normalisasi input target WhatsApp Fonnte:
@@ -27,7 +29,8 @@ export function normalizeDailyWaTarget(raw: string | null | undefined): string {
  */
 export function formatDailyAttendanceWaText(
   workDate: string,
-  recap: DailyAttendanceRecapResult
+  recap: DailyAttendanceRecapResult,
+  pdfLinkUrl?: string
 ): string {
   const dateLabel = formatIndonesia(workDate);
   const hadirList = recap.records.filter((r) => r.isHadir);
@@ -67,6 +70,12 @@ export function formatDailyAttendanceWaText(
       const name = rec.user.full_name?.trim() || '-';
       lines.push(`${idx + 1}. ${name}`);
     });
+  }
+
+  if (pdfLinkUrl) {
+    lines.push('');
+    lines.push('📄 *Download / Lihat Versi PDF (tanpa login, berlaku 3 hari):*');
+    lines.push(pdfLinkUrl);
   }
 
   lines.push('');
@@ -136,7 +145,7 @@ export async function sendDailyRecapWaNow(
   forceSendOnHoliday = false,
   skipAuthCheck = false,
   customSupabaseClient?: SupabaseClient | null,
-  options?: { isTest?: boolean; isScheduledAuto?: boolean; includePdf?: boolean }
+  options?: { isTest?: boolean; isScheduledAuto?: boolean; includePdf?: boolean; baseUrl?: string }
 ): Promise<{
   success: boolean;
   message?: string;
@@ -257,7 +266,13 @@ export async function sendDailyRecapWaNow(
     return { success: false, error: recap.error };
   }
 
-  const messageText = formatDailyAttendanceWaText(workDate, recap);
+  const baseUrl =
+    options?.baseUrl ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    CANONICAL_APP_URL ||
+    'https://absen-icnt.madesanjaya255.workers.dev';
+  const pdfLinkUrl = await createSignedDailyRecapPdfUrl(workDate, baseUrl, 3);
+  const messageText = formatDailyAttendanceWaText(workDate, recap, pdfLinkUrl);
   const shouldIncludePdf =
     options?.includePdf !== undefined ? options.includePdf : Boolean(settings.dailyWaSendPdf);
 

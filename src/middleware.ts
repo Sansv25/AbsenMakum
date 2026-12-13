@@ -15,6 +15,7 @@ const PUBLIC_ROUTES = [
   '/terms',
   '/api/cron',
   '/api/fonnte/webhook',
+  '/api/public',
   '/api/schedule/reminders/bot-vcard',
 ];
 
@@ -26,6 +27,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/cron') ||
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/api/fonnte/webhook') ||
+    pathname.startsWith('/api/public') ||
     pathname.startsWith('/api/schedule/reminders/bot-vcard')
   ) {
     return NextResponse.next({ request });

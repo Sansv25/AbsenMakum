@@ -6,7 +6,7 @@ import {
   backupPiketPerShiftToDrive,
   getGoogleDriveBackupSettings,
 } from '@/lib/data/drive-backup';
-import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
+import { cleanupOldChatMessages, cleanupOldDailyPhotos } from '@/lib/data/attendance-feed';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 
 export const dynamic = 'force-dynamic';
@@ -145,8 +145,17 @@ export async function GET(req: Request) {
     }
 
     if (triggerDailyWa) {
+      const reqUrl = new URL(req.url);
+      const rawFwd = req.headers.get('x-forwarded-host');
+      const fwdHost = rawFwd ? rawFwd.split(',')[0].trim() : null;
+      const baseOrigin =
+        fwdHost && !fwdHost.includes('localhost')
+          ? `https://${fwdHost}`
+          : process.env.NEXT_PUBLIC_SITE_URL || reqUrl.origin;
+
       const waRecapRes = await sendDailyRecapWaNow(todayWitaStr, undefined, false, true, supabase, {
         isScheduledAuto: true,
+        baseUrl: baseOrigin,
       });
       results.push({ type: 'harian_wa', ...waRecapRes });
     }
@@ -164,6 +173,10 @@ export async function GET(req: Request) {
     // Pembersihan otomatis pesan obrolan (feed_type = 'chat') yang lebih lama dari 168 jam (7 hari)
     const cleanupResult = await cleanupOldChatMessages(168, supabase);
     results.push({ type: 'cleanup_chat_168h', ...cleanupResult });
+
+    // Pembersihan otomatis file foto absen harian (> 14 hari) tanpa menghapus catatan kehadiran
+    const dailyPhotoCleanupResult = await cleanupOldDailyPhotos(14, supabase);
+    results.push({ type: 'cleanup_daily_photos_14d', ...dailyPhotoCleanupResult });
 
     // Evaluasi & kirim pengingat WhatsApp (Fonnte) otomatis untuk petugas piket jadwal hari ini yang belum absen
     try {

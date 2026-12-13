@@ -1063,7 +1063,7 @@ export function RekapHarianClient({
                   className="w-full p-3 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Isi pesan otomatis mencakup ringkasan jumlah hadir, daftar nama hadir + jam, dan daftar belum hadir.
+                  Isi pesan otomatis mencakup ringkasan jumlah hadir, daftar nama hadir + jam, daftar belum hadir, serta <strong>link PDF tanpa login (berlaku 3 hari, otomatis 404 setelahnya)</strong>.
                 </p>
               </div>
 
@@ -1074,7 +1074,7 @@ export function RekapHarianClient({
                   onChange={(e) => setWaIncludePdf(e.target.checked)}
                   className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                 />
-                <span>Sertakan juga lampiran file PDF</span>
+                <span>Kirim juga file biner PDF (hanya paket Fonnte Super+)</span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">

@@ -423,7 +423,7 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
           <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800 space-y-1">
             <strong className="text-gray-900 dark:text-slate-200 block">Kapasitas Storage: 1 GB</strong>
             <p className="text-gray-600 dark:text-slate-400">
-              Cukup untuk menampung sekitar 2.500 – 4.000 foto bukti (foto otomatis dikompresi di browser ke format JPEG ~300 KB).
+              Cukup untuk menampung sekitar 2.500 – 4.000 foto bukti (foto otomatis dikompresi di browser ke format JPEG ~300 KB). File foto absen harian yang berumur &gt; 14 hari juga otomatis dibersihkan tanpa menghapus catatan jam kehadiran.
             </p>
           </div>
 

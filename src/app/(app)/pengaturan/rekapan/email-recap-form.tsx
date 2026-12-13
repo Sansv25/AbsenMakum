@@ -617,7 +617,7 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
                 </span>
               </div>
               <p className="text-[11px] text-gray-600 dark:text-slate-400 leading-relaxed">
-                Kirim daftar anak magang yang hadir (beserta jam masuk) &amp; tidak hadir langsung ke nomor WA tertentu atau grup WA pada jadwal <strong>{settings.dailySendTime || '18:00'} WITA</strong> sehingga penerima tidak perlu login web.
+                Kirim daftar anak magang yang hadir &amp; tidak hadir + <strong>link PDF tanpa login (otomatis 404 setelah 3 hari)</strong> ke nomor WA / grup pada jam <strong>{settings.dailySendTime || '18:00'} WITA</strong> (berjalan di semua paket Fonnte termasuk Free).
               </p>
             </div>
 
@@ -690,7 +690,7 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
                 onChange={(e) => handleToggleDailyWaPdf(e.target.checked)}
                 className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
               />
-              <span>Sertakan juga lampiran file PDF (selain teks daftar hadir)</span>
+              <span>Sertakan juga lampiran file biner PDF (hanya paket Fonnte Super+)</span>
             </label>
 
             <button

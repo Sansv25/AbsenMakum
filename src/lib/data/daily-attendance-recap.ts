@@ -223,12 +223,18 @@ export async function getDailyAttendanceRecap(
         const hasPhoto = Boolean(photoUrl);
         isManualAdmin = manualInfo.isManualAdmin || !hasPhoto;
         confirmedBy = manualInfo.adminName;
+        const cutoff14Str = new Date(Date.now() + 8 * 3600000 - 14 * 86400000)
+          .toISOString()
+          .slice(0, 10);
         if (manualInfo.isManualAdmin) {
           methodLabel = manualInfo.adminName
             ? `Hadir Manual • Admin (${manualInfo.adminName})`
             : 'Hadir Manual (Tanpa Foto)';
         } else if (!hasPhoto) {
-          methodLabel = 'Hadir Tanpa Foto';
+          methodLabel =
+            workDate < cutoff14Str
+              ? 'Absen Foto (Foto >14 Hari Dibersihkan)'
+              : 'Hadir Tanpa Foto';
         } else {
           methodLabel = 'Absen Foto (Selfie)';
         }
