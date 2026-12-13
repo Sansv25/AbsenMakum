@@ -86,6 +86,21 @@ function extractTicketOutcome(text: string): { type: string; value: string } | n
     return { type: 'mass_outage', value: 'Gangguan Massal di Area' };
   }
 
+  // 4b. Cek perubahan data / ubah password / email / nomor / fix billing sudah selesai diproses CS
+  const isAskingDataQuestion =
+    lower.includes('apakah sudah sesuai') ||
+    lower.includes('sudah sesuai?') ||
+    lower.includes('menyetujui perubahan') ||
+    lower.includes('konfirmasi kembali');
+  if (
+    !isAskingDataQuestion &&
+    ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:ubah|perbarui|ganti|update|sesuaikan|proses)/.test(lower) &&
+      /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan)/.test(lower)) ||
+      /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:diubah|diperbarui|diganti|terubah|diproses)/.test(lower))
+  ) {
+    return { type: 'data_updated', value: 'Perubahan Data / Billing Selesai Diproses' };
+  }
+
   // 5. Cek penutupan sepihak oleh CS
   if (
     lower.includes('chat akan kami akhiri') ||
