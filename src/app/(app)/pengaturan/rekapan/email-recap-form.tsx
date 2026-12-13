@@ -2,8 +2,14 @@
 
 import { useState } from 'react';
 import type { EmailRecapSettings } from '@/lib/data/email-recap';
-import { saveRecapSettingsAction, sendRecapNowAction, sendDailyRecapNowAction } from './actions';
+import {
+  saveRecapSettingsAction,
+  sendRecapNowAction,
+  sendDailyRecapNowAction,
+  sendDailyRecapWaNowAction,
+} from './actions';
 import { showAlert, showConfirm, showToast } from '@/lib/swal';
+import { toWhatsAppNumber, formatIndonesianPhone } from '@/lib/phone';
 import {
   Mail,
   Plus,
@@ -21,6 +27,7 @@ import {
   Info,
   GraduationCap,
   CalendarOff,
+  MessageCircle,
 } from 'lucide-react';
 
 interface EmailRecapFormProps {
@@ -31,9 +38,11 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
   const [settings, setSettings] = useState<EmailRecapSettings>(initialSettings);
   const [newEmail, setNewEmail] = useState('');
   const [newDailyEmail, setNewDailyEmail] = useState('');
+  const [newDailyWaTarget, setNewDailyWaTarget] = useState('');
   const [saving, setSaving] = useState(false);
   const [sendingTest, setSendingTest] = useState<'mingguan' | 'bulanan' | null>(null);
   const [sendingDailyTest, setSendingDailyTest] = useState(false);
+  const [sendingDailyWaTest, setSendingDailyWaTest] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
@@ -118,6 +127,65 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
     const newSettings = { ...settings, dailyRecipients: updated };
     setSettings(newSettings);
     await persistSettingsImmediately(newSettings, 'Email penerima magang dihapus.');
+  }
+
+  // Tambah target nomor WA / ID grup untuk rekapan harian
+  async function handleAddDailyWaTarget() {
+    const raw = newDailyWaTarget.trim();
+    if (!raw) return;
+
+    const normalized = raw.includes('@g.us')
+      ? raw.replace(/\s+/g, '')
+      : toWhatsAppNumber(raw);
+
+    const isValid = normalized.includes('@g.us')
+      ? /^[0-9-]+@g\.us$/.test(normalized)
+      : /^628[1-9][0-9]{7,12}$/.test(normalized);
+
+    if (!isValid) {
+      showAlert(
+        'Nomor WA Tidak Valid',
+        'Masukkan nomor WhatsApp Indonesia yang valid (contoh: 081234567890) atau ID Grup WhatsApp (...g.us).',
+        'warning'
+      );
+      return;
+    }
+
+    const currentList = settings.dailyWaTargets || [];
+    if (currentList.includes(normalized)) {
+      showAlert('Nomor Sudah Terdaftar', 'Nomor WhatsApp ini sudah ada dalam daftar target rekapan harian.', 'info');
+      return;
+    }
+
+    const newSettings = { ...settings, dailyWaTargets: [...currentList, normalized] };
+    setSettings(newSettings);
+    setNewDailyWaTarget('');
+    await persistSettingsImmediately(newSettings, 'Target WhatsApp rekapan harian tersimpan!');
+  }
+
+  async function handleRemoveDailyWaTarget(targetToRemove: string) {
+    const updated = (settings.dailyWaTargets || []).filter((t) => t !== targetToRemove);
+    const newSettings = { ...settings, dailyWaTargets: updated };
+    setSettings(newSettings);
+    await persistSettingsImmediately(newSettings, 'Target WhatsApp dihapus.');
+  }
+
+  async function handleToggleDailyWaActive(checked: boolean) {
+    const newSettings = { ...settings, dailyWaIsActive: checked };
+    setSettings(newSettings);
+    await persistSettingsImmediately(
+      newSettings,
+      checked ? 'Pengiriman otomatis rekapan harian ke WA diaktifkan!' : 'Pengiriman otomatis rekapan WA dinonaktifkan.'
+    );
+  }
+
+  async function handleToggleDailyWaPdf(checked: boolean) {
+    const newSettings = { ...settings, dailyWaSendPdf: checked };
+    setSettings(newSettings);
+    await persistSettingsImmediately(
+      newSettings,
+      checked ? 'Lampiran file PDF diaktifkan pada rekapan WA.' : 'Rekapan WA disetel kirim teks daftar kehadiran saja.'
+    );
   }
 
   // Toggle aktif/nonaktif rekapan harian magang dan langsung simpan
@@ -270,6 +338,53 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
       showAlert('Error', 'Terjadi kesalahan saat memproses pengiriman email.', 'error');
     } finally {
       setSendingDailyTest(false);
+    }
+  }
+
+  // Test kirim Rekap Absensi Harian ke WhatsApp Sekarang
+  async function handleSendDailyWaTest() {
+    const waList = settings.dailyWaTargets || [];
+    if (waList.length === 0) {
+      showAlert(
+        'Target WhatsApp Kosong',
+        'Tambahkan minimal 1 nomor WhatsApp tujuan di bawah terlebih dahulu.',
+        'warning'
+      );
+      return;
+    }
+
+    const confirmed = await showConfirm(
+      'Kirim Tes Rekap Harian ke WhatsApp?',
+      `Sistem akan mengirim rekap kehadiran anak magang hari ini (daftar hadir & tidak hadir${settings.dailyWaSendPdf ? ' + file PDF' : ''}) ke ${waList.length} tujuan WA:\n\n${waList.map((t) => (t.includes('@g.us') ? t : formatIndonesianPhone(t))).join('\n')}`,
+      'Ya, Kirim ke WA'
+    );
+    if (!confirmed) return;
+
+    setSendingDailyWaTest(true);
+    try {
+      await saveRecapSettingsAction(settings);
+      const res = await sendDailyRecapWaNowAction(undefined, waList, true, {
+        isTest: true,
+        includePdf: Boolean(settings.dailyWaSendPdf),
+      });
+      if (res.success) {
+        showAlert(
+          'Rekapan WA Terkirim!',
+          res.message || 'Rekap absensi harian berhasil dikirim ke WhatsApp target via Fonnte.',
+          'success'
+        );
+        setSettings((prev) => ({
+          ...prev,
+          dailyWaLastSentAt: new Date().toISOString(),
+          dailyWaLastStatus: res.message || 'Berhasil terkirim via Fonnte',
+        }));
+      } else {
+        showAlert('Pengiriman WA Gagal', res.error || 'Gagal mengirim ke WhatsApp via Fonnte.', 'error');
+      }
+    } catch {
+      showAlert('Error', 'Terjadi kesalahan saat mengirim rekap WhatsApp.', 'error');
+    } finally {
+      setSendingDailyWaTest(false);
     }
   }
 
@@ -487,6 +602,128 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
             </span>
           </div>
         )}
+
+        {/* Sub-bagian: Target WhatsApp Fonnte (Tanpa Perlu Login) */}
+        <div className="pt-4 mt-2 border-t border-emerald-200/70 dark:border-emerald-900/60 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <MessageCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <h4 className="text-xs sm:text-sm font-bold text-gray-900 dark:text-slate-100">
+                  Kirim Otomatis ke WhatsApp (Fonnte — Tanpa Login)
+                </h4>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                  Teks List / PDF
+                </span>
+              </div>
+              <p className="text-[11px] text-gray-600 dark:text-slate-400 leading-relaxed">
+                Kirim daftar anak magang yang hadir (beserta jam masuk) &amp; tidak hadir langsung ke nomor WA tertentu atau grup WA pada jadwal <strong>{settings.dailySendTime || '18:00'} WITA</strong> sehingga penerima tidak perlu login web.
+              </p>
+            </div>
+
+            <label className="relative inline-flex items-center cursor-pointer shrink-0" title="Aktifkan/Nonaktifkan Pengiriman Otomatis Rekapan ke WhatsApp">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.dailyWaIsActive)}
+                onChange={(e) => handleToggleDailyWaActive(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-600"></div>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newDailyWaTarget}
+              onChange={(e) => setNewDailyWaTarget(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddDailyWaTarget();
+                }
+              }}
+              placeholder="Nomor WA tujuan (mis. 081234567890) atau ID Grup WA (@g.us)..."
+              className="flex-1 px-3.5 py-2 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+            <button
+              type="button"
+              onClick={handleAddDailyWaTarget}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tambah</span>
+            </button>
+          </div>
+
+          {(settings.dailyWaTargets || []).length === 0 ? (
+            <div className="p-3 rounded-xl border border-dashed border-gray-200 dark:border-slate-700 text-center text-[11px] text-gray-400 dark:text-slate-500">
+              Belum ada nomor WhatsApp tujuan. Tambahkan nomor SPV / pembimbing di atas agar rekap harian dikirim langsung ke WA.
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {(settings.dailyWaTargets || []).map((target) => (
+                <span
+                  key={target}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800"
+                >
+                  <MessageCircle className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+                  <span>{target.includes('@g.us') ? target : formatIndonesianPhone(target)}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveDailyWaTarget(target)}
+                    className="p-0.5 rounded-full hover:bg-teal-200 dark:hover:bg-teal-800 text-teal-600 hover:text-teal-800 transition-colors ml-0.5 cursor-pointer"
+                    title="Hapus target WhatsApp ini"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-gray-700 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.dailyWaSendPdf)}
+                onChange={(e) => handleToggleDailyWaPdf(e.target.checked)}
+                className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
+              />
+              <span>Sertakan juga lampiran file PDF (selain teks daftar hadir)</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={sendingDailyWaTest}
+              onClick={handleSendDailyWaTest}
+              className="py-2 px-3.5 text-xs font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900 border border-teal-200 dark:border-teal-800 rounded-xl transition inline-flex items-center justify-center gap-1.5 shadow-2xs shrink-0 cursor-pointer"
+            >
+              {sendingDailyWaTest ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Mengirim ke WA...</span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>Kirim Tes ke WA Sekarang</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {settings.dailyWaLastSentAt && (
+            <div className="p-2.5 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-100 dark:border-teal-900/60 text-[11px] text-gray-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-1">
+              <span>
+                Terakhir kirim ke WA: <strong>{new Date(settings.dailyWaLastSentAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA</strong>
+              </span>
+              <span className="text-teal-700 dark:text-teal-300 font-semibold truncate max-w-[260px]">
+                {settings.dailyWaLastStatus || 'Berhasil'}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* ============================================================== */}

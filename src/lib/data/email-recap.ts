@@ -28,6 +28,15 @@ export interface EmailRecapSettings {
   dailyLastStatus?: string | null;
   dailyAutoLastSentDate?: string | null;
   dailyLastAttemptAt?: string | null;
+
+  // Target WhatsApp Fonnte untuk Rekapan Harian (tanpa login)
+  dailyWaTargets: string[];
+  dailyWaIsActive: boolean;
+  dailyWaSendPdf: boolean;
+  dailyWaLastSentAt?: string | null;
+  dailyWaLastStatus?: string | null;
+  dailyWaAutoLastSentDate?: string | null;
+  dailyWaLastAttemptAt?: string | null;
 }
 
 const DEFAULT_FALLBACK_BREVO_KEY = process.env.BREVO_API_KEY || '';
@@ -57,6 +66,13 @@ const DEFAULT_SETTINGS: EmailRecapSettings = {
   dailyLastStatus: null,
   dailyAutoLastSentDate: null,
   dailyLastAttemptAt: null,
+  dailyWaTargets: [],
+  dailyWaIsActive: false,
+  dailyWaSendPdf: false,
+  dailyWaLastSentAt: null,
+  dailyWaLastStatus: null,
+  dailyWaAutoLastSentDate: null,
+  dailyWaLastAttemptAt: null,
 };
 
 export async function getEmailRecapSettings(customClient?: SupabaseClient | null): Promise<EmailRecapSettings> {
@@ -81,6 +97,13 @@ export async function getEmailRecapSettings(customClient?: SupabaseClient | null
       dailyLastStatus?: string | null;
       dailyAutoLastSentDate?: string | null;
       dailyLastAttemptAt?: string | null;
+      dailyWaTargets?: string[];
+      dailyWaIsActive?: boolean;
+      dailyWaSendPdf?: boolean;
+      dailyWaLastSentAt?: string | null;
+      dailyWaLastStatus?: string | null;
+      dailyWaAutoLastSentDate?: string | null;
+      dailyWaLastAttemptAt?: string | null;
     } | null = null;
 
     try {
@@ -102,6 +125,17 @@ export async function getEmailRecapSettings(customClient?: SupabaseClient | null
             typeof val.dailyAutoLastSentDate === 'string' ? val.dailyAutoLastSentDate : null,
           dailyLastAttemptAt:
             typeof val.dailyLastAttemptAt === 'string' ? val.dailyLastAttemptAt : null,
+          dailyWaTargets: Array.isArray(val.dailyWaTargets)
+            ? (val.dailyWaTargets as string[]).map((s) => String(s || '').trim()).filter(Boolean)
+            : [],
+          dailyWaIsActive: typeof val.dailyWaIsActive === 'boolean' ? val.dailyWaIsActive : false,
+          dailyWaSendPdf: typeof val.dailyWaSendPdf === 'boolean' ? val.dailyWaSendPdf : false,
+          dailyWaLastSentAt: typeof val.dailyWaLastSentAt === 'string' ? val.dailyWaLastSentAt : null,
+          dailyWaLastStatus: typeof val.dailyWaLastStatus === 'string' ? val.dailyWaLastStatus : null,
+          dailyWaAutoLastSentDate:
+            typeof val.dailyWaAutoLastSentDate === 'string' ? val.dailyWaAutoLastSentDate : null,
+          dailyWaLastAttemptAt:
+            typeof val.dailyWaLastAttemptAt === 'string' ? val.dailyWaLastAttemptAt : null,
         };
       }
     } catch {
@@ -127,6 +161,13 @@ export async function getEmailRecapSettings(customClient?: SupabaseClient | null
         dailyLastStatus: dailyBackup?.dailyLastStatus || null,
         dailyAutoLastSentDate: dailyBackup?.dailyAutoLastSentDate || null,
         dailyLastAttemptAt: dailyBackup?.dailyLastAttemptAt || null,
+        dailyWaTargets: dailyBackup?.dailyWaTargets || [],
+        dailyWaIsActive: dailyBackup?.dailyWaIsActive ?? false,
+        dailyWaSendPdf: dailyBackup?.dailyWaSendPdf ?? false,
+        dailyWaLastSentAt: dailyBackup?.dailyWaLastSentAt || null,
+        dailyWaLastStatus: dailyBackup?.dailyWaLastStatus || null,
+        dailyWaAutoLastSentDate: dailyBackup?.dailyWaAutoLastSentDate || null,
+        dailyWaLastAttemptAt: dailyBackup?.dailyWaLastAttemptAt || null,
       };
     }
 
@@ -177,6 +218,13 @@ export async function getEmailRecapSettings(customClient?: SupabaseClient | null
       dailyLastStatus,
       dailyAutoLastSentDate,
       dailyLastAttemptAt,
+      dailyWaTargets: dailyBackup?.dailyWaTargets || [],
+      dailyWaIsActive: dailyBackup?.dailyWaIsActive ?? false,
+      dailyWaSendPdf: dailyBackup?.dailyWaSendPdf ?? false,
+      dailyWaLastSentAt: dailyBackup?.dailyWaLastSentAt || null,
+      dailyWaLastStatus: dailyBackup?.dailyWaLastStatus || null,
+      dailyWaAutoLastSentDate: dailyBackup?.dailyWaAutoLastSentDate || null,
+      dailyWaLastAttemptAt: dailyBackup?.dailyWaLastAttemptAt || null,
     };
   } catch {
     return {
@@ -219,6 +267,13 @@ export async function saveEmailRecapSettings(
       settings.dailyIsActive !== undefined ? settings.dailyIsActive : current.dailyIsActive;
     const finalDailySendTime = settings.dailySendTime ?? current.dailySendTime;
 
+    const finalDailyWaTargets =
+      settings.dailyWaTargets !== undefined ? settings.dailyWaTargets : current.dailyWaTargets;
+    const finalDailyWaIsActive =
+      settings.dailyWaIsActive !== undefined ? settings.dailyWaIsActive : current.dailyWaIsActive;
+    const finalDailyWaSendPdf =
+      settings.dailyWaSendPdf !== undefined ? settings.dailyWaSendPdf : current.dailyWaSendPdf;
+
     // 1. Simpan selalu ke ticketing_settings agar persisten dan tidak pernah hilang saat refresh
     let backupErrorMsg: string | null = null;
     try {
@@ -234,6 +289,13 @@ export async function saveEmailRecapSettings(
             dailyLastStatus: current.dailyLastStatus || null,
             dailyAutoLastSentDate: current.dailyAutoLastSentDate || null,
             dailyLastAttemptAt: current.dailyLastAttemptAt || null,
+            dailyWaTargets: finalDailyWaTargets,
+            dailyWaIsActive: finalDailyWaIsActive,
+            dailyWaSendPdf: finalDailyWaSendPdf,
+            dailyWaLastSentAt: current.dailyWaLastSentAt || null,
+            dailyWaLastStatus: current.dailyWaLastStatus || null,
+            dailyWaAutoLastSentDate: current.dailyWaAutoLastSentDate || null,
+            dailyWaLastAttemptAt: current.dailyWaLastAttemptAt || null,
           },
           updated_at: new Date().toISOString(),
         });

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { resolveCronRequestClient } from '@/lib/neon/cron-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
+import { sendDailyRecapWaNow } from '@/lib/data/daily-wa-recap';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 
@@ -46,6 +47,7 @@ export async function GET(req: Request) {
     let triggerWeekly = false;
     let triggerMonthly = false;
     let triggerDaily = false;
+    let triggerDailyWa = false;
 
     if (forceType === 'harian') {
       triggerDaily = true;
@@ -75,6 +77,18 @@ export async function GET(req: Request) {
               `Cron: Lewati pengiriman rekapan harian karena hari ini libur (${holidayData?.name ? `Tanggal Merah: ${holidayData.name}` : 'Akhir Pekan'}).`
             );
           }
+        }
+      }
+
+      // 1b. Cek Rekapan Harian Anak Magang ke WhatsApp (Fonnte)
+      const isDailyWaAlreadySentToday = Boolean(
+        settings.dailyWaAutoLastSentDate && settings.dailyWaAutoLastSentDate === todayWitaStr
+      );
+      if (settings.dailyWaIsActive && !isDailyWaAlreadySentToday && (settings.dailyWaTargets || []).length > 0) {
+        const [targetHour, targetMin] = (settings.dailySendTime || '18:00').split(':').map(Number);
+        const targetMinutes = targetHour * 60 + (targetMin || 0);
+        if (currentMinutes >= targetMinutes && !isDayOff) {
+          triggerDailyWa = true;
         }
       }
 
@@ -126,6 +140,13 @@ export async function GET(req: Request) {
       }
     }
 
+    if (triggerDailyWa) {
+      const waRecapRes = await sendDailyRecapWaNow(todayWitaStr, undefined, false, true, supabase, {
+        isScheduledAuto: true,
+      });
+      results.push({ type: 'harian_wa', ...waRecapRes });
+    }
+
     if (triggerWeekly) {
       const res = await sendRecapEmailNow('mingguan', undefined, supabase);
       results.push({ type: 'mingguan', ...res });
@@ -163,9 +184,9 @@ export async function GET(req: Request) {
       });
     }
 
-    if (!triggerDaily && !triggerWeekly && !triggerMonthly) {
+    if (!triggerDaily && !triggerDailyWa && !triggerWeekly && !triggerMonthly) {
       return NextResponse.json({
-        message: 'No recap email scheduled for right now. Old chat cleanup completed.',
+        message: 'No recap scheduled for right now. Old chat cleanup completed.',
         dayOfWeek,
         dayOfMonth,
         currentHour,

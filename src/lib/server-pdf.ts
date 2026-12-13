@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { Attendance, Attachment, Holiday } from '@/lib/supabase/types';
+import type { DailyAttendanceRecapResult } from '@/lib/data/daily-attendance-recap';
 
 export interface RecapPdfOptions {
   periodTitle: string; // e.g. "Mingguan (03 Nov 2026 - 09 Nov 2026)"
@@ -327,5 +328,228 @@ export function generateServerRecapPdf(options: RecapPdfOptions): Buffer {
 
   const arrayBuf = doc.output('arraybuffer');
   return Buffer.from(arrayBuf);
+}
+
+export function generateDailyAttendancePdf(options: {
+  workDate: string;
+  dateFormatted: string;
+  recap: DailyAttendanceRecapResult;
+}): Buffer {
+  const { workDate, dateFormatted, recap } = options;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const PAGE_WIDTH = 210;
+  const PAGE_HEIGHT = 297;
+  const MARGIN = 14;
+  const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
+
+  function drawHeader(yStart: number) {
+    doc.setFillColor(0, 59, 112);
+    doc.rect(MARGIN, yStart, CONTENT_WIDTH, 2.5, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('PT INDONESIA COMNETS PLUS (PLN ICON PLUS)', MARGIN, yStart + 8);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('SBU Regional Bali & Nusa Tenggara • Absensi Harian Anak Magang', MARGIN, yStart + 13);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(0, 59, 112);
+    doc.text('LAPORAN REKAPITULASI ABSENSI HARIAN', MARGIN, yStart + 21);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Tanggal Laporan: ${dateFormatted} (${workDate})`, MARGIN, yStart + 26);
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.line(MARGIN, yStart + 29, MARGIN + CONTENT_WIDTH, yStart + 29);
+
+    return yStart + 34;
+  }
+
+  let curY = drawHeader(MARGIN);
+
+  // Summary cards (3 columns)
+  const cardW = (CONTENT_WIDTH - 6) / 3;
+  const cardH = 15;
+  const summaryCards = [
+    { label: 'Total Anak Magang', val: `${recap.totalInterns} orang`, color: [29, 78, 216] },
+    { label: `Hadir (${recap.persentaseHadir}%)`, val: `${recap.totalHadir} orang`, color: [21, 128, 61] },
+    { label: 'Tidak Hadir', val: `${recap.totalTidakHadir} orang`, color: [190, 18, 60] },
+  ];
+
+  summaryCards.forEach((c, idx) => {
+    const cx = MARGIN + idx * (cardW + 3);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(cx, curY, cardW, cardH, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(c.label, cx + 3.5, curY + 5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(c.color[0], c.color[1], c.color[2]);
+    doc.text(c.val, cx + 3.5, curY + 11.8);
+  });
+
+  curY += cardH + 8;
+
+  const hadirList = recap.records.filter((r) => r.isHadir);
+  const tidakHadirList = recap.records.filter((r) => !r.isHadir);
+
+  // Table 1: Hadir
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(21, 128, 61);
+  doc.text(`1. DAFTAR HADIR (${hadirList.length})`, MARGIN, curY);
+  curY += 4;
+
+  const drawHadirHeader = (y: number) => {
+    doc.setFillColor(240, 253, 244);
+    doc.rect(MARGIN, y, CONTENT_WIDTH, 6, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(22, 101, 52);
+    doc.text('No', MARGIN + 3, y + 4.2);
+    doc.text('Nama Anak Magang', MARGIN + 14, y + 4.2);
+    doc.text('Metode', MARGIN + 100, y + 4.2);
+    doc.text('Jam Masuk', MARGIN + 150, y + 4.2);
+    return y + 6;
+  };
+
+  curY = drawHadirHeader(curY);
+
+  if (hadirList.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(148, 163, 184);
+    doc.text('Belum ada anak magang yang hadir pada tanggal ini.', MARGIN + 4, curY + 5);
+    curY += 9;
+  } else {
+    hadirList.forEach((rec, idx) => {
+      if (curY > PAGE_HEIGHT - 22) {
+        doc.addPage();
+        curY = drawHeader(MARGIN);
+        curY = drawHadirHeader(curY);
+      }
+      const rowH = 5.5;
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(MARGIN, curY, CONTENT_WIDTH, rowH, 'F');
+      }
+      const nameStr = rec.user.full_name || '-';
+      const methodStr = rec.methodLabel || 'Absen Foto';
+      const timeStr = rec.attendanceTime
+        ? rec.attendanceTime.includes('WITA')
+          ? rec.attendanceTime
+          : `${rec.attendanceTime} WITA`
+        : '-';
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text(`${idx + 1}`, MARGIN + 3, curY + 3.8);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(nameStr.length > 42 ? `${nameStr.slice(0, 41)}..` : nameStr, MARGIN + 14, curY + 3.8);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(71, 85, 105);
+      doc.text(methodStr.length > 26 ? `${methodStr.slice(0, 25)}..` : methodStr, MARGIN + 100, curY + 3.8);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(21, 128, 61);
+      doc.text(timeStr, MARGIN + 150, curY + 3.8);
+      curY += rowH;
+    });
+  }
+
+  curY += 7;
+  if (curY > PAGE_HEIGHT - 30) {
+    doc.addPage();
+    curY = drawHeader(MARGIN);
+  }
+
+  // Table 2: Tidak Hadir
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(190, 18, 60);
+  doc.text(`2. TIDAK HADIR / BELUM ABSEN (${tidakHadirList.length})`, MARGIN, curY);
+  curY += 4;
+
+  const drawAbsenHeader = (y: number) => {
+    doc.setFillColor(255, 241, 242);
+    doc.rect(MARGIN, y, CONTENT_WIDTH, 6, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(159, 18, 57);
+    doc.text('No', MARGIN + 3, y + 4.2);
+    doc.text('Nama Anak Magang', MARGIN + 14, y + 4.2);
+    doc.text('Status', MARGIN + 145, y + 4.2);
+    return y + 6;
+  };
+
+  curY = drawAbsenHeader(curY);
+
+  if (tidakHadirList.length === 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(21, 128, 61);
+    doc.text('Seluruh anak magang hadir lengkap hari ini (100%).', MARGIN + 4, curY + 5);
+    curY += 9;
+  } else {
+    tidakHadirList.forEach((rec, idx) => {
+      if (curY > PAGE_HEIGHT - 22) {
+        doc.addPage();
+        curY = drawHeader(MARGIN);
+        curY = drawAbsenHeader(curY);
+      }
+      const rowH = 5.5;
+      if (idx % 2 === 1) {
+        doc.setFillColor(255, 247, 247);
+        doc.rect(MARGIN, curY, CONTENT_WIDTH, rowH, 'F');
+      }
+      const nameStr = rec.user.full_name || '-';
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(127, 29, 29);
+      doc.text(`${idx + 1}`, MARGIN + 3, curY + 3.8);
+      doc.setFont('helvetica', 'bold');
+      doc.text(nameStr.length > 55 ? `${nameStr.slice(0, 54)}..` : nameStr, MARGIN + 14, curY + 3.8);
+      doc.text('Belum Absen', MARGIN + 145, curY + 3.8);
+      curY += rowH;
+    });
+  }
+
+  // Footer
+  const totalPages = doc.getNumberOfPages();
+  const printTimeStr = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Makassar' });
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.line(MARGIN, PAGE_HEIGHT - 10, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 10);
+    doc.text(`Dicetak Otomatis Sistem Absensi ICONNET • ${printTimeStr} WITA`, MARGIN, PAGE_HEIGHT - 6.5);
+    doc.text(`Halaman ${i} dari ${totalPages}`, MARGIN + CONTENT_WIDTH, PAGE_HEIGHT - 6.5, { align: 'right' });
+  }
+
+  return Buffer.from(doc.output('arraybuffer'));
 }
 

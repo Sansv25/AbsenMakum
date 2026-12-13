@@ -76,6 +76,8 @@ export default async function RekapHarianPage({ searchParams }: RekapHarianPageP
           ? emailSettings.dailyRecipients.length
           : emailSettings.recipients.length
       }
+      waTargets={emailSettings.dailyWaTargets || []}
+      waSendPdfDefault={Boolean(emailSettings.dailyWaSendPdf)}
       isHoliday={isHoliday}
       holidayName={holidayName}
     />

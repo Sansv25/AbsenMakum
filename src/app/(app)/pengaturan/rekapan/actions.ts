@@ -7,6 +7,7 @@ import {
   sendDailyRecapEmailNow,
   type EmailRecapSettings,
 } from '@/lib/data/email-recap';
+import { sendDailyRecapWaNow } from '@/lib/data/daily-wa-recap';
 
 export async function saveRecapSettingsAction(
   settings: Partial<EmailRecapSettings>
@@ -40,6 +41,25 @@ export async function sendDailyRecapNowAction(
     false,
     null,
     { isTest }
+  );
+  revalidatePath('/pengaturan/rekapan');
+  revalidatePath('/rekap-harian');
+  return res;
+}
+
+export async function sendDailyRecapWaNowAction(
+  date?: string,
+  overrideTargets?: string[],
+  forceSendOnHoliday = false,
+  options?: { isTest?: boolean; includePdf?: boolean }
+): Promise<{ success: boolean; message?: string; error?: string; isHolidaySkipped?: boolean }> {
+  const res = await sendDailyRecapWaNow(
+    date,
+    overrideTargets,
+    forceSendOnHoliday,
+    false,
+    null,
+    options
   );
   revalidatePath('/pengaturan/rekapan');
   revalidatePath('/rekap-harian');

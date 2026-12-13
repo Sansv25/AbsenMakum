@@ -29,7 +29,8 @@ import { formatIndonesia, todayWITA } from '@/lib/dates';
 import { CANONICAL_APP_URL } from '@/lib/url';
 import { showAlert, showConfirm } from '@/lib/swal';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
-import { sendDailyRecapNowAction } from '@/app/(app)/pengaturan/rekapan/actions';
+import { sendDailyRecapNowAction, sendDailyRecapWaNowAction } from '@/app/(app)/pengaturan/rekapan/actions';
+import { formatIndonesianPhone } from '@/lib/phone';
 import {
   markManualAttendanceAction,
   updateManualAttendanceNoteAction,
@@ -51,6 +52,8 @@ interface RekapHarianClientProps {
   isMaster: boolean;
   canContactWA?: boolean;
   emailRecipientsCount: number;
+  waTargets?: string[];
+  waSendPdfDefault?: boolean;
   isHoliday?: boolean;
   holidayName?: string | null;
 }
@@ -61,6 +64,8 @@ export function RekapHarianClient({
   isMaster,
   canContactWA = false,
   emailRecipientsCount,
+  waTargets = [],
+  waSendPdfDefault = false,
   isHoliday = false,
   holidayName = null,
 }: RekapHarianClientProps) {
@@ -71,6 +76,10 @@ export function RekapHarianClient({
   const [filterTab, setFilterTab] = useState<'all' | 'hadir' | 'tidak_hadir'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sendingEmail, setSendingEmail] = useState<boolean>(false);
+  const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
+  const [waCustomInput, setWaCustomInput] = useState<string>('');
+  const [waIncludePdf, setWaIncludePdf] = useState<boolean>(waSendPdfDefault);
+  const [sendingWa, setSendingWa] = useState<boolean>(false);
 
   // Lightbox Preview Foto Bukti
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
@@ -283,6 +292,50 @@ export function RekapHarianClient({
     }
   }
 
+  async function handleSendWaSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (sendingWa) return;
+
+    const customList = waCustomInput
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const targetsToSend = customList.length > 0 ? customList : waTargets;
+    if (targetsToSend.length === 0) {
+      showAlert(
+        'Nomor WA Belum Diisi',
+        'Masukkan nomor WhatsApp tujuan (contoh: 081234567890) atau simpan nomor target di Pengaturan Rekapan.',
+        'warning'
+      );
+      return;
+    }
+
+    setSendingWa(true);
+    try {
+      const res = await sendDailyRecapWaNowAction(
+        currentDate,
+        targetsToSend,
+        true,
+        { isTest: true, includePdf: waIncludePdf }
+      );
+      if (res.success) {
+        setWaModalOpen(false);
+        showAlert(
+          'Rekapan Terkirim ke WhatsApp!',
+          res.message || 'Daftar hadir anak magang berhasil dikirim ke WhatsApp tujuan.',
+          'success'
+        );
+      } else {
+        showAlert('Pengiriman WA Gagal', res.error || 'Gagal mengirim ke WhatsApp via Fonnte.', 'error');
+      }
+    } catch {
+      showAlert('Error', 'Terjadi kesalahan jaringan saat mengirim ke WhatsApp.', 'error');
+    } finally {
+      setSendingWa(false);
+    }
+  }
+
   function openPhotoLightbox(url: string) {
     setLightboxSrc(url);
     setLightboxOpen(true);
@@ -321,6 +374,22 @@ export function RekapHarianClient({
             <Printer className="h-3.5 w-3.5" />
             <span>Cetak / PDF</span>
           </button>
+
+          {/* Tombol Kirim ke WhatsApp (Fonnte) */}
+          {isMaster && (
+            <button
+              type="button"
+              onClick={() => {
+                setWaIncludePdf(waSendPdfDefault);
+                setWaModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
+              title="Kirim Daftar Hadir & Tidak Hadir ke WhatsApp via Fonnte (Penerima tidak perlu login)"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span>Kirim ke WA</span>
+            </button>
+          )}
 
           {/* Tombol Kirim Email Rekapan */}
           {isMaster && (
@@ -920,6 +989,117 @@ export function RekapHarianClient({
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>{manualModal.mode === 'edit' ? 'Simpan Perubahan' : 'Simpan Hadir'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Kirim Rekap Harian ke WhatsApp (Fonnte) */}
+      {waModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => !sendingWa && setWaModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-teal-50/60 dark:bg-teal-950/30">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-teal-100 dark:bg-teal-900/70 text-teal-600 dark:text-teal-300">
+                  <MessageCircle className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Kirim Rekapan Harian ke WhatsApp
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {formatIndonesia(currentDate)} &bull; Penerima tidak perlu login
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sendingWa}
+                onClick={() => setWaModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendWaSubmit} className="p-5 space-y-4">
+              {waTargets.length > 0 && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    Target Tersimpan di Pengaturan ({waTargets.length}):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {waTargets.map((t) => (
+                      <span
+                        key={t}
+                        className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-teal-100/70 dark:bg-teal-900/50 text-teal-800 dark:text-teal-200"
+                      >
+                        {t.includes('@g.us') ? t : formatIndonesianPhone(t)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1.5">
+                  Nomor WA Tujuan {waTargets.length > 0 ? '(Opsional, isi jika kirim ke nomor lain)' : '(Wajib)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={waCustomInput}
+                  onChange={(e) => setWaCustomInput(e.target.value)}
+                  placeholder="Contoh: 081234567890 (bisa pisah koma/baris untuk banyak nomor atau ID grup @g.us)"
+                  className="w-full p-3 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Isi pesan otomatis mencakup ringkasan jumlah hadir, daftar nama hadir + jam, dan daftar belum hadir.
+                </p>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={waIncludePdf}
+                  onChange={(e) => setWaIncludePdf(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                />
+                <span>Sertakan juga lampiran file PDF</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={sendingWa}
+                  onClick={() => setWaModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingWa}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-50 transition shadow-xs cursor-pointer"
+                >
+                  {sendingWa ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Mengirim ke WA...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Kirim Sekarang</span>
                     </>
                   )}
                 </button>
