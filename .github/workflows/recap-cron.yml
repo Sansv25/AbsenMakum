@@ -2,9 +2,9 @@ name: Scheduled Email Recap Trigger
 
 on:
   schedule:
-    # Setiap 15 menit pada jam kerja (08:00 - 23:45 WITA = 00:00 - 15:45 UTC) hari Senin - Jumat
-    - cron: '*/15 0-15 * * 1-5'
-    # Pengiriman pagi tiap tanggal 1 / hari libur untuk rekapan mingguan & bulanan PDF (08:05 WITA = 00:05 UTC)
+    # Setiap 15 menit pada jam operasional (08:00 - 23:45 WITA = 00:00 - 15:45 UTC) setiap hari
+    - cron: '*/15 0-15 * * *'
+    # Pengiriman pagi tiap hari (08:05 WITA = 00:05 UTC)
     - cron: '5 0 * * *'
   workflow_dispatch:
 
@@ -12,9 +12,9 @@ jobs:
   trigger-recap:
     runs-on: ubuntu-latest
     steps:
-      - name: Call Vercel Recap Cron Endpoint
+      - name: Call Cloudflare Workers Recap & Piket Reminder Cron
         run: |
-          BODY=$(curl -sS -w "\nHTTP_CODE:%{http_code}" "https://www.magang-iconnet.online/api/cron/send-recap" \
+          BODY=$(curl -sS -w "\nHTTP_CODE:%{http_code}" "https://absen-icnt.madesanjaya255.workers.dev/api/cron/send-recap" \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
           echo "$BODY"
           HTTP_CODE=$(echo "$BODY" | sed -n 's/^HTTP_CODE://p')

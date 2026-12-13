@@ -615,7 +615,8 @@ export async function sendFonnteWhatsApp(params: {
   token: string;
   target: string;
   message: string;
-}): Promise<{ ok: boolean; detail: string }> {
+  delay?: string;
+}): Promise<{ ok: boolean; detail: string; messageId?: string }> {
   const token = params.token.trim();
   if (!token) {
     return { ok: false, detail: 'Token Fonnte belum diatur.' };
@@ -629,6 +630,9 @@ export async function sendFonnteWhatsApp(params: {
     body.set('target', params.target);
     body.set('message', params.message);
     body.set('countryCode', '62');
+    if (params.delay) {
+      body.set('delay', params.delay);
+    }
 
     const res = await fetch('https://api.fonnte.com/send', {
       method: 'POST',
@@ -641,19 +645,25 @@ export async function sendFonnteWhatsApp(params: {
     });
 
     const json = (await res.json().catch(() => null)) as
-      | { status?: boolean; reason?: string; detail?: string }
+      | { status?: boolean; reason?: string; detail?: string; id?: Array<string | number> }
       | null;
+
+    const messageId =
+      Array.isArray(json?.id) && json.id.length > 0 ? String(json.id[0]) : undefined;
 
     if (!res.ok || json?.status === false) {
       return {
         ok: false,
         detail: json?.reason || json?.detail || `HTTP ${res.status} dari Fonnte`,
+        messageId,
       };
     }
 
+    const baseDetail = json?.detail || 'Pesan WhatsApp masuk antrean Fonnte';
     return {
       ok: true,
-      detail: json?.detail || 'Pesan WhatsApp terkirim via Fonnte',
+      detail: messageId ? `${baseDetail} (ID: ${messageId})` : baseDetail,
+      messageId,
     };
   } catch (err: unknown) {
     return {
@@ -737,7 +747,7 @@ export async function runPiketWaReminders(
 
   const eligible = evaluation.candidates.filter((c) => {
     if (targetKeySet && !targetKeySet.has(c.key)) return false;
-    if (c.hasMulai || c.attendanceStatus !== 'belum_absen') return false;
+    if (c.hasMulai) return false;
     if (!c.waTarget) return false;
     if (!force && (!c.reminderTimeReached || c.alreadySentToday)) return false;
     return true;
@@ -769,7 +779,13 @@ export async function runPiketWaReminders(
   let sentCount = 0;
   let failedCount = 0;
 
-  for (const candidate of eligible) {
+  for (let i = 0; i < eligible.length; i++) {
+    const candidate = eligible[i];
+    if (i > 0) {
+      // Beri jeda antar request untuk menekan risiko rate-limit / Error 463 WhatsApp
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+
     const msg = formatPiketReminderMessage(
       settings.messageTemplate,
       candidate,
@@ -782,6 +798,7 @@ export async function runPiketWaReminders(
       token: effectiveToken,
       target: candidate.waTarget!,
       message: msg,
+      delay: eligible.length > 1 ? '3-8' : undefined,
     });
 
     const nowIso = new Date().toISOString();
