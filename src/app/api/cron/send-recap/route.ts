@@ -8,6 +8,7 @@ import {
 } from '@/lib/data/drive-backup';
 import { cleanupOldChatMessages, cleanupOldDailyPhotos } from '@/lib/data/attendance-feed';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
+import { resolveOriginFromHeaders } from '@/lib/url';
 
 export const dynamic = 'force-dynamic';
 
@@ -145,13 +146,7 @@ export async function GET(req: Request) {
     }
 
     if (triggerDailyWa) {
-      const reqUrl = new URL(req.url);
-      const rawFwd = req.headers.get('x-forwarded-host');
-      const fwdHost = rawFwd ? rawFwd.split(',')[0].trim() : null;
-      const baseOrigin =
-        fwdHost && !fwdHost.includes('localhost')
-          ? `https://${fwdHost}`
-          : process.env.NEXT_PUBLIC_SITE_URL || reqUrl.origin;
+      const baseOrigin = resolveOriginFromHeaders(req.headers, req.url);
 
       const waRecapRes = await sendDailyRecapWaNow(todayWitaStr, undefined, false, true, supabase, {
         isScheduledAuto: true,
@@ -180,13 +175,7 @@ export async function GET(req: Request) {
 
     // Evaluasi & kirim pengingat WhatsApp (Fonnte) otomatis untuk petugas piket jadwal hari ini yang belum absen
     try {
-      const reqUrl = new URL(req.url);
-      const rawFwd = req.headers.get('x-forwarded-host');
-      const fwdHost = rawFwd ? rawFwd.split(',')[0].trim() : null;
-      const baseOrigin =
-        fwdHost && !fwdHost.includes('localhost')
-          ? `https://${fwdHost}`
-          : process.env.NEXT_PUBLIC_SITE_URL || reqUrl.origin;
+      const baseOrigin = resolveOriginFromHeaders(req.headers, req.url);
 
       const waReminderResult = await runPiketWaReminders(supabase, {
         force: false,

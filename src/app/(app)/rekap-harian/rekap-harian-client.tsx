@@ -317,7 +317,11 @@ export function RekapHarianClient({
         currentDate,
         targetsToSend,
         true,
-        { isTest: true, includePdf: waIncludePdf }
+        {
+          isTest: true,
+          includePdf: waIncludePdf,
+          baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
+        }
       );
       if (res.success) {
         setWaModalOpen(false);

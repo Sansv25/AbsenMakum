@@ -366,6 +366,7 @@ export function EmailRecapForm({ initialSettings }: EmailRecapFormProps) {
       const res = await sendDailyRecapWaNowAction(undefined, waList, true, {
         isTest: true,
         includePdf: Boolean(settings.dailyWaSendPdf),
+        baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
       });
       if (res.success) {
         showAlert(

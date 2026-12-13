@@ -1,5 +1,6 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import {
   saveEmailRecapSettings,
@@ -8,6 +9,7 @@ import {
   type EmailRecapSettings,
 } from '@/lib/data/email-recap';
 import { sendDailyRecapWaNow } from '@/lib/data/daily-wa-recap';
+import { CANONICAL_APP_URL, pickSafePublicBaseUrl, resolveOriginFromHeaders } from '@/lib/url';
 
 export async function saveRecapSettingsAction(
   settings: Partial<EmailRecapSettings>
@@ -51,15 +53,28 @@ export async function sendDailyRecapWaNowAction(
   date?: string,
   overrideTargets?: string[],
   forceSendOnHoliday = false,
-  options?: { isTest?: boolean; includePdf?: boolean }
+  options?: { isTest?: boolean; includePdf?: boolean; baseUrl?: string }
 ): Promise<{ success: boolean; message?: string; error?: string; isHolidaySkipped?: boolean }> {
+  let baseUrl = options?.baseUrl ? pickSafePublicBaseUrl(options.baseUrl) : CANONICAL_APP_URL;
+  if (!options?.baseUrl) {
+    try {
+      const reqHeaders = await headers();
+      baseUrl = resolveOriginFromHeaders(reqHeaders);
+    } catch {
+      baseUrl = CANONICAL_APP_URL;
+    }
+  }
+
   const res = await sendDailyRecapWaNow(
     date,
     overrideTargets,
     forceSendOnHoliday,
     false,
     null,
-    options
+    {
+      ...options,
+      baseUrl,
+    }
   );
   revalidatePath('/pengaturan/rekapan');
   revalidatePath('/rekap-harian');

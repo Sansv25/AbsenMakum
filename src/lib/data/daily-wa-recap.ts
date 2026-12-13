@@ -7,7 +7,7 @@ import { getPiketWaReminderSettings, isUsableWaNumber, sendFonnteWhatsApp } from
 import { createSignedDailyRecapPdfUrl } from '@/lib/public-recap-link';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
-import { CANONICAL_APP_URL } from '@/lib/url';
+import { pickSafePublicBaseUrl } from '@/lib/url';
 
 /**
  * Normalisasi input target WhatsApp Fonnte:
@@ -266,11 +266,7 @@ export async function sendDailyRecapWaNow(
     return { success: false, error: recap.error };
   }
 
-  const baseUrl =
-    options?.baseUrl ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    CANONICAL_APP_URL ||
-    'https://absen-icnt.madesanjaya255.workers.dev';
+  const baseUrl = pickSafePublicBaseUrl(options?.baseUrl);
   const pdfLinkUrl = await createSignedDailyRecapPdfUrl(workDate, baseUrl, 3);
   const messageText = formatDailyAttendanceWaText(workDate, recap, pdfLinkUrl);
   const shouldIncludePdf =

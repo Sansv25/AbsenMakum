@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { todayWITA } from '@/lib/dates';
 import { toWhatsAppNumber } from '@/lib/phone';
+import { CANONICAL_APP_URL } from '@/lib/url';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
 import {
   MonthlyScheduleData,
@@ -838,10 +839,7 @@ export async function runPiketWaReminders(
     };
   }
 
-  const baseUrl =
-    options?.baseUrl ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    'https://absen-icnt.madesanjaya255.workers.dev';
+  const baseUrl = (options?.baseUrl || CANONICAL_APP_URL).replace(/\/+$/, '');
 
   const targetKeySet = options?.targetKeys ? new Set(options.targetKeys) : null;
 

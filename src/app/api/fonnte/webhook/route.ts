@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createNeonSqlCronClient } from '@/lib/neon/cron-client';
 import { toWhatsAppNumber } from '@/lib/phone';
+import { resolveOriginFromHeaders } from '@/lib/url';
 import {
   getPiketWaReminderSettings,
   isUsableWaNumber,
@@ -11,13 +12,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 function resolvePublicOrigin(req: NextRequest): string {
-  const url = new URL(req.url);
-  const rawForwardedHost = req.headers.get('x-forwarded-host');
-  const forwardedHost = rawForwardedHost ? rawForwardedHost.split(',')[0].trim() : null;
-  if (forwardedHost && !forwardedHost.includes('localhost')) {
-    return `https://${forwardedHost}`;
-  }
-  return process.env.NEXT_PUBLIC_SITE_URL || url.origin;
+  return resolveOriginFromHeaders(req.headers, req.url);
 }
 
 function shouldSendAutoReply(message: string, wasActivated: boolean, lastActivatedIso?: string): boolean {
