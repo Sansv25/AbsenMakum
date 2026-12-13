@@ -1295,12 +1295,17 @@ export function AttendanceChatClient({
             onClick={() => {
               setFeedType('absen_pagi');
               setShowAttachMenu(false);
+              if (!attachedFile && !isCompressing) {
+                setCameraFacingMode('user');
+                setCameraOpen(true);
+              }
             }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-medium whitespace-nowrap transition border ${
               feedType === 'absen_pagi'
                 ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 font-semibold shadow-2xs'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
+            title="Buka kamera selfie GPS Map untuk absen 1 orang"
           >
             <User className="w-3.5 h-3.5" />
             <span>Absen Sendiri</span>
