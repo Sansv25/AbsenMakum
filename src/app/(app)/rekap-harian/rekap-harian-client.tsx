@@ -26,7 +26,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
-import { CANONICAL_APP_URL } from '@/lib/url';
 import { showAlert, showConfirm } from '@/lib/swal';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import { sendDailyRecapNowAction, sendDailyRecapWaNowAction } from '@/app/(app)/pengaturan/rekapan/actions';
@@ -35,6 +34,7 @@ import {
   markManualAttendanceAction,
   updateManualAttendanceNoteAction,
   cancelManualAttendanceAction,
+  sendDailyAbsenReminderViaFonnteAction,
 } from './actions';
 import type { DailyAttendanceRecapResult, DailyAttendanceRecord } from '@/lib/data/daily-attendance-recap';
 
@@ -95,6 +95,8 @@ export function RekapHarianClient({
   const [manualNote, setManualNote] = useState<string>(MANUAL_NOTE_PRESETS[0]);
   const [savingManual, setSavingManual] = useState<boolean>(false);
   const [cancelingFeedId, setCancelingFeedId] = useState<string | null>(null);
+  const [remindingUserId, setRemindingUserId] = useState<string | null>(null);
+  const [remindedUserIds, setRemindedUserIds] = useState<Record<string, boolean>>({});
 
   function openMarkManualModal(userId: string, userName: string) {
     setManualModal({ mode: 'create', userId, userName });
@@ -177,6 +179,28 @@ export function RekapHarianClient({
       showAlert('Error', 'Terjadi kesalahan jaringan saat membatalkan kehadiran.', 'error');
     } finally {
       setCancelingFeedId(null);
+    }
+  }
+
+  async function handleRemindViaFonnte(userId: string, userName: string) {
+    if (remindingUserId) return;
+    setRemindingUserId(userId);
+    try {
+      const res = await sendDailyAbsenReminderViaFonnteAction(userId, currentDate);
+      if (res.error) {
+        showAlert('Gagal Kirim Pengingat', res.error, 'error');
+        return;
+      }
+      setRemindedUserIds((prev) => ({ ...prev, [userId]: true }));
+      showAlert(
+        'Pengingat Terkirim ✓',
+        `Pesan pengingat absen untuk ${userName} berhasil dikirim via Fonnte${res.targetPhone ? ` (${res.targetPhone})` : ''}.`,
+        'success'
+      );
+    } catch {
+      showAlert('Error', 'Terjadi kesalahan jaringan saat mengirim pesan via Fonnte.', 'error');
+    } finally {
+      setRemindingUserId(null);
     }
   }
 
@@ -864,23 +888,35 @@ export function RekapHarianClient({
                         </button>
                       )}
 
-                      {/* Tombol Hubungi WhatsApp HANYA untuk role Senior, Admin, dan Owner */}
+                      {/* Tombol Ingati Absen via Fonnte (Senior, Admin, dan Owner) */}
                       {canContactWA &&
                         (waPhone ? (
-                          <a
-                            href={`https://wa.me/${waPhone}?text=${encodeURIComponent(
-                              `Halo ${rec.user.full_name}, kami melihat Anda belum melakukan absensi harian ICONNET pada hari ini (${formatIndonesia(
-                                currentDate
-                              )}). Mohon segera melakukan absensi melalui aplikasi: ${CANONICAL_APP_URL}/absen-chat`
-                            )}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-xl text-xs font-semibold transition"
-                            title="Hubungi anak magang via WhatsApp"
+                          <button
+                            type="button"
+                            disabled={remindingUserId === rec.user.id}
+                            onClick={() => handleRemindViaFonnte(rec.user.id, rec.user.full_name)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition border disabled:opacity-60 ${
+                              remindedUserIds[rec.user.id]
+                                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-800 hover:bg-blue-100'
+                                : 'bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                            }`}
+                            title="Kirim pengingat absen harian ke WhatsApp via Fonnte"
                           >
-                            <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-                            <span>Hubungi WA</span>
-                          </a>
+                            {remindingUserId === rec.user.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : remindedUserIds[rec.user.id] ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                            ) : (
+                              <MessageCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                            )}
+                            <span>
+                              {remindingUserId === rec.user.id
+                                ? 'Mengirim...'
+                                : remindedUserIds[rec.user.id]
+                                ? 'Terkirim (Kirim Ulang)'
+                                : 'Ingati Absen'}
+                            </span>
+                          </button>
                         ) : (
                           <span className="text-xs text-rose-500 font-medium italic">
                             Belum ada nomor WA
