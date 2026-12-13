@@ -8,6 +8,7 @@ import {
   type MonthlyScheduleData,
 } from '@/lib/schedule/types';
 import {
+  appendScheduleAuditLog,
   findMemberRowInSchedule,
   getScheduleSwaps,
   isUserMatchedToMember,
@@ -39,6 +40,7 @@ export async function POST(request: Request) {
   }
 
   let body: {
+    mode?: 'direct' | 'open';
     requesterSection?: 'magang' | 'freelance';
     requesterMemberId?: string;
     requesterMemberName?: string;
@@ -56,8 +58,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
   }
 
+  const mode = body.mode === 'open' ? 'open' : 'direct';
   const requesterDate = String(body.requesterDate || '').trim();
-  const targetDate = String(body.targetDate || '').trim();
+  const targetDate = mode === 'open' ? requesterDate : String(body.targetDate || '').trim();
   const requesterSection = body.requesterSection === 'freelance' ? 'freelance' : 'magang';
   const targetSection = body.targetSection === 'freelance' ? 'freelance' : 'magang';
   const requesterMemberId = String(body.requesterMemberId || '').trim();
@@ -68,25 +71,26 @@ export async function POST(request: Request) {
 
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(requesterDate) ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(targetDate) ||
     (!requesterMemberId && !requesterMemberName) ||
-    (!targetMemberId && !targetMemberName)
+    (mode === 'direct' && (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || (!targetMemberId && !targetMemberName)))
   ) {
     return NextResponse.json(
-      { error: 'Lengkapi tanggal, nama Anda di jadwal, dan rekan/tanggal tujuan.' },
+      { error: 'Lengkapi tanggal dan nama petugas di jadwal terlebih dahulu.' },
       { status: 400 }
     );
   }
 
-  const isSelfSameCell =
-    requesterDate === targetDate &&
-    requesterMemberId === targetMemberId &&
-    requesterMemberName.toLowerCase() === targetMemberName.toLowerCase();
-  if (isSelfSameCell) {
-    return NextResponse.json(
-      { error: 'Tanggal dan petugas tujuan tidak boleh sama persis dengan asal.' },
-      { status: 400 }
-    );
+  if (mode === 'direct') {
+    const isSelfSameCell =
+      requesterDate === targetDate &&
+      requesterMemberId === targetMemberId &&
+      requesterMemberName.toLowerCase() === targetMemberName.toLowerCase();
+    if (isSelfSameCell) {
+      return NextResponse.json(
+        { error: 'Tanggal dan petugas tujuan tidak boleh sama persis dengan asal.' },
+        { status: 400 }
+      );
+    }
   }
 
   const reqMonth = requesterDate.slice(0, 7);
@@ -138,14 +142,17 @@ export async function POST(request: Request) {
     requesterMemberId,
     requesterMemberName
   );
-  const tgtMember = findMemberRowInSchedule(
-    tgtSchedule,
-    targetSection,
-    targetMemberId,
-    targetMemberName
-  );
+  const tgtMember =
+    mode === 'direct'
+      ? findMemberRowInSchedule(
+          tgtSchedule,
+          targetSection,
+          targetMemberId,
+          targetMemberName
+        )
+      : null;
 
-  if (!reqMember || !tgtMember) {
+  if (!reqMember || (mode === 'direct' && !tgtMember)) {
     return NextResponse.json(
       { error: 'Data petugas di Jadwal Piket tidak ditemukan.' },
       { status: 404 }
@@ -155,7 +162,9 @@ export async function POST(request: Request) {
   const isAdminOrOwner = profile.isOwner || profile.isAdmin;
   if (!isAdminOrOwner) {
     const reqMatch = matchScheduleMemberToProfile(reqMember, profiles, customPhones);
-    const tgtMatch = matchScheduleMemberToProfile(tgtMember, profiles, customPhones);
+    const tgtMatch = tgtMember
+      ? matchScheduleMemberToProfile(tgtMember, profiles, customPhones)
+      : { matchedUserId: null };
     const currentUserCtx = {
       userId: profile.userId,
       fullName: profile.fullName,
@@ -168,12 +177,14 @@ export async function POST(request: Request) {
       currentUserCtx,
       customPhones
     );
-    const ownsTgt = isUserMatchedToMember(
-      tgtMember,
-      tgtMatch.matchedUserId,
-      currentUserCtx,
-      customPhones
-    );
+    const ownsTgt = tgtMember
+      ? isUserMatchedToMember(
+          tgtMember,
+          tgtMatch.matchedUserId,
+          currentUserCtx,
+          customPhones
+        )
+      : false;
 
     if (!ownsReq && !ownsTgt) {
       return NextResponse.json(
@@ -187,9 +198,18 @@ export async function POST(request: Request) {
   }
 
   const reqCode = String(reqMember.cells?.[requesterDate] || '').trim().toUpperCase() || 'L';
-  const tgtCode = String(tgtMember.cells?.[targetDate] || '').trim().toUpperCase() || 'L';
+  const tgtCode = tgtMember
+    ? String(tgtMember.cells?.[targetDate] || '').trim().toUpperCase() || 'L'
+    : 'L';
 
-  if (reqCode === 'L' && tgtCode === 'L') {
+  if (mode === 'open' && reqCode === 'L') {
+    return NextResponse.json(
+      { error: 'Pilih tanggal di mana Anda memiliki shift aktif (bukan L/Libur) untuk dilepas.' },
+      { status: 400 }
+    );
+  }
+
+  if (mode === 'direct' && reqCode === 'L' && tgtCode === 'L') {
     return NextResponse.json(
       { error: 'Kedua jadwal asal dan tujuan sama-sama Libur (L). Pilih shift yang aktif.' },
       { status: 400 }
@@ -198,30 +218,36 @@ export async function POST(request: Request) {
 
   const duplicatePending = existingSwaps.find(
     (s) =>
-      s.status === 'pending' &&
+      (s.status === 'pending' || s.status === 'open') &&
       s.requesterMemberId === reqMember.id &&
       s.requesterDate === requesterDate &&
-      s.targetMemberId === tgtMember.id &&
-      s.targetDate === targetDate
+      (mode === 'open'
+        ? s.mode === 'open'
+        : s.targetMemberId === tgtMember?.id && s.targetDate === targetDate)
   );
 
   if (duplicatePending) {
     return NextResponse.json(
-      { error: 'Pengajuan tukar jadwal yang sama masih menunggu persetujuan Admin.' },
+      { error: 'Pengajuan untuk jadwal yang sama masih aktif / menunggu persetujuan.' },
       { status: 409 }
     );
   }
 
-  const tgtMatch = matchScheduleMemberToProfile(tgtMember, profiles, customPhones);
+  const tgtMatch = tgtMember
+    ? matchScheduleMemberToProfile(tgtMember, profiles, customPhones)
+    : { matchedUserId: null };
   const reqSectionActual = reqSchedule.freelanceRows.some((r) => r.id === reqMember.id)
     ? 'freelance'
     : 'magang';
-  const tgtSectionActual = tgtSchedule.freelanceRows.some((r) => r.id === tgtMember.id)
-    ? 'freelance'
-    : 'magang';
+  const tgtSectionActual = tgtMember
+    ? tgtSchedule.freelanceRows.some((r) => r.id === tgtMember.id)
+      ? 'freelance'
+      : 'magang'
+    : reqSectionActual;
 
   const newSwap: ScheduleSwapRequest = {
     id: `swap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    mode,
     requesterUserId: profile.userId,
     requesterName: profile.fullName || profile.email || reqMember.name,
     requesterSection: reqSectionActual,
@@ -230,13 +256,13 @@ export async function POST(request: Request) {
     requesterDate,
     requesterCode: reqCode,
     targetSection: tgtSectionActual,
-    targetMemberId: tgtMember.id,
-    targetMemberName: tgtMember.name,
+    targetMemberId: tgtMember ? tgtMember.id : '',
+    targetMemberName: tgtMember ? tgtMember.name : 'Mencari Pengganti',
     targetMatchedUserId: tgtMatch.matchedUserId,
     targetDate,
     targetCode: tgtCode,
     reason,
-    status: 'pending',
+    status: mode === 'open' ? 'open' : 'pending',
     createdAt: new Date().toISOString(),
   };
 
@@ -248,6 +274,19 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
+
+  await appendScheduleAuditLog(
+    {
+      actorUserId: profile.userId,
+      actorName: profile.fullName || profile.email || reqMember.name,
+      category: 'swap',
+      summary:
+        mode === 'open'
+          ? `Melepas shift ${reqMember.name} (${reqCode} pd ${requesterDate}) untuk cari pengganti terbuka`
+          : `Mengajukan tukar jadwal ${reqMember.name} (${reqCode}, ${requesterDate}) ⇄ ${tgtMember?.name} (${tgtCode}, ${targetDate})`,
+    },
+    supabase
+  );
 
   return NextResponse.json({ swap: newSwap, swaps: nextSwaps });
 }
@@ -261,7 +300,7 @@ export async function PATCH(request: Request) {
 
   let body: {
     id?: string;
-    action?: 'approve' | 'reject' | 'cancel';
+    action?: 'approve' | 'reject' | 'cancel' | 'claim_open';
     reviewNote?: string;
   };
 
@@ -275,7 +314,7 @@ export async function PATCH(request: Request) {
   const action = body.action;
   const reviewNote = String(body.reviewNote || '').trim().slice(0, 250);
 
-  if (!id || !['approve', 'reject', 'cancel'].includes(String(action))) {
+  if (!id || !['approve', 'reject', 'cancel', 'claim_open'].includes(String(action))) {
     return NextResponse.json({ error: 'Parameter aksi tidak valid.' }, { status: 400 });
   }
 
@@ -286,14 +325,123 @@ export async function PATCH(request: Request) {
   }
 
   const targetSwap = swaps[idx];
-  if (targetSwap.status !== 'pending') {
+  const isAdminOrOwner = profile.isOwner || profile.isAdmin;
+  const nowIso = new Date().toISOString();
+  const actorName = profile.fullName || profile.email || 'Petugas';
+
+  if (action === 'claim_open') {
+    if (targetSwap.status !== 'open') {
+      return NextResponse.json(
+        { error: 'Shift terbuka ini sudah diambil atau ditutup.' },
+        { status: 409 }
+      );
+    }
+
+    const reqMonth = targetSwap.requesterDate.slice(0, 7);
+    const schedKey = getScheduleSettingKey(reqMonth);
+    const [{ data: settingsRows }, { data: profilesData }] = await Promise.all([
+      supabase
+        .from('ticketing_settings')
+        .select('key, value')
+        .in('key', [schedKey, SCHEDULE_ROSTER_SETTING_KEY, PIKET_WA_REMINDER_SETTING_KEY]),
+      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
+    ]);
+
+    const settingsMap = new Map(
+      ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
+    );
+    const schedule = normalizeMonthlyScheduleRow(
+      reqMonth,
+      settingsMap.get(schedKey),
+      settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY)
+    );
+    const profiles = (profilesData ?? []) as ProfileLookupRow[];
+    const waVal = settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY) as
+      | { customPhones?: Record<string, string> }
+      | undefined;
+    const customPhones = waVal?.customPhones || {};
+
+    const allWithSec = [
+      ...schedule.magangRows.map((m) => ({ sec: 'magang' as const, m })),
+      ...schedule.freelanceRows.map((m) => ({ sec: 'freelance' as const, m })),
+    ];
+    const currentUserCtx = {
+      userId: profile.userId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+    };
+    const claimerEntry = allWithSec.find(({ m }) => {
+      const match = matchScheduleMemberToProfile(m, profiles, customPhones);
+      return isUserMatchedToMember(m, match.matchedUserId, currentUserCtx, customPhones);
+    });
+
+    if (!claimerEntry) {
+      return NextResponse.json(
+        {
+          error:
+            'Akun Anda belum terhubung ke baris petugas di Jadwal Piket. Minta Admin menghubungkan email Anda di jadwal.',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (claimerEntry.m.id === targetSwap.requesterMemberId) {
+      return NextResponse.json(
+        { error: 'Anda tidak bisa mengambil shift yang Anda lepas sendiri.' },
+        { status: 400 }
+      );
+    }
+
+    const claimerCode =
+      String(claimerEntry.m.cells?.[targetSwap.requesterDate] || '')
+        .trim()
+        .toUpperCase() || 'L';
+
+    const claimedSwap: ScheduleSwapRequest = {
+      ...targetSwap,
+      targetSection: claimerEntry.sec,
+      targetMemberId: claimerEntry.m.id,
+      targetMemberName: claimerEntry.m.name,
+      targetMatchedUserId: profile.userId,
+      targetDate: targetSwap.requesterDate,
+      targetCode: claimerCode,
+      status: 'pending',
+    };
+
+    const nextSwaps = swaps.map((s, i) => (i === idx ? claimedSwap : s));
+    const saved = await saveScheduleSwaps(nextSwaps, supabase);
+    if (!saved.success) {
+      return NextResponse.json({ error: saved.error || 'Gagal menyimpan.' }, { status: 500 });
+    }
+
+    await appendScheduleAuditLog(
+      {
+        actorUserId: profile.userId,
+        actorName,
+        category: 'swap',
+        summary: `${claimerEntry.m.name} mengambil shift terbuka milik ${targetSwap.requesterMemberName} (${targetSwap.requesterCode} pd ${targetSwap.requesterDate})`,
+      },
+      supabase
+    );
+
+    return NextResponse.json({ swap: claimedSwap, swaps: nextSwaps, updatedSchedules: [] });
+  }
+
+  if (targetSwap.status !== 'pending' && targetSwap.status !== 'open') {
     return NextResponse.json(
       { error: `Pengajuan ini sudah berstatus "${targetSwap.status}".` },
       { status: 409 }
     );
   }
 
-  const isAdminOrOwner = profile.isOwner || profile.isAdmin;
+  if (action === 'approve' && targetSwap.status === 'open') {
+    return NextResponse.json(
+      { error: 'Belum ada petugas pengganti yang mengambil shift terbuka ini.' },
+      { status: 400 }
+    );
+  }
+
   if (action === 'approve' || action === 'reject') {
     if (!isAdminOrOwner) {
       return NextResponse.json(
@@ -310,8 +458,7 @@ export async function PATCH(request: Request) {
     }
   }
 
-  const nowIso = new Date().toISOString();
-  const reviewerName = profile.fullName || profile.email || 'Admin';
+  const reviewerName = actorName;
   const updatedSchedules: MonthlyScheduleData[] = [];
 
   if (action === 'approve') {
@@ -435,6 +582,21 @@ export async function PATCH(request: Request) {
       { status: 500 }
     );
   }
+
+  await appendScheduleAuditLog(
+    {
+      actorUserId: profile.userId,
+      actorName: reviewerName,
+      category: 'swap',
+      summary:
+        action === 'approve'
+          ? `Menyetujui tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterCode}, ${targetSwap.requesterDate}) ⇄ ${targetSwap.targetMemberName} (${targetSwap.targetCode}, ${targetSwap.targetDate})`
+          : action === 'reject'
+          ? `Menolak pengajuan tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`
+          : `Membatalkan pengajuan tukar jadwal ${targetSwap.requesterMemberName} (${targetSwap.requesterDate})`,
+    },
+    supabase
+  );
 
   return NextResponse.json({
     swap: updatedSwap,

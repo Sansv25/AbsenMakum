@@ -59,12 +59,17 @@ export function AttendanceFormClient({
   const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   const [currentAttachments, setCurrentAttachments] = useState<AttachmentWithUrl[]>(attendance.attachments);
+  const [activeAttendanceId, setActiveAttendanceId] = useState<string>(attendance.id);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
 
   useEffect(() => {
     setCurrentAttachments(attendance.attachments);
   }, [attendance.attachments]);
+
+  useEffect(() => {
+    if (attendance.id) setActiveAttendanceId(attendance.id);
+  }, [attendance.id]);
 
   const mulaiAttachment = currentAttachments.find((a) => a.kind === 'mulai') ?? null;
   const selesaiAttachment = currentAttachments.find((a) => a.kind === 'selesai') ?? null;
@@ -194,7 +199,7 @@ export function AttendanceFormClient({
 
     try {
       setIsProcessing(true);
-      const res = await unlockAttendanceAction(attendance.id, workDate, shiftType);
+      const res = await unlockAttendanceAction(activeAttendanceId || attendance.id, workDate, shiftType);
       if (res && !res.success) {
         showAlert('Gagal', res.error || 'Terjadi kesalahan sistem.', 'error');
         return;
@@ -217,7 +222,12 @@ export function AttendanceFormClient({
     try {
       setIsExporting(true);
       setExportMsg('Mengambil data form...');
-      const res = await getSingleFormExportData(attendance.id);
+      const exportId = activeAttendanceId || attendance.id;
+      if (!exportId) {
+        showAlert('Tidak Dapat Export', 'Data absensi pada form ini belum ada.', 'info');
+        return;
+      }
+      const res = await getSingleFormExportData(exportId);
       if (res.error || !res.data) {
         showAlert('Tidak Dapat Export', res.error || 'Data absensi pada form ini belum ada.', 'info');
         return;
@@ -389,16 +399,18 @@ export function AttendanceFormClient({
 
       {/* 2. Bukti Piket 1: Mulai Kerja */}
       <SingleUpload
-        key={`${attendance.id}-mulai`}
+        key={`${attendance.job_type}-mulai`}
         title="1. Bukti Piket — Mulai Kerja"
         kind="mulai"
-        attendanceId={attendance.id}
+        attendanceId={activeAttendanceId}
         userId={userId}
         userName={userName}
         workDate={workDate}
         shiftType={shiftType}
+        jobType={attendance.job_type}
         initialAttachment={mulaiAttachment}
         onSaved={handleMulaiSaved}
+        onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
@@ -406,16 +418,18 @@ export function AttendanceFormClient({
 
       {/* 3. Bukti Piket 2: Selesai Kerja */}
       <SingleUpload
-        key={`${attendance.id}-selesai`}
+        key={`${attendance.job_type}-selesai`}
         title="2. Bukti Piket — Selesai Kerja"
         kind="selesai"
-        attendanceId={attendance.id}
+        attendanceId={activeAttendanceId}
         userId={userId}
         userName={userName}
         workDate={workDate}
         shiftType={shiftType}
+        jobType={attendance.job_type}
         initialAttachment={selesaiAttachment}
         onSaved={handleSelesaiSaved}
+        onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
@@ -423,14 +437,16 @@ export function AttendanceFormClient({
 
       {/* 4. Bukti Aktivitas Piket (Minimal 2 Gambar) */}
       <ActivityUpload
-        key={`${attendance.id}-aktivitas`}
-        attendanceId={attendance.id}
+        key={`${attendance.job_type}-aktivitas`}
+        attendanceId={activeAttendanceId}
         userId={userId}
         userName={userName}
         workDate={workDate}
         shiftType={shiftType}
+        jobType={attendance.job_type}
         initialAttachments={currentAttachments}
         onSaved={handleAktivitasSaved}
+        onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
@@ -438,10 +454,14 @@ export function AttendanceFormClient({
 
       {/* 5. Catatan Piket */}
       <NoteAutosave
-        key={`${attendance.id}-note`}
-        attendanceId={attendance.id}
+        key={`${attendance.job_type}-note`}
+        attendanceId={activeAttendanceId}
         initialNote={attendance.note}
         canEdit={canEdit}
+        workDate={workDate}
+        shiftType={shiftType}
+        jobType={attendance.job_type}
+        onAttendanceCreated={setActiveAttendanceId}
       />
 
       {/* 6. Export Laporan Form Ini (PDF) */}

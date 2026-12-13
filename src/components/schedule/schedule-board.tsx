@@ -32,11 +32,16 @@ import {
   Target,
   MessageCircle,
   ArrowLeftRight,
+  History,
+  Sparkles,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { SwapSchedulePanel } from '@/components/schedule/swap-schedule-panel';
 import { MemberEmailDrawer } from '@/components/schedule/member-email-drawer';
-import type { ScheduleSwapRequest } from '@/lib/schedule/attendance-lock';
+import type {
+  ScheduleAuditLogEntry,
+  ScheduleSwapRequest,
+} from '@/lib/schedule/attendance-lock';
 import {
   MonthlyScheduleData,
   ScheduleEligibleUser,
@@ -217,11 +222,15 @@ export function ScheduleBoard({
   const [importingExcel, setImportingExcel] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
-  // State Tukar Jadwal Piket & Approval Admin
+  // State Tukar Jadwal Piket, Auto-Link & Log Aktivitas
   const [swaps, setSwaps] = useState<ScheduleSwapRequest[]>([]);
   const [swapsLoading, setSwapsLoading] = useState(true);
   const [swapPanelOpen, setSwapPanelOpen] = useState(false);
   const [swapModalOpen, setSwapModalOpen] = useState(Boolean(initialSwapDate));
+  const [autoLinking, setAutoLinking] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<ScheduleAuditLogEntry[]>([]);
 
   const loadScheduleSwaps = useCallback(async () => {
     try {
@@ -230,7 +239,7 @@ export function ScheduleBoard({
       const json = (await res.json()) as { swaps?: ScheduleSwapRequest[] };
       const list = Array.isArray(json.swaps) ? json.swaps : [];
       setSwaps(list);
-      if (list.some((s) => s.status === 'pending')) {
+      if (list.some((s) => s.status === 'pending' || s.status === 'open')) {
         setSwapPanelOpen(true);
       }
     } catch {
@@ -253,8 +262,8 @@ export function ScheduleBoard({
           setData(mergeScheduleWithRoster(matched, rosterRef.current));
           broadcastChannelRef.current?.send({
             type: 'broadcast',
-            event: 'schedule-update',
-            payload: { schedule: matched },
+            event: 'schedule_updated',
+            payload: { type: 'schedule', month: matched.month, schedule: matched },
           });
         }
       }
@@ -262,7 +271,58 @@ export function ScheduleBoard({
     []
   );
 
-  const pendingSwapsCount = swaps.filter((s) => s.status === 'pending').length;
+  const loadAuditLogs = useCallback(async () => {
+    setAuditLoading(true);
+    try {
+      const res = await fetch('/api/schedule/board', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { logs?: ScheduleAuditLogEntry[] };
+      setAuditLogs(Array.isArray(json.logs) ? json.logs : []);
+    } catch {
+      // Abaikan
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
+  const handleAutoLinkProfiles = async () => {
+    if (!canEdit || autoLinking) return;
+    setAutoLinking(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/schedule/board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'auto_link', month: selectedMonth }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || 'Gagal menjalankan Auto-Link profil');
+      }
+      if (json.schedule) {
+        rosterRef.current = extractRosterFromSchedule(json.schedule);
+        setData(mergeScheduleWithRoster(json.schedule, rosterRef.current));
+      }
+      if (Array.isArray(json.logs)) {
+        setAuditLogs(json.logs);
+      }
+      const linkedCount = Number(json.linkedCount || 0);
+      setSaveNotice(
+        linkedCount > 0
+          ? `${linkedCount} akun email terhubung otomatis`
+          : 'Semua anggota yang cocok sudah terhubung'
+      );
+      setTimeout(() => setSaveNotice(null), 3500);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal Auto-Link profil');
+    } finally {
+      setAutoLinking(false);
+    }
+  };
+
+  const pendingSwapsCount = swaps.filter(
+    (s) => s.status === 'pending' || s.status === 'open'
+  ).length;
 
   const handleSyncTableScroll = useCallback(
     (sourceSection: 'magang' | 'freelance', scrollLeft: number) => {
@@ -288,16 +348,26 @@ export function ScheduleBoard({
     try {
       const supabase = createClient();
       const key = getScheduleSettingKey(ym);
-      const { data: settingsRows, error } = await supabase
-        .from('ticketing_settings')
-        .select('key, value')
-        .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY, SHIFT_LEGEND_SETTING_KEY]);
+      const [{ data: settingsRows, error }, { data: holidaysRows }] = await Promise.all([
+        supabase
+          .from('ticketing_settings')
+          .select('key, value')
+          .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY, SHIFT_LEGEND_SETTING_KEY]),
+        supabase
+          .from('holidays')
+          .select('holiday_date')
+          .gte('holiday_date', `${ym}-01`)
+          .lte('holiday_date', `${ym}-31`),
+      ]);
 
       if (error) throw new Error(error.message);
 
       const monthRow = settingsRows?.find((r) => r.key === key);
       const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
       const legendRow = settingsRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY);
+      const dbHolidayDates = ((holidaysRows ?? []) as Array<{ holiday_date: string }>).map(
+        (h) => h.holiday_date
+      );
 
       if (legendRow?.value) {
         setShiftLegend(parseShiftLegendSetting(legendRow.value));
@@ -312,9 +382,12 @@ export function ScheduleBoard({
       const baseData: MonthlyScheduleData = parsedMonth
         ? {
             month: ym,
-            redDates: Array.isArray(parsedMonth.redDates)
-              ? parsedMonth.redDates
-              : fallback.redDates,
+            redDates: Array.from(
+              new Set([
+                ...(Array.isArray(parsedMonth.redDates) ? parsedMonth.redDates : fallback.redDates),
+                ...dbHolidayDates,
+              ])
+            ).sort(),
             magangRows: Array.isArray(parsedMonth.magangRows)
               ? parsedMonth.magangRows
               : fallback.magangRows,
@@ -324,7 +397,10 @@ export function ScheduleBoard({
             updatedAt: parsedMonth.updatedAt,
             updatedBy: parsedMonth.updatedBy,
           }
-        : fallback;
+        : {
+            ...fallback,
+            redDates: Array.from(new Set([...fallback.redDates, ...dbHolidayDates])).sort(),
+          };
 
       let activeRoster = parseRosterSetting(rosterRow?.value) || rosterRef.current;
 
@@ -701,6 +777,17 @@ export function ScheduleBoard({
 
         setSaveNotice(noticeText);
         setTimeout(() => setSaveNotice(null), 2500);
+
+        if (noticeText && noticeText !== 'Tersimpan') {
+          fetch('/api/schedule/board', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'log_change',
+              summary: `[${payload.month}] ${noticeText}`,
+            }),
+          }).catch(() => {});
+        }
       } catch (err: unknown) {
         setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan perubahan jadwal');
       } finally {
@@ -1054,9 +1141,33 @@ export function ScheduleBoard({
   const handleToggleRedDate = async (dateStr: string) => {
     if (!editUnlocked) return;
     const exists = data.redDates.includes(dateStr);
-    const nextRed = exists
-      ? data.redDates.filter((d) => d !== dateStr)
-      : [...data.redDates, dateStr].sort();
+    const makeRed = !exists;
+    const nextRed = makeRed
+      ? Array.from(new Set([...data.redDates, dateStr])).sort()
+      : data.redDates.filter((d) => d !== dateStr);
+
+    setData((prev) => ({ ...prev, redDates: nextRed }));
+    try {
+      const res = await fetch('/api/schedule/board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_red_date', dateStr, makeRed }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.schedule) {
+        setData(mergeScheduleWithRoster(json.schedule, rosterRef.current));
+        setSaveNotice(
+          makeRed
+            ? `Tanggal ${dateStr} ditandai merah (sinkron Libur)`
+            : `Tanggal merah ${dateStr} dihapus`
+        );
+        setTimeout(() => setSaveNotice(null), 2500);
+        return;
+      }
+    } catch {
+      // fallback ke simpan lokal
+    }
+
     await persistSchedule(
       { ...data, redDates: nextRed },
       exists ? `Tanggal merah ${dateStr} dihapus` : `Tanggal ${dateStr} ditandai merah`
@@ -2732,6 +2843,21 @@ export function ScheduleBoard({
 
                 <button
                   type="button"
+                  disabled={autoLinking}
+                  onClick={handleAutoLinkProfiles}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 transition disabled:opacity-50 cursor-pointer"
+                  title="Otomatis hubungkan baris anggota jadwal dengan akun email terdaftar yang cocok"
+                >
+                  {autoLinking ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{autoLinking ? 'Menghubungkan...' : 'Auto-Link Email'}</span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={!editUnlocked}
                   onClick={handleResetMonthDefault}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition disabled:opacity-50 cursor-pointer"
@@ -2742,6 +2868,19 @@ export function ScheduleBoard({
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setAuditOpen(true);
+                loadAuditLogs();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              title="Lihat riwayat perubahan jadwal, tukar shift, dan buka kunci"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Log Aktivitas</span>
+            </button>
 
             <button
               type="button"
@@ -3766,6 +3905,75 @@ export function ScheduleBoard({
           </div>
         );
       })()}
+
+      {/* Modal Log Aktivitas Jadwal & Absen */}
+      {auditOpen && (
+        <div
+          onClick={() => setAuditOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-blue-500" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Log Aktivitas Jadwal &amp; Kunci Absen
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuditOpen(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 max-h-[65vh] overflow-y-auto space-y-2">
+              {auditLoading ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Memuat riwayat aktivitas...</span>
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  Belum ada catatan aktivitas tersimpan.
+                </div>
+              ) : (
+                auditLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3 text-xs flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-semibold text-slate-900 dark:text-white leading-snug">
+                        {log.summary}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Oleh <strong>{log.actorName}</strong> •{' '}
+                        {new Date(log.createdAt).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                      {log.category === 'auto_link'
+                        ? 'Auto-Link'
+                        : log.category === 'holiday'
+                        ? 'Libur'
+                        : log.category === 'swap'
+                        ? 'Tukar'
+                        : log.category === 'attendance'
+                        ? 'Kunci'
+                        : 'Jadwal'}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import { fetchAttendancesForRangeAction } from './rekap-actions';
 import { formatIndonesia } from '@/lib/dates';
 import { jobLabel, shiftLabel, type JobType } from '@/lib/shifts';
 import type { Attendance, Attachment, Holiday, ShiftType } from '@/lib/supabase/types';
+import type { SchedulePlanRealizationRow } from '@/lib/schedule/attendance-lock';
 
 export interface ProfileRecapSummary {
   id: string;
@@ -50,10 +51,11 @@ interface RekapPiketSectionProps {
   holidays: Holiday[];
   currentMonth: string; // e.g. "2026-11"
   today: string;        // e.g. "2026-11-12"
+  scheduleRealization?: SchedulePlanRealizationRow[];
 }
 
 type FilterMode = 'bulanan' | 'mingguan' | 'rentang' | 'preset';
-type ViewMode = 'tabel' | 'batang' | 'garis';
+type ViewMode = 'tabel' | 'batang' | 'garis' | 'jadwal';
 
 const MONTH_NAMES = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -67,6 +69,7 @@ export function RekapPiketSection({
   holidays,
   currentMonth,
   today,
+  scheduleRealization = [],
 }: RekapPiketSectionProps) {
   // State Filter Mode
   const [filterMode, setFilterMode] = useState<FilterMode>('bulanan');
@@ -839,11 +842,101 @@ export function RekapPiketSection({
               <span className="hidden sm:inline">Diagram </span>Garis
             </span>
           </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('jadwal')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
+              viewMode === 'jadwal'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+            <span>Jadwal vs Realisasi</span>
+          </button>
         </div>
       </div>
 
       {/* 5. Konten Tampilan Berdasarkan ViewMode */}
-      {recapItems.length === 0 ? (
+      {viewMode === 'jadwal' ? (
+        scheduleRealization.length === 0 ? (
+          <div className="text-center py-8 px-4 bg-gray-50/60 dark:bg-slate-800/40 rounded-xl border border-dashed border-gray-200 dark:border-slate-700">
+            <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">
+              Belum ada data Jadwal Piket pada bulan {currentMonth} untuk dibandingkan.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">
+              Perbandingan rencana shift pada <strong>Jadwal Piket ({currentMonth})</strong> sampai hari ini (<strong>{today}</strong>) terhadap realisasi Absen Piket.
+            </p>
+            <div className="overflow-x-auto rounded-xl border border-gray-100 dark:border-slate-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50/80 dark:bg-slate-800/60 text-gray-600 dark:text-slate-300 border-b border-gray-100 dark:border-slate-800">
+                  <tr>
+                    <th className="py-2.5 px-3 font-semibold">Petugas</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Terjadwal s/d Hari Ini</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Lengkap</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Sebagian</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Terlewat / Kosong</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Sisa Bulan Ini</th>
+                    <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">% Hadir</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                  {scheduleRealization.map((row) => {
+                    const attended = row.completedFull + row.completedPartial;
+                    const pct =
+                      row.plannedToDate > 0
+                        ? Math.round((attended / row.plannedToDate) * 100)
+                        : 100;
+                    return (
+                      <tr key={row.memberId} className="hover:bg-gray-50/50 dark:hover:bg-slate-800/30">
+                        <td className="py-2.5 px-3">
+                          <p className="font-semibold text-gray-900 dark:text-slate-100">
+                            {row.memberName}
+                          </p>
+                          <p className="text-[10px] text-gray-500 dark:text-slate-400">
+                            {row.userEmail || (row.section === 'freelance' ? 'Freelance' : 'Magang')}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-700 dark:text-slate-200">
+                          {row.plannedToDate}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-bold text-emerald-600 dark:text-emerald-400">
+                          {row.completedFull}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-bold text-amber-600 dark:text-amber-400">
+                          {row.completedPartial}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-bold text-rose-600 dark:text-rose-400">
+                          {row.missedToDate}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-medium text-gray-500 dark:text-slate-400">
+                          {row.upcomingRemaining}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              pct >= 90
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : pct >= 60
+                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {pct}%
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      ) : recapItems.length === 0 ? (
         <div className="text-center py-8 px-4 bg-gray-50/60 dark:bg-slate-800/40 rounded-xl border border-dashed border-gray-200 dark:border-slate-700">
           <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">
             Tidak ada catatan piket untuk periode atau kata kunci pencarian yang dipilih.

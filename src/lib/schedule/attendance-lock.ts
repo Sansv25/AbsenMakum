@@ -18,7 +18,69 @@ import {
 import type { JobType, ShiftType } from '@/lib/supabase/types';
 
 export const SCHEDULE_SWAPS_SETTING_KEY = 'piket_schedule_swaps';
+export const SCHEDULE_AUDIT_SETTING_KEY = 'piket_schedule_audit_logs';
 const PIKET_WA_REMINDER_SETTING_KEY = 'piket_wa_reminder_settings';
+
+export type ScheduleSwapMode = 'direct' | 'open';
+export type ScheduleSwapStatus = 'open' | 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface ScheduleSwapRequest {
+  id: string;
+  mode: ScheduleSwapMode;
+  requesterUserId: string;
+  requesterName: string;
+  requesterSection: 'magang' | 'freelance';
+  requesterMemberId: string;
+  requesterMemberName: string;
+  requesterDate: string;
+  requesterCode: string;
+  targetSection: 'magang' | 'freelance';
+  targetMemberId: string;
+  targetMemberName: string;
+  targetMatchedUserId: string | null;
+  targetDate: string;
+  targetCode: string;
+  reason: string;
+  status: ScheduleSwapStatus;
+  createdAt: string;
+  reviewedBy?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+}
+
+export interface ScheduleAuditLogEntry {
+  id: string;
+  createdAt: string;
+  actorUserId: string;
+  actorName: string;
+  category: 'swap' | 'auto_link' | 'holiday' | 'schedule' | 'attendance';
+  summary: string;
+}
+
+export interface UpcomingUserShiftItem {
+  dateStr: string;
+  shiftCode: string;
+  shiftLabel: string;
+  jobType: JobType;
+  shifts: ShiftType[];
+  status: 'kosong' | 'sebagian' | 'lengkap';
+  isHoliday: boolean;
+  holidayName?: string;
+}
+
+export interface SchedulePlanRealizationRow {
+  memberId: string;
+  memberName: string;
+  section: 'magang' | 'freelance';
+  userId: string | null;
+  userEmail: string | null;
+  plannedToDate: number;
+  completedFull: number;
+  completedPartial: number;
+  missedToDate: number;
+  upcomingRemaining: number;
+}
 
 export interface ProfileLookupRow {
   id: string;
@@ -57,32 +119,6 @@ export interface ScheduleSlotAccess {
   canBypassSchedule: boolean;
   isAllowed: boolean;
   blockReason: string | null;
-}
-
-export type ScheduleSwapStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
-
-export interface ScheduleSwapRequest {
-  id: string;
-  requesterUserId: string;
-  requesterName: string;
-  requesterSection: 'magang' | 'freelance';
-  requesterMemberId: string;
-  requesterMemberName: string;
-  requesterDate: string;
-  requesterCode: string;
-  targetSection: 'magang' | 'freelance';
-  targetMemberId: string;
-  targetMemberName: string;
-  targetMatchedUserId: string | null;
-  targetDate: string;
-  targetCode: string;
-  reason: string;
-  status: ScheduleSwapStatus;
-  createdAt: string;
-  reviewedBy?: string | null;
-  reviewedByName?: string | null;
-  reviewedAt?: string | null;
-  reviewNote?: string | null;
 }
 
 export function mapScheduleCodeToJobAndShifts(
@@ -459,19 +495,28 @@ export function normalizeScheduleSwaps(raw: unknown): ScheduleSwapRequest[] {
     const obj = row as Record<string, unknown>;
     const id = String(obj.id || '').trim();
     const requesterDate = String(obj.requesterDate || '').trim();
-    const targetDate = String(obj.targetDate || '').trim();
-    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(requesterDate) || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    const mode: ScheduleSwapMode = obj.mode === 'open' ? 'open' : 'direct';
+    const rawTargetDate = String(obj.targetDate || '').trim();
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate)
+      ? rawTargetDate
+      : requesterDate;
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(requesterDate)) {
       continue;
     }
     const statusRaw = String(obj.status || 'pending');
-    const status: ScheduleSwapStatus = ['pending', 'approved', 'rejected', 'cancelled'].includes(
-      statusRaw
-    )
+    const status: ScheduleSwapStatus = [
+      'open',
+      'pending',
+      'approved',
+      'rejected',
+      'cancelled',
+    ].includes(statusRaw)
       ? (statusRaw as ScheduleSwapStatus)
       : 'pending';
 
     items.push({
       id,
+      mode,
       requesterUserId: String(obj.requesterUserId || ''),
       requesterName: String(obj.requesterName || 'Petugas'),
       requesterSection: obj.requesterSection === 'freelance' ? 'freelance' : 'magang',
@@ -545,3 +590,303 @@ export function findMemberRowInSchedule(
     null
   );
 }
+
+export async function getScheduleAuditLogs(
+  client?: SupabaseClient
+): Promise<ScheduleAuditLogEntry[]> {
+  const supabase = client ?? (await createServerClient());
+  const { data } = await supabase
+    .from('ticketing_settings')
+    .select('value')
+    .eq('key', SCHEDULE_AUDIT_SETTING_KEY)
+    .maybeSingle();
+
+  if (!Array.isArray(data?.value)) return [];
+  return (data.value as ScheduleAuditLogEntry[]).slice(0, 150);
+}
+
+export async function appendScheduleAuditLog(
+  entry: Omit<ScheduleAuditLogEntry, 'id' | 'createdAt'>,
+  client?: SupabaseClient
+): Promise<void> {
+  try {
+    const supabase = client ?? (await createServerClient());
+    const current = await getScheduleAuditLogs(supabase);
+    const nextItem: ScheduleAuditLogEntry = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString(),
+      ...entry,
+    };
+    const next = [nextItem, ...current].slice(0, 150);
+    await supabase.from('ticketing_settings').upsert({
+      key: SCHEDULE_AUDIT_SETTING_KEY,
+      value: next,
+      updated_at: nextItem.createdAt,
+    });
+  } catch {
+    // Non-blocking audit log
+  }
+}
+
+function addDaysYmd(ymd: string, offset: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offset));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+export async function getUpcomingScheduleForUser(
+  currentUser: ScheduleUserContext,
+  startDate: string,
+  daysCount: number = 7,
+  client?: SupabaseClient
+): Promise<UpcomingUserShiftItem[]> {
+  if (!currentUser.userId) return [];
+  const supabase = client ?? (await createServerClient());
+  const dates = Array.from({ length: daysCount }, (_, i) => addDaysYmd(startDate, i));
+  const months = Array.from(new Set(dates.map((d) => d.slice(0, 7))));
+  const settingKeys = [
+    SHIFT_LEGEND_SETTING_KEY,
+    SCHEDULE_ROSTER_SETTING_KEY,
+    PIKET_WA_REMINDER_SETTING_KEY,
+    ...months.map((m) => getScheduleSettingKey(m)),
+  ];
+
+  const [{ data: settingsRows }, { data: profilesData }, { data: holidaysData }, { data: attendancesData }] =
+    await Promise.all([
+      supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
+      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
+      supabase.from('holidays').select('holiday_date, name').in('holiday_date', dates),
+      supabase.from('attendances').select('id, work_date, shift_type, job_type, note').in('work_date', dates),
+    ]);
+
+  const attIds = ((attendancesData ?? []) as Array<{ id: string }>).map((a) => a.id);
+  const { data: attachmentsData } =
+    attIds.length > 0
+      ? await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds)
+      : { data: [] };
+
+  const attBySlot = new Map<string, 'kosong' | 'sebagian' | 'lengkap'>();
+  const attachByAtt = new Map<string, Array<{ kind: string }>>();
+  for (const at of (attachmentsData ?? []) as Array<{ attendance_id: string; kind: string }>) {
+    if (!attachByAtt.has(at.attendance_id)) attachByAtt.set(at.attendance_id, []);
+    attachByAtt.get(at.attendance_id)!.push({ kind: at.kind });
+  }
+  for (const a of (attendancesData ?? []) as Array<{
+    id: string;
+    work_date: string;
+    shift_type: ShiftType;
+    job_type: JobType;
+    note: string | null;
+  }>) {
+    const list = attachByAtt.get(a.id) ?? [];
+    const hasMulai = list.some((x) => x.kind === 'mulai');
+    const hasSelesai = list.some((x) => x.kind === 'selesai');
+    const actCount = list.filter((x) => x.kind === 'aktivitas').length;
+    const hasNote = Boolean(a.note && a.note.trim());
+    let st: 'kosong' | 'sebagian' | 'lengkap' = 'kosong';
+    if (hasMulai && hasSelesai && actCount >= 2) st = 'lengkap';
+    else if (hasMulai || hasSelesai || list.length > 0 || hasNote) st = 'sebagian';
+    attBySlot.set(`${a.work_date}__${a.shift_type}__${a.job_type || 'marketer'}`, st);
+  }
+
+  const settingsMap = new Map(
+    ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
+  );
+  const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
+  const rosterRaw = settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY);
+  const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
+  const profiles = (profilesData ?? []) as ProfileLookupRow[];
+  const holidayMap = new Map(
+    ((holidaysData ?? []) as Array<{ holiday_date: string; name: string }>).map((h) => [
+      h.holiday_date,
+      h.name,
+    ])
+  );
+
+  const scheduleByMonth = new Map<string, MonthlyScheduleData>();
+  for (const m of months) {
+    scheduleByMonth.set(
+      m,
+      normalizeMonthlyScheduleRow(m, settingsMap.get(getScheduleSettingKey(m)), rosterRaw)
+    );
+  }
+
+  const items: UpcomingUserShiftItem[] = [];
+  for (const dateStr of dates) {
+    const sched = scheduleByMonth.get(dateStr.slice(0, 7));
+    if (!sched) continue;
+
+    const allRows = [...sched.magangRows, ...sched.freelanceRows];
+    for (const member of allRows) {
+      const code = String(member.cells?.[dateStr] || '').trim().toUpperCase();
+      if (!code || code === 'L') continue;
+      const match = matchScheduleMemberToProfile(member, profiles, customPhones);
+      const isMe = isUserMatchedToMember(member, match.matchedUserId, currentUser, customPhones);
+      if (!isMe) continue;
+
+      const mapped = mapScheduleCodeToJobAndShifts(code, legend);
+      if (!mapped) continue;
+
+      const statuses = mapped.shifts.map(
+        (sh) => attBySlot.get(`${dateStr}__${sh}__${mapped.jobType}`) ?? 'kosong'
+      );
+      let status: 'kosong' | 'sebagian' | 'lengkap' = 'kosong';
+      if (statuses.every((s) => s === 'lengkap')) status = 'lengkap';
+      else if (statuses.some((s) => s !== 'kosong')) status = 'sebagian';
+
+      const [yy, mm, dd] = dateStr.split('-').map(Number);
+      const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
+      const holidayName = holidayMap.get(dateStr);
+      const isHoliday = Boolean(
+        holidayName || dow === 0 || dow === 6 || sched.redDates.includes(dateStr)
+      );
+
+      items.push({
+        dateStr,
+        shiftCode: code,
+        shiftLabel: mapped.meta?.label || code,
+        jobType: mapped.jobType,
+        shifts: mapped.shifts,
+        status,
+        isHoliday,
+        holidayName,
+      });
+    }
+  }
+
+  return items;
+}
+
+export async function getSchedulePlanVsRealization(
+  yearMonth: string,
+  todayStr: string,
+  client?: SupabaseClient
+): Promise<SchedulePlanRealizationRow[]> {
+  const supabase = client ?? (await createServerClient());
+  const [y, m] = yearMonth.split('-').map(Number);
+  const nextDt = new Date(Date.UTC(y, m, 1));
+  const nextMonth = `${nextDt.getUTCFullYear()}-${String(nextDt.getUTCMonth() + 1).padStart(
+    2,
+    '0'
+  )}`;
+
+  const settingKeys = [
+    getScheduleSettingKey(yearMonth),
+    SCHEDULE_ROSTER_SETTING_KEY,
+    SHIFT_LEGEND_SETTING_KEY,
+    PIKET_WA_REMINDER_SETTING_KEY,
+  ];
+
+  const [{ data: settingsRows }, { data: profilesData }, { data: attendancesData }] =
+    await Promise.all([
+      supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
+      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
+      supabase
+        .from('attendances')
+        .select('id, work_date, shift_type, job_type, note')
+        .gte('work_date', `${yearMonth}-01`)
+        .lt('work_date', `${nextMonth}-01`),
+    ]);
+
+  const attIds = ((attendancesData ?? []) as Array<{ id: string }>).map((a) => a.id);
+  const { data: attachmentsData } =
+    attIds.length > 0
+      ? await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds)
+      : { data: [] };
+
+  const attachByAtt = new Map<string, Array<{ kind: string }>>();
+  for (const at of (attachmentsData ?? []) as Array<{ attendance_id: string; kind: string }>) {
+    if (!attachByAtt.has(at.attendance_id)) attachByAtt.set(at.attendance_id, []);
+    attachByAtt.get(at.attendance_id)!.push({ kind: at.kind });
+  }
+
+  const slotStatusMap = new Map<string, 'kosong' | 'sebagian' | 'lengkap'>();
+  for (const a of (attendancesData ?? []) as Array<{
+    id: string;
+    work_date: string;
+    shift_type: ShiftType;
+    job_type: JobType;
+    note: string | null;
+  }>) {
+    const list = attachByAtt.get(a.id) ?? [];
+    const hasMulai = list.some((x) => x.kind === 'mulai');
+    const hasSelesai = list.some((x) => x.kind === 'selesai');
+    const actCount = list.filter((x) => x.kind === 'aktivitas').length;
+    const hasNote = Boolean(a.note && a.note.trim());
+    let st: 'kosong' | 'sebagian' | 'lengkap' = 'kosong';
+    if (hasMulai && hasSelesai && actCount >= 2) st = 'lengkap';
+    else if (hasMulai || hasSelesai || list.length > 0 || hasNote) st = 'sebagian';
+    slotStatusMap.set(`${a.work_date}__${a.shift_type}__${a.job_type || 'marketer'}`, st);
+  }
+
+  const settingsMap = new Map(
+    ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
+  );
+  const schedule = normalizeMonthlyScheduleRow(
+    yearMonth,
+    settingsMap.get(getScheduleSettingKey(yearMonth)),
+    settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY)
+  );
+  const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
+  const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
+  const profiles = (profilesData ?? []) as ProfileLookupRow[];
+
+  const rows: SchedulePlanRealizationRow[] = [];
+  const evaluateRows = (section: 'magang' | 'freelance', members: ScheduleMember[]) => {
+    for (const member of members) {
+      const match = matchScheduleMemberToProfile(member, profiles, customPhones);
+      const matchedProfile = match.matchedUserId
+        ? profiles.find((p) => p.id === match.matchedUserId)
+        : null;
+
+      let plannedToDate = 0;
+      let completedFull = 0;
+      let completedPartial = 0;
+      let missedToDate = 0;
+      let upcomingRemaining = 0;
+
+      for (const [dateStr, rawCode] of Object.entries(member.cells || {})) {
+        if (!dateStr.startsWith(`${yearMonth}-`)) continue;
+        const code = String(rawCode || '').trim().toUpperCase();
+        if (!code || code === 'L') continue;
+        const mapped = mapScheduleCodeToJobAndShifts(code, legend);
+        if (!mapped) continue;
+
+        for (const shiftType of mapped.shifts) {
+          if (dateStr > todayStr) {
+            upcomingRemaining += 1;
+            continue;
+          }
+          plannedToDate += 1;
+          const st = slotStatusMap.get(`${dateStr}__${shiftType}__${mapped.jobType}`) ?? 'kosong';
+          if (st === 'lengkap') completedFull += 1;
+          else if (st === 'sebagian') completedPartial += 1;
+          else missedToDate += 1;
+        }
+      }
+
+      if (plannedToDate > 0 || upcomingRemaining > 0) {
+        rows.push({
+          memberId: member.id,
+          memberName: member.name,
+          section,
+          userId: member.userId || match.matchedUserId || null,
+          userEmail: member.userEmail || matchedProfile?.email || null,
+          plannedToDate,
+          completedFull,
+          completedPartial,
+          missedToDate,
+          upcomingRemaining,
+        });
+      }
+    }
+  };
+
+  evaluateRows('magang', schedule.magangRows);
+  evaluateRows('freelance', schedule.freelanceRows);
+
+  return rows.sort((a, b) => b.plannedToDate - a.plannedToDate || a.memberName.localeCompare(b.memberName));
+}
+

@@ -17,9 +17,9 @@ import { ImageLightbox } from '@/components/ui/image-lightbox';
 import { compressImage, isImageFile } from '@/lib/image';
 import { createClient } from '@/lib/supabase/client';
 import { showAlert, showConfirm, showToast } from '@/lib/swal';
-import { claimDeviceAction } from '@/app/(app)/absen/[date]/[shift]/actions';
+import { claimDeviceAction, ensureAttendanceAction } from '@/app/(app)/absen/[date]/[shift]/actions';
 import type { AttachmentWithUrl } from '@/lib/data/attendance';
-import type { ShiftType } from '@/lib/supabase/types';
+import type { ShiftType, JobType } from '@/lib/supabase/types';
 
 interface ActivityUploadProps {
   attendanceId: string;
@@ -27,8 +27,10 @@ interface ActivityUploadProps {
   userName?: string;
   workDate: string;
   shiftType: ShiftType;
+  jobType?: JobType;
   initialAttachments: AttachmentWithUrl[];
   onSaved: (items?: AttachmentWithUrl[]) => void;
+  onAttendanceCreated?: (id: string) => void;
   canEdit?: boolean;
   onOpenLightbox?: (url: string) => void;
   isPhotoRestricted?: boolean;
@@ -40,8 +42,10 @@ export function ActivityUpload({
   userName,
   workDate,
   shiftType,
+  jobType = 'marketer',
   initialAttachments,
   onSaved,
+  onAttendanceCreated,
   canEdit = true,
   onOpenLightbox,
   isPhotoRestricted = false,
@@ -79,6 +83,16 @@ export function ActivityUpload({
     try {
       setUploading(true);
       const supabase = createClient();
+      let targetAttendanceId = attendanceId;
+      if (!targetAttendanceId) {
+        const ensured = await ensureAttendanceAction(workDate, shiftType, jobType);
+        if (!ensured.attendanceId) {
+          throw new Error(ensured.error || 'Tidak diizinkan mengisi slot piket ini.');
+        }
+        targetAttendanceId = ensured.attendanceId;
+        onAttendanceCreated?.(targetAttendanceId);
+      }
+
       let currentOrder = items.length;
 
       const newItems: AttachmentWithUrl[] = [];
@@ -105,7 +119,7 @@ export function ActivityUpload({
         const { data: inserted, error: dbError } = await supabase
           .from('attachments')
           .insert({
-            attendance_id: attendanceId,
+            attendance_id: targetAttendanceId,
             user_id: userId,
             kind: 'aktivitas',
             storage_path: storagePath,
@@ -128,7 +142,7 @@ export function ActivityUpload({
 
         // Pastikan attendance tercatat atas nama akun user yang mengunggah
         try {
-          await claimDeviceAction(attendanceId, workDate, shiftType);
+          await claimDeviceAction(targetAttendanceId, workDate, shiftType);
         } catch {
           // ignore
         }

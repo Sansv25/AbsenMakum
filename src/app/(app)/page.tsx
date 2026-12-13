@@ -25,6 +25,9 @@ import {
 import {
   buildSlotAccessKey,
   getScheduleAccessForSlots,
+  getSchedulePlanVsRealization,
+  getScheduleSwaps,
+  getUpcomingScheduleForUser,
 } from '@/lib/schedule/attendance-lock';
 import { RekapPiketSection } from './rekap-piket-section';
 
@@ -191,13 +194,25 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
 
   // Hari ini data
   const requiredShiftsToday = getRequiredShifts(today, holidaySet);
-  const scheduleAccessTodayMap = await getScheduleAccessForSlots(
-    requiredShiftsToday.flatMap((shift) =>
-      JOB_TYPES.map((job) => ({ workDate: today, shiftType: shift, jobType: job }))
+  const [
+    scheduleAccessTodayMap,
+    upcomingMyShifts,
+    allSwaps,
+    scheduleRealization,
+  ] = await Promise.all([
+    getScheduleAccessForSlots(
+      requiredShiftsToday.flatMap((shift) =>
+        JOB_TYPES.map((job) => ({ workDate: today, shiftType: shift, jobType: job }))
+      ),
+      profile,
+      supabase
     ),
-    profile,
-    supabase
-  );
+    getUpcomingScheduleForUser(profile, today, 7, supabase),
+    getScheduleSwaps(supabase),
+    getSchedulePlanVsRealization(currentMonth, today, supabase),
+  ]);
+  const openSwapsCount = allSwaps.filter((s) => s.status === 'open').length;
+  const pendingAdminSwapsCount = allSwaps.filter((s) => s.status === 'pending').length;
   const isHolidayToday = holidaySet.has(today);
   const [ty, tm, td] = today.split('-').map(Number);
   const dowToday = new Date(Date.UTC(ty, tm - 1, td)).getUTCDay();
@@ -238,6 +253,34 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
         dismissible
         compact
       />
+
+      {(openSwapsCount > 0 || (profile.isMaster && pendingAdminSwapsCount > 0)) && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-200">
+            <ArrowLeftRight className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-sm">
+                {profile.isMaster && pendingAdminSwapsCount > 0
+                  ? `${pendingAdminSwapsCount} Pengajuan Tukar Jadwal Menunggu Persetujuan`
+                  : `${openSwapsCount} Shift Terbuka Sedang Mencari Pengganti`}
+              </p>
+              <p className="text-amber-800 dark:text-amber-300 mt-0.5">
+                {openSwapsCount > 0 && profile.isMaster && pendingAdminSwapsCount > 0
+                  ? `Terdapat juga ${openSwapsCount} shift lepas terbuka dari rekan piket.`
+                  : profile.isMaster
+                  ? 'Buka halaman Jadwal Piket untuk menyetujui atau menolak pengajuan.'
+                  : 'Ada rekan yang melepas shift piket. Anda bisa membantu mengambilnya jika bersedia.'}
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/schedule"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0 transition"
+          >
+            <span>Buka Jadwal Piket</span>
+          </Link>
+        </div>
+      )}
 
       {/* Kartu Hari Ini */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 p-4 sm:p-5">
@@ -390,6 +433,89 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
             );
           })}
         </div>
+      </section>
+
+      {/* Kartu Jadwal Mendatang Saya (7 Hari ke Depan dari Jadwal Piket) */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2 border-b border-gray-100 dark:border-slate-800 pb-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              <h3 className="font-bold text-gray-900 dark:text-slate-100 text-sm sm:text-base">
+                Jadwal Piket Saya (7 Hari ke Depan)
+              </h3>
+            </div>
+            <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
+              Otomatis tersinkron dari Jadwal Piket sesuai akun email Anda
+            </p>
+          </div>
+          <Link
+            href="/schedule"
+            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+          >
+            Lihat Jadwal
+          </Link>
+        </div>
+
+        {upcomingMyShifts.length === 0 ? (
+          <div className="py-4 text-center text-xs text-gray-500 dark:text-slate-400 bg-gray-50/70 dark:bg-slate-800/40 rounded-xl border border-dashed border-gray-200 dark:border-slate-700">
+            Tidak ada jadwal piket terjadwal untuk akun Anda dalam 7 hari ke depan.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {upcomingMyShifts.map((item) => {
+              const isTodayItem = item.dateStr === today;
+              const primaryShift = item.shifts[0] ?? 'malam';
+              return (
+                <div
+                  key={`${item.dateStr}-${item.shiftCode}`}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl border text-xs ${
+                    isTodayItem
+                      ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/70'
+                      : 'bg-gray-50/70 dark:bg-slate-800/40 border-gray-100 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-gray-900 dark:text-slate-100">
+                        {isTodayItem ? `Hari Ini (${formatIndonesia(item.dateStr)})` : formatIndonesia(item.dateStr)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md font-extrabold text-[11px] bg-indigo-600 text-white">
+                        {item.shiftCode}
+                      </span>
+                      <span className="text-[11px] text-gray-600 dark:text-slate-300 font-medium">
+                        {item.shiftLabel} ({jobLabel(item.jobType)})
+                      </span>
+                      {item.isHoliday && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
+                          {item.holidayName || 'Hari Libur'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0 justify-end">
+                    <Link
+                      href={`/schedule?swapDate=${item.dateStr}&swapShift=${primaryShift}&swapJob=${item.jobType}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 font-semibold"
+                    >
+                      <ArrowLeftRight className="h-3 w-3" />
+                      <span>Tukar / Lepas</span>
+                    </Link>
+                    {isTodayItem && (
+                      <Link
+                        href={`/absen/${item.dateStr}/${primaryShift}?job=${item.jobType}`}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                      >
+                        <span>{item.status === 'kosong' ? 'Isi Absen' : 'Lihat Absen'}</span>
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Kartu Jadwal & Riwayat Piket Akun Saya */}
@@ -546,6 +672,7 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
         holidays={holidays}
         currentMonth={currentMonth}
         today={today}
+        scheduleRealization={scheduleRealization}
       />
     </div>
   );

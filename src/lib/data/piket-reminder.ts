@@ -5,6 +5,7 @@ import { toWhatsAppNumber } from '@/lib/phone';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
 import {
   MonthlyScheduleData,
+  SCHEDULE_ROSTER_SETTING_KEY,
   ScheduleMember,
   ShiftCodeMeta,
   SHIFT_LEGEND_SETTING_KEY,
@@ -12,6 +13,8 @@ import {
   getScheduleSettingKey,
   getShiftCategory,
   getShiftMeta,
+  mergeScheduleWithRoster,
+  parseRosterSetting,
   parseShiftLegendSetting,
 } from '@/lib/schedule/types';
 import type { JobType, ShiftType } from '@/lib/supabase/types';
@@ -377,10 +380,40 @@ export function matchMemberToPhone(
     const wa = toWhatsAppNumber(overridePhone);
     if (isUsableWaNumber(wa)) {
       return {
-        matchedProfileId: null,
+        matchedProfileId: member.userId || null,
         matchedProfileName: 'Nomor Custom Manual',
         rawPhone: overridePhone,
         waTarget: wa,
+      };
+    }
+  }
+
+  // Prioritas 1: Relasi langsung via userId atau userEmail yang terhubung di Jadwal Piket
+  if (member.userId) {
+    const linked = profiles.find((p) => p.id === member.userId);
+    if (linked) {
+      const wa = toWhatsAppNumber(linked.phone);
+      return {
+        matchedProfileId: linked.id,
+        matchedProfileName: linked.full_name || linked.email || null,
+        rawPhone: linked.phone || null,
+        waTarget: isUsableWaNumber(wa) ? wa : null,
+      };
+    }
+  }
+
+  if (member.userEmail) {
+    const cleanEmail = member.userEmail.trim().toLowerCase();
+    const linkedByEmail = profiles.find(
+      (p) => (p.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (linkedByEmail) {
+      const wa = toWhatsAppNumber(linkedByEmail.phone);
+      return {
+        matchedProfileId: linkedByEmail.id,
+        matchedProfileName: linkedByEmail.full_name || linkedByEmail.email || null,
+        rawPhone: linkedByEmail.phone || null,
+        waTarget: isUsableWaNumber(wa) ? wa : null,
       };
     }
   }
@@ -450,7 +483,7 @@ export async function evaluateTodayPiketReminders(
     supabase
       .from('ticketing_settings')
       .select('key, value')
-      .in('key', [scheduleKey, SHIFT_LEGEND_SETTING_KEY]),
+      .in('key', [scheduleKey, SHIFT_LEGEND_SETTING_KEY, SCHEDULE_ROSTER_SETTING_KEY]),
     supabase
       .from('holidays')
       .select('id, name')
@@ -473,14 +506,19 @@ export async function evaluateTodayPiketReminders(
   const legend = legendRow?.value ? parseShiftLegendSetting(legendRow.value) : SHIFT_OPTIONS;
 
   const schedRow = settingsRows?.find((r) => r.key === scheduleKey);
+  const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
+  const roster = rosterRow?.value ? parseRosterSetting(rosterRow.value) : null;
   const fallbackSched = createDefaultScheduleForMonth(yearMonth);
   const rawSched = schedRow?.value as Partial<MonthlyScheduleData> | null;
-  const scheduleData: MonthlyScheduleData = {
-    month: yearMonth,
-    redDates: Array.isArray(rawSched?.redDates) ? rawSched.redDates : fallbackSched.redDates,
-    magangRows: Array.isArray(rawSched?.magangRows) ? rawSched.magangRows : fallbackSched.magangRows,
-    freelanceRows: Array.isArray(rawSched?.freelanceRows) ? rawSched.freelanceRows : fallbackSched.freelanceRows,
-  };
+  const scheduleData: MonthlyScheduleData = mergeScheduleWithRoster(
+    {
+      month: yearMonth,
+      redDates: Array.isArray(rawSched?.redDates) ? rawSched.redDates : fallbackSched.redDates,
+      magangRows: Array.isArray(rawSched?.magangRows) ? rawSched.magangRows : fallbackSched.magangRows,
+      freelanceRows: Array.isArray(rawSched?.freelanceRows) ? rawSched.freelanceRows : fallbackSched.freelanceRows,
+    },
+    roster
+  );
 
   const attendances = (attendancesData ?? []) as Array<{
     id: string;

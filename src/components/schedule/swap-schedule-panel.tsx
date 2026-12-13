@@ -149,6 +149,7 @@ export function SwapSchedulePanel({
     return `${selectedMonth}-01`;
   }, [initialSwapDate, todayStr, selectedMonth]);
 
+  const [swapMode, setSwapMode] = useState<'direct' | 'open'>('direct');
   const [requesterKey, setRequesterKey] = useState('');
   const [requesterDate, setRequesterDate] = useState(defaultDate);
   const [targetKey, setTargetKey] = useState('');
@@ -244,8 +245,12 @@ export function SwapSchedulePanel({
 
   const handleSubmitSwap = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reqOpt || !tgtOpt) {
-      setSubmitError('Pilih petugas asal dan petugas tujuan terlebih dahulu.');
+    if (!reqOpt || (swapMode === 'direct' && !tgtOpt)) {
+      setSubmitError(
+        swapMode === 'open'
+          ? 'Pilih jadwal Anda yang akan dilepas terlebih dahulu.'
+          : 'Pilih petugas asal dan petugas tujuan terlebih dahulu.'
+      );
       return;
     }
 
@@ -255,17 +260,29 @@ export function SwapSchedulePanel({
       const res = await fetch('/api/schedule/swaps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requesterSection: reqOpt.section,
-          requesterMemberId: reqOpt.member.id,
-          requesterMemberName: reqOpt.member.name,
-          requesterDate,
-          targetSection: tgtOpt.section,
-          targetMemberId: tgtOpt.member.id,
-          targetMemberName: tgtOpt.member.name,
-          targetDate,
-          reason,
-        }),
+        body: JSON.stringify(
+          swapMode === 'open'
+            ? {
+                mode: 'open',
+                requesterSection: reqOpt.section,
+                requesterMemberId: reqOpt.member.id,
+                requesterMemberName: reqOpt.member.name,
+                requesterDate,
+                reason,
+              }
+            : {
+                mode: 'direct',
+                requesterSection: reqOpt.section,
+                requesterMemberId: reqOpt.member.id,
+                requesterMemberName: reqOpt.member.name,
+                requesterDate,
+                targetSection: tgtOpt!.section,
+                targetMemberId: tgtOpt!.member.id,
+                targetMemberName: tgtOpt!.member.name,
+                targetDate,
+                reason,
+              }
+        ),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -276,7 +293,12 @@ export function SwapSchedulePanel({
       onSwapsUpdated(json.swaps || swaps);
       setReason('');
       onCloseModal();
-      showToast('Pengajuan tukar jadwal terkirim & menunggu persetujuan Admin.', 'success');
+      showToast(
+        swapMode === 'open'
+          ? 'Shift terbuka dipublikasikan! Rekan piket lain kini dapat mengambil shift ini.'
+          : 'Pengajuan tukar jadwal terkirim & menunggu persetujuan Admin.',
+        'success'
+      );
     } catch {
       setSubmitError('Gagal terhubung ke server.');
     } finally {
@@ -286,13 +308,20 @@ export function SwapSchedulePanel({
 
   const handleReviewSwap = async (
     swap: ScheduleSwapRequest,
-    action: 'approve' | 'reject' | 'cancel'
+    action: 'approve' | 'reject' | 'cancel' | 'claim_open'
   ) => {
     if (action === 'approve') {
       const ok = await showConfirm(
         'Setujui Tukar Jadwal?',
         `Jadwal ${swap.requesterMemberName} (${swap.requesterCode} pd ${swap.requesterDate}) akan ditukar otomatis dengan ${swap.targetMemberName} (${swap.targetCode} pd ${swap.targetDate}).`,
         'Ya, Setujui & Tukar'
+      );
+      if (!ok) return;
+    } else if (action === 'claim_open') {
+      const ok = await showConfirm(
+        'Bersedia Menggantikan Shift Ini?',
+        `Anda akan tercatat sebagai pengganti ${swap.requesterMemberName} (${swap.requesterCode} pd ${swap.requesterDate}) dan menunggu persetujuan Admin.`,
+        'Ya, Ambil Shift'
       );
       if (!ok) return;
     } else if (action === 'reject') {
@@ -328,6 +357,8 @@ export function SwapSchedulePanel({
       showToast(
         action === 'approve'
           ? 'Tukar jadwal disetujui! Jadwal & kunci Absen Piket langsung diperbarui.'
+          : action === 'claim_open'
+          ? 'Berhasil mengambil shift terbuka! Menunggu persetujuan Admin.'
           : action === 'reject'
           ? 'Pengajuan tukar jadwal ditolak.'
           : 'Pengajuan tukar jadwal dibatalkan.',
@@ -340,8 +371,10 @@ export function SwapSchedulePanel({
     }
   };
 
+  const activeSwaps = swaps.filter((s) => s.status === 'open' || s.status === 'pending');
   const pendingSwaps = swaps.filter((s) => s.status === 'pending');
-  const historySwaps = swaps.filter((s) => s.status !== 'pending');
+  const openSwaps = swaps.filter((s) => s.status === 'open');
+  const historySwaps = swaps.filter((s) => s.status !== 'pending' && s.status !== 'open');
 
   const renderCodeBadge = (code: string) => {
     const clean = code.trim().toUpperCase() || 'L';
@@ -360,6 +393,13 @@ export function SwapSchedulePanel({
   };
 
   const statusBadge = (status: ScheduleSwapRequest['status']) => {
+    if (status === 'open') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+          <Clock className="w-3 h-3" /> Mencari Pengganti
+        </span>
+      );
+    }
     if (status === 'pending') {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
@@ -400,10 +440,15 @@ export function SwapSchedulePanel({
               </div>
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Pengajuan Tukar Jadwal Piket</span>
+                  <span>Pengajuan Tukar &amp; Lepas Jadwal</span>
+                  {openSwaps.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-600 text-white">
+                      {openSwaps.length} Terbuka
+                    </span>
+                  )}
                   {pendingSwaps.length > 0 && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-white">
-                      {pendingSwaps.length} Menunggu
+                      {pendingSwaps.length} Menunggu Admin
                     </span>
                   )}
                 </h3>
@@ -447,19 +492,27 @@ export function SwapSchedulePanel({
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>Memuat pengajuan tukar jadwal...</span>
             </div>
-          ) : pendingSwaps.length === 0 ? (
+          ) : activeSwaps.length === 0 ? (
             <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-              Belum ada pengajuan tukar jadwal yang menunggu persetujuan.
+              Belum ada shift terbuka maupun pengajuan tukar jadwal yang menunggu persetujuan.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {pendingSwaps.map((swap) => {
+              {activeSwaps.map((swap) => {
                 const isBusy = processingId === swap.id;
-                const canCancel = swap.requesterUserId === currentUserId || canEdit;
+                const isRequester =
+                  swap.requesterUserId === currentUserId ||
+                  (matchedSelf && matchedSelf.member.id === swap.requesterMemberId);
+                const canCancel = isRequester || canEdit;
+                const isOpenShift = swap.status === 'open';
                 return (
                   <div
                     key={swap.id}
-                    className="rounded-2xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 space-y-2.5"
+                    className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                      isOpenShift
+                        ? 'border-sky-200/80 dark:border-sky-900/60 bg-sky-50/40 dark:bg-sky-950/20'
+                        : 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -487,15 +540,33 @@ export function SwapSchedulePanel({
                       <ArrowLeftRight className="w-4 h-4 text-amber-500 shrink-0" />
 
                       <div className="min-w-0 text-right">
-                        <p className="font-bold text-slate-900 dark:text-white truncate">
-                          {swap.targetMemberName}
-                        </p>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                          {formatShortDateID(swap.targetDate)}
-                        </p>
-                        <div className="mt-1 flex justify-end">
-                          {renderCodeBadge(swap.targetCode)}
-                        </div>
+                        {isOpenShift ? (
+                          <>
+                            <p className="font-bold text-sky-700 dark:text-sky-300 truncate">
+                              Terbuka untuk Rekan
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {formatShortDateID(swap.requesterDate)}
+                            </p>
+                            <div className="mt-1 flex justify-end">
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300">
+                                Belum Ada Pengganti
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-bold text-slate-900 dark:text-white truncate">
+                              {swap.targetMemberName}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {formatShortDateID(swap.targetDate)}
+                            </p>
+                            <div className="mt-1 flex justify-end">
+                              {renderCodeBadge(swap.targetCode)}
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -505,8 +576,23 @@ export function SwapSchedulePanel({
                       </p>
                     )}
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {canCancel && !canEdit && (
+                    <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+                      {isOpenShift && !isRequester && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleReviewSwap(swap, 'claim_open')}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-[11px] font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-2xs disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <UserCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>Saya Bersedia Gantikan</span>
+                        </button>
+                      )}
+                      {canCancel && (isOpenShift || !canEdit) && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -516,7 +602,7 @@ export function SwapSchedulePanel({
                           Batalkan
                         </button>
                       )}
-                      {canEdit && (
+                      {canEdit && !isOpenShift && (
                         <>
                           <button
                             type="button"
@@ -630,6 +716,32 @@ export function SwapSchedulePanel({
                 </div>
               )}
 
+              {/* Pilihan Mode: Tukar Langsung vs Lepas Shift Terbuka */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setSwapMode('direct')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    swapMode === 'direct'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-300 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Tukar Langsung (1-on-1)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSwapMode('open')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    swapMode === 'open'
+                      ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-300 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Lepas Shift (Cari Pengganti)
+                </button>
+              </div>
+
               {/* Sisi Asal / Pemohon */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -676,61 +788,72 @@ export function SwapSchedulePanel({
                 </div>
               </div>
 
-              {/* Sisi Tujuan / Rekan */}
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    2. Ditukar Dengan (Tujuan)
-                  </span>
-                  {renderCodeBadge(tgtCode)}
-                </div>
+              {/* Sisi Tujuan / Rekan (Hanya saat Tukar Langsung) */}
+              {swapMode === 'direct' ? (
+                <>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        2. Ditukar Dengan (Tujuan)
+                      </span>
+                      {renderCodeBadge(tgtCode)}
+                    </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                      Rekan Piket Tujuan
-                    </label>
-                    <select
-                      value={targetKey}
-                      onChange={(e) => setTargetKey(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
-                    >
-                      {allMembers.map((opt) => {
-                        const k = `${opt.section}::${opt.member.id}`;
-                        const codeAtDate =
-                          String(opt.member.cells?.[targetDate] || '').trim().toUpperCase() ||
-                          'L';
-                        return (
-                          <option key={k} value={k}>
-                            {opt.member.name} [{codeAtDate}] (
-                            {opt.section === 'magang' ? 'Magang' : 'Freelance'})
-                          </option>
-                        );
-                      })}
-                    </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Rekan Piket Tujuan
+                        </label>
+                        <select
+                          value={targetKey}
+                          onChange={(e) => setTargetKey(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+                        >
+                          {allMembers.map((opt) => {
+                            const k = `${opt.section}::${opt.member.id}`;
+                            const codeAtDate =
+                              String(opt.member.cells?.[targetDate] || '').trim().toUpperCase() ||
+                              'L';
+                            return (
+                              <option key={k} value={k}>
+                                {opt.member.name} [{codeAtDate}] (
+                                {opt.section === 'magang' ? 'Magang' : 'Freelance'})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Tanggal Tujuan
+                        </label>
+                        <input
+                          type="date"
+                          value={targetDate}
+                          onChange={(e) => setTargetDate(e.target.value)}
+                          required
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                      Tanggal Tujuan
-                    </label>
-                    <input
-                      type="date"
-                      value={targetDate}
-                      onChange={(e) => setTargetDate(e.target.value)}
-                      required
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {potentialConflictWarning && (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-                  <span>
-                    <strong>Catatan Bentrok:</strong> {potentialConflictWarning}
-                  </span>
+                  {potentialConflictWarning && (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                      <span>
+                        <strong>Catatan Bentrok:</strong> {potentialConflictWarning}
+                      </span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="p-3.5 rounded-2xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-sky-900 dark:text-sky-200 space-y-1">
+                  <p className="font-bold">Mode Lepas Shift Terbuka</p>
+                  <p className="text-[11px] text-sky-800 dark:text-sky-300 leading-relaxed">
+                    Shift Anda pada tanggal <strong>{formatShortDateID(requesterDate)}</strong> ({reqCode}) akan muncul di papan <strong>Cari Pengganti</strong> agar rekan lain bisa mengambilnya secara sukarela sebelum disetujui Admin.
+                  </p>
                 </div>
               )}
 

@@ -1,6 +1,7 @@
 'use server';
 
 import {
+  ensureAttendanceRecord,
   updateNote,
   claimDeviceForAttendance,
   lockAttendance,
@@ -10,15 +11,38 @@ import {
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { appendScheduleAuditLog } from '@/lib/schedule/attendance-lock';
 import { todayWITA } from '@/lib/dates';
 import type { PdfAttendanceItem } from '@/lib/pdf';
 import type { ShiftType, JobType } from '@/lib/supabase/types';
 
+export async function ensureAttendanceAction(
+  workDate: string,
+  shiftType: ShiftType,
+  jobType: JobType = 'marketer'
+) {
+  return await ensureAttendanceRecord(workDate, shiftType, jobType);
+}
+
 export async function saveNoteAction(
   attendanceId: string,
-  note: string
-) {
-  return await updateNote(attendanceId, note);
+  note: string,
+  meta?: { workDate: string; shiftType: ShiftType; jobType: JobType }
+): Promise<{ success: boolean; attendanceId?: string; error?: string }> {
+  let targetId = attendanceId;
+  if (!targetId && meta) {
+    if (!note.trim()) return { success: true };
+    const ensured = await ensureAttendanceRecord(meta.workDate, meta.shiftType, meta.jobType);
+    if (!ensured.attendanceId) {
+      return { success: false, error: ensured.error || 'Gagal menyiapkan form absensi.' };
+    }
+    targetId = ensured.attendanceId;
+  }
+  if (!targetId) {
+    return { success: false, error: 'ID absensi tidak valid.' };
+  }
+  const res = await updateNote(targetId, note);
+  return { ...res, attendanceId: targetId };
 }
 
 export async function claimDeviceAction(
@@ -53,6 +77,15 @@ export async function unlockAttendanceAction(
   shift: string
 ) {
   const result = await unlockAttendance(attendanceId);
+  if (result.success) {
+    const profile = await getCurrentUserProfile();
+    await appendScheduleAuditLog({
+      actorUserId: profile.userId || '',
+      actorName: profile.fullName || profile.email || 'Admin',
+      category: 'attendance',
+      summary: `Membuka kunci absensi piket ${date} (${shift})`,
+    });
+  }
   revalidatePath(`/absen/${date}/${shift}`);
   revalidatePath('/');
   revalidatePath('/riwayat');
@@ -178,6 +211,14 @@ export async function changeAttendanceOfficerAction(
     const supabase = await createClient();
     const { isMaster } = await getCurrentUserProfile();
 
+    const resolvedAttendanceId = attendanceId;
+    if (!resolvedAttendanceId) {
+      return {
+        success: false,
+        error: 'Belum ada data absensi pada slot ini untuk dialihkan.',
+      };
+    }
+
     if (!isMaster) {
       return {
         success: false,
@@ -217,7 +258,7 @@ export async function changeAttendanceOfficerAction(
     const { error: updateError } = await supabase
       .from('attendances')
       .update(updateData)
-      .eq('id', attendanceId);
+      .eq('id', resolvedAttendanceId);
 
     if (updateError) {
       if (updateError.message.includes('not-null') || updateError.message.includes('null value in column')) {
@@ -234,7 +275,7 @@ export async function changeAttendanceOfficerAction(
       await supabase
         .from('attachments')
         .update({ user_id: targetUserId })
-        .eq('attendance_id', attendanceId);
+        .eq('attendance_id', resolvedAttendanceId);
     }
 
     revalidatePath(`/absen/${date}/${shift}`);

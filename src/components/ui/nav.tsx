@@ -56,6 +56,7 @@ export interface AppNavProps {
   userName?: string | null;
   userEmail?: string | null;
   roles?: AppRole[];
+  pendingSwapCount?: number;
   children: React.ReactNode;
 }
 
@@ -144,7 +145,8 @@ function getNavigationSections(
   isMaster: boolean,
   canAccessPiket: boolean,
   canAccessHarian: boolean,
-  canAccessRekapHarian: boolean
+  canAccessRekapHarian: boolean,
+  pendingSwapCount: number = 0
 ): NavSection[] {
   const piketItems: NavItem[] = [];
   // Halaman Piket HANYA untuk pengguna yang memiliki akses piket (Petugas Piket, Freelance, Senior, Admin, Owner)
@@ -164,6 +166,9 @@ function getNavigationSections(
         href: '/schedule',
         label: 'Jadwal Piket',
         icon: CalendarDays,
+        ...(pendingSwapCount > 0
+          ? { badge: String(pendingSwapCount), badgeColor: 'bg-amber-500 text-white' }
+          : {}),
       }
     );
   }
@@ -272,6 +277,7 @@ export function AppNavigation({
   userName,
   userEmail,
   roles,
+  pendingSwapCount = 0,
   children,
 }: AppNavProps) {
   const pathname = usePathname();
@@ -310,7 +316,8 @@ export function AppNavigation({
     isMaster,
     userCanAccessPiket,
     userCanAccessHarian,
-    userCanAccessRekapHarian
+    userCanAccessRekapHarian,
+    pendingSwapCount
   );
   const allNavItems = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
   const displayName = userName || userEmail || 'Pengguna';

@@ -1,6 +1,9 @@
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { checkAttendanceScheduleAccessById } from '@/lib/schedule/attendance-lock';
+import {
+  checkAttendanceScheduleAccessById,
+  getScheduleAccessForSlot,
+} from '@/lib/schedule/attendance-lock';
 import type { Attendance, Attachment, ShiftType, JobType, AttachmentKind } from '@/lib/supabase/types';
 
 export interface AttachmentWithUrl extends Attachment {
@@ -12,6 +15,68 @@ export interface AttendanceDetail extends Attendance {
   attachments: AttachmentWithUrl[];
 }
 
+export async function ensureAttendanceRecord(
+  work_date: string,
+  shift_type: ShiftType,
+  job_type: JobType = 'marketer'
+): Promise<{ attendanceId: string | null; error?: string }> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { attendanceId: null, error: 'Tidak terautentikasi' };
+
+  const profile = await getCurrentUserProfile();
+  const scheduleAccess = await getScheduleAccessForSlot(
+    work_date,
+    shift_type,
+    job_type,
+    profile,
+    supabase
+  );
+  if (!scheduleAccess.isAllowed) {
+    return {
+      attendanceId: null,
+      error: scheduleAccess.blockReason || 'Slot piket ini terkunci sesuai Jadwal Piket.',
+    };
+  }
+
+  const { data: existing, error: findError } = await supabase
+    .from('attendances')
+    .select('id')
+    .eq('work_date', work_date)
+    .eq('shift_type', shift_type)
+    .eq('job_type', job_type)
+    .maybeSingle();
+
+  if (findError) return { attendanceId: null, error: findError.message };
+  if (existing?.id) return { attendanceId: existing.id };
+
+  const { data: created, error: createError } = await supabase
+    .from('attendances')
+    .insert({
+      user_id: user.id,
+      work_date,
+      shift_type,
+      job_type,
+    })
+    .select('id')
+    .single();
+
+  if (createError) {
+    // Handle race condition jika 2 request bersamaan mencoba membuat baris yang sama
+    const { data: retryExisting } = await supabase
+      .from('attendances')
+      .select('id')
+      .eq('work_date', work_date)
+      .eq('shift_type', shift_type)
+      .eq('job_type', job_type)
+      .maybeSingle();
+    if (retryExisting?.id) return { attendanceId: retryExisting.id };
+    return { attendanceId: null, error: createError.message };
+  }
+
+  return { attendanceId: created.id };
+}
+
 export async function getAttendanceWithAttachments(
   work_date: string,
   shift_type: ShiftType,
@@ -21,7 +86,7 @@ export async function getAttendanceWithAttachments(
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { attendance: null, error: 'Tidak terautentikasi' };
 
-  // Fetch attendance record for this date, shift, and job_type
+  // Fetch attendance record for this date, shift, and job_type (tanpa membuat baris kosong saat sekadar dibuka)
   const { data: existingAttendance, error: attError } = await supabase
     .from('attendances')
     .select('*')
@@ -34,26 +99,28 @@ export async function getAttendanceWithAttachments(
     return { attendance: null, error: attError.message };
   }
 
-  let attendance = existingAttendance;
-
-  if (!attendance) {
-    // Create new attendance
-    const { data: created, error: createError } = await supabase
-      .from('attendances')
-      .insert({
-        user_id: user.id,
+  if (!existingAttendance) {
+    return {
+      attendance: {
+        id: '',
+        user_id: null as unknown as string,
         work_date,
         shift_type,
         job_type,
-      })
-      .select()
-      .single();
-
-    if (createError) {
-      return { attendance: null, error: createError.message };
-    }
-    attendance = created;
+        note: null,
+        is_locked: false,
+        locked_at: null,
+        locked_by: null,
+        device_id: null,
+        device_info: null,
+        created_at: '',
+        updated_at: '',
+        attachments: [],
+      } as AttendanceDetail,
+    };
   }
+
+  let attendance = existingAttendance;
 
   // Fetch attachments
   const { data: attachmentsData, error: attachError } = await supabase

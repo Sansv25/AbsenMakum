@@ -4,16 +4,26 @@ import { useState, useEffect, useRef } from 'react';
 import { saveNoteAction } from '@/app/(app)/absen/[date]/[shift]/actions';
 import { Loader2, CheckCircle2, Lock } from 'lucide-react';
 
+import type { ShiftType, JobType } from '@/lib/supabase/types';
+
 interface NoteAutosaveProps {
   attendanceId: string;
   initialNote: string | null;
   canEdit?: boolean;
+  workDate?: string;
+  shiftType?: ShiftType;
+  jobType?: JobType;
+  onAttendanceCreated?: (id: string) => void;
 }
 
 export function NoteAutosave({
   attendanceId,
   initialNote,
   canEdit = true,
+  workDate,
+  shiftType,
+  jobType = 'marketer',
+  onAttendanceCreated,
 }: NoteAutosaveProps) {
   const [note, setNote] = useState(initialNote ?? '');
   const [saving, setSaving] = useState(false);
@@ -39,9 +49,16 @@ export function NoteAutosave({
 
     timerRef.current = setTimeout(async () => {
       setSaving(true);
-      await saveNoteAction(attendanceId, val);
+      const res = await saveNoteAction(
+        attendanceId,
+        val,
+        workDate && shiftType ? { workDate, shiftType, jobType } : undefined
+      );
+      if (res?.attendanceId && res.attendanceId !== attendanceId) {
+        onAttendanceCreated?.(res.attendanceId);
+      }
       setSaving(false);
-      setSaved(true);
+      setSaved(Boolean(res?.success));
       setTimeout(() => setSaved(false), 3000);
     }, 1000);
   }
@@ -50,9 +67,16 @@ export function NoteAutosave({
     if (!canEdit) return;
     if (timerRef.current) clearTimeout(timerRef.current);
     setSaving(true);
-    await saveNoteAction(attendanceId, note);
+    const res = await saveNoteAction(
+      attendanceId,
+      note,
+      workDate && shiftType ? { workDate, shiftType, jobType } : undefined
+    );
+    if (res?.attendanceId && res.attendanceId !== attendanceId) {
+      onAttendanceCreated?.(res.attendanceId);
+    }
     setSaving(false);
-    setSaved(true);
+    setSaved(Boolean(res?.success));
     setTimeout(() => setSaved(false), 3000);
   }
 

@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { getScheduleSwaps } from '@/lib/schedule/attendance-lock';
 import { AppNavigation } from '@/components/ui/nav';
 import { NavigationProgress } from '@/components/ui/navigation-progress';
 import { AutoRecapWatcher } from '@/components/recap/auto-recap-watcher';
@@ -31,6 +32,22 @@ export default async function AppLayout({
     isSenior,
   } = profile;
 
+  let pendingSwapCount = 0;
+  if (canAccessPiket) {
+    try {
+      const swaps = await getScheduleSwaps();
+      pendingSwapCount = canManageSettings
+        ? swaps.filter((s) => s.status === 'pending' || s.status === 'open').length
+        : swaps.filter(
+            (s) =>
+              s.status === 'open' ||
+              (s.status === 'pending' && s.requesterUserId === profile.userId)
+          ).length;
+    } catch {
+      pendingSwapCount = 0;
+    }
+  }
+
   return (
     <>
       <NavigationProgress />
@@ -45,6 +62,7 @@ export default async function AppLayout({
         userName={fullName || email || undefined}
         userEmail={email ?? undefined}
         roles={roles}
+        pendingSwapCount={pendingSwapCount}
       >
         {children}
       </AppNavigation>
