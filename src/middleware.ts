@@ -22,8 +22,9 @@ const PUBLIC_ROUTES = [
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  // Endpoint cron, webhook Fonnte, vCard bot, dan proxy auth tidak perlu diproses ulang oleh auth middleware
+  // Endpoint cron, webhook Fonnte, vCard bot, file HTML verifikasi statis, dan proxy auth tidak perlu diproses ulang oleh auth middleware
   if (
+    pathname.endsWith('.html') ||
     pathname.startsWith('/api/cron') ||
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/api/fonnte/webhook') ||
@@ -90,6 +91,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|html)$).*)',
   ],
 };
