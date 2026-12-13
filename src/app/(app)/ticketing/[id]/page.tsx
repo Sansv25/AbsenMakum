@@ -302,7 +302,7 @@ function TicketDetailContent() {
     };
   }, [ticketId, loadTicketAndImages, fetchPendingDraft, fetchBotStatus]);
 
-  // Auto-sync cadangan berkala (15s hanya saat tab aktif; utama tetap via Supabase Realtime)
+  // Auto-sync cadangan berkala (5s saat tab aktif; utama lewat Supabase Broadcast karena DB memakai Neon)
   useEffect(() => {
     if (!ticketId) return;
 
@@ -315,12 +315,12 @@ function TicketDetailContent() {
       tickCount += 1;
 
       try {
-        if (tickCount % 2 === 0) {
+        if (tickCount % 3 === 0) {
           fetchBotStatus();
         }
         const supabase = createClient();
 
-        // 1. Ambil pesan chat terbaru langsung dari database
+        // 1. Ambil pesan chat terbaru langsung dari database Neon
         const { data: latestMsgs } = await supabase
           .from('ticket_messages')
           .select('*')
@@ -334,7 +334,8 @@ function TicketDetailContent() {
               prev.length > 0 &&
               latestMsgs.length > 0 &&
               (prev[prev.length - 1]?.id !== latestMsgs[latestMsgs.length - 1]?.id ||
-               prev[prev.length - 1]?.ig_mid !== latestMsgs[latestMsgs.length - 1]?.ig_mid);
+               prev[prev.length - 1]?.ig_mid !== latestMsgs[latestMsgs.length - 1]?.ig_mid ||
+               prev[prev.length - 1]?.body !== latestMsgs[latestMsgs.length - 1]?.body);
 
             if (hasNewLength || hasDifferentLast) {
               setTimeout(() => {
@@ -369,7 +370,7 @@ function TicketDetailContent() {
       } finally {
         isPolling = false;
       }
-    }, 15000);
+    }, 5000);
 
     const clockInterval = setInterval(() => {
       setNowMs(Date.now());
