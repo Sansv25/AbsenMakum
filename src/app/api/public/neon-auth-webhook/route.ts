@@ -64,26 +64,33 @@ async function verifyNeonWebhookSignature(
   rawBodyBytes: Uint8Array
 ): Promise<{ ok: boolean; reason?: string }> {
   const sigHeader =
+    req.headers.get('x-webhook-signature') ||
     req.headers.get('x-neon-signature') ||
     req.headers.get('neon-better-auth-signature') ||
     '';
   const kidHeader =
+    req.headers.get('x-webhook-signature-kid') ||
     req.headers.get('x-neon-signature-kid') ||
     req.headers.get('neon-better-auth-signature-kid') ||
     '';
   const tsHeader =
+    req.headers.get('x-webhook-timestamp') ||
     req.headers.get('x-neon-timestamp') ||
     req.headers.get('neon-better-auth-timestamp') ||
     '';
 
-  if (!sigHeader || !tsHeader) {
-    return { ok: false, reason: 'Header signature atau timestamp Neon tidak ditemukan.' };
+  if (!sigHeader) {
+    return { ok: false, reason: 'Header signature Neon tidak ditemukan.' };
   }
 
-  const tsNum = Number(tsHeader);
-  const tsMs = tsNum < 10_000_000_000 ? tsNum * 1000 : tsNum;
-  if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60_000) {
-    return { ok: false, reason: 'Timestamp webhook sudah kedaluwarsa.' };
+  const tsTrimmed = tsHeader.trim();
+  if (tsTrimmed) {
+    const tsMs = /^\d+$/.test(tsTrimmed)
+      ? (Number(tsTrimmed) < 10_000_000_000 ? Number(tsTrimmed) * 1000 : Number(tsTrimmed))
+      : Date.parse(tsTrimmed);
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60_000) {
+      return { ok: false, reason: `Timestamp webhook tidak valid/kedaluwarsa (${tsTrimmed}).` };
+    }
   }
 
   const parts = sigHeader.split('.');
@@ -92,11 +99,19 @@ async function verifyNeonWebhookSignature(
   }
   const [headerB64, , sigB64] = parts;
 
+  let resolvedKid = kidHeader;
+  if (!resolvedKid) {
+    try {
+      const hdrJson = JSON.parse(new TextDecoder().decode(fromBase64Url(headerB64))) as { kid?: string };
+      if (hdrJson?.kid) resolvedKid = hdrJson.kid;
+    } catch { }
+  }
+
   let keys = await getNeonJwksKeys(false);
-  let matchedKey = keys.find((k) => (!kidHeader || k.kid === kidHeader) && k.x && k.kty === 'OKP');
+  let matchedKey = keys.find((k) => (!resolvedKid || k.kid === resolvedKid) && k.x && k.kty === 'OKP');
   if (!matchedKey) {
     keys = await getNeonJwksKeys(true);
-    matchedKey = keys.find((k) => (!kidHeader || k.kid === kidHeader) && k.x && k.kty === 'OKP');
+    matchedKey = keys.find((k) => (!resolvedKid || k.kid === resolvedKid) && k.x && k.kty === 'OKP');
   }
   if (!matchedKey) {
     return { ok: false, reason: 'Public key JWKS Neon tidak ditemukan.' };
@@ -104,8 +119,13 @@ async function verifyNeonWebhookSignature(
 
   const bodyB64 = toBase64Url(rawBodyBytes);
   const enc = new TextEncoder();
-  const payloadB64 = toBase64Url(enc.encode(`${tsHeader}.${bodyB64}`));
-  const signingInput = enc.encode(`${headerB64}.${payloadB64}`);
+  const candidates: string[] = [];
+  if (tsTrimmed) {
+    candidates.push(toBase64Url(enc.encode(`${tsTrimmed}.${bodyB64}`)));
+    candidates.push(toBase64Url(enc.encode(`${tsTrimmed}.${new TextDecoder().decode(rawBodyBytes)}`)));
+  }
+  candidates.push(bodyB64);
+
   const sigBytes = fromBase64Url(sigB64);
 
   const cryptoKey = await crypto.subtle.importKey(
@@ -120,13 +140,19 @@ async function verifyNeonWebhookSignature(
     ['verify']
   );
 
-  const isValid = await crypto.subtle.verify(
-    'Ed25519',
-    cryptoKey,
-    sigBytes as BufferSource,
-    signingInput as BufferSource
-  );
-  return isValid ? { ok: true } : { ok: false, reason: 'Signature Ed25519 tidak cocok.' };
+  for (const payloadB64 of candidates) {
+    const signingInput = enc.encode(`${headerB64}.${payloadB64}`);
+    const isValid = await crypto.subtle.verify(
+      'Ed25519',
+      cryptoKey,
+      sigBytes as BufferSource,
+      signingInput as BufferSource
+    );
+    if (isValid) {
+      return { ok: true };
+    }
+  }
+  return { ok: false, reason: 'Signature Ed25519 tidak cocok.' };
 }
 
 function escapeHtml(text: string): string {
@@ -226,16 +252,9 @@ export async function POST(req: Request) {
     const payload = JSON.parse(rawText) as {
       type?: string;
       event_type?: string;
-      event_data?: {
-        otp_code?: string;
-        otpCode?: string;
-        otp?: string;
-        otp_type?: string;
-        otpType?: string;
-        magic_link_url?: string;
-        magicLinkUrl?: string;
-        url?: string;
-      };
+      event?: string;
+      data?: Record<string, unknown>;
+      event_data?: Record<string, unknown>;
       user?: {
         email?: string;
         name?: string;
@@ -243,15 +262,25 @@ export async function POST(req: Request) {
       email?: string;
     };
 
-    const eventType = payload.type || payload.event_type || '';
-    const recipientEmail = (payload.user?.email || payload.email || '').trim();
-    const recipientName = (payload.user?.name || recipientEmail.split('@')[0] || 'Rekan ICONNET').trim();
+    const eventType = payload.type || payload.event_type || payload.event || '';
+    const eventObj = (payload.event_data || payload.data || {}) as Record<string, unknown>;
+    const recipientEmail = (
+      payload.user?.email ||
+      (typeof eventObj.email === 'string' ? eventObj.email : '') ||
+      payload.email ||
+      ''
+    ).trim();
+    const recipientName = (
+      payload.user?.name ||
+      recipientEmail.split('@')[0] ||
+      'Rekan ICONNET'
+    ).trim();
 
     if (!recipientEmail) {
       return NextResponse.json({ error: 'Email penerima tidak tersedia dalam payload.' }, { status: 400 });
     }
 
-    const dbUrl = process.env.DATABASE_URL;
+    const dbUrl = (process.env.DATABASE_URL || '').trim() || (process.env.DATABASE_URL_UNPOOLED || '').trim();
     if (!dbUrl) {
       return NextResponse.json({ error: 'DATABASE_URL belum tersedia.' }, { status: 500 });
     }
@@ -284,13 +313,10 @@ export async function POST(req: Request) {
     let emailData: { subject: string; html: string } | null = null;
     if (eventType === 'send.otp') {
       const otpCode = String(
-        payload.event_data?.otp_code ||
-          payload.event_data?.otpCode ||
-          payload.event_data?.otp ||
-          ''
+        eventObj.otp_code || eventObj.otpCode || eventObj.otp || eventObj.code || ''
       ).trim();
       const otpType = String(
-        payload.event_data?.otp_type || payload.event_data?.otpType || 'sign-in'
+        eventObj.otp_type || eventObj.otpType || eventObj.type || 'sign-in'
       ).trim();
       if (!otpCode) {
         return NextResponse.json({ error: 'OTP code kosong pada event send.otp.' }, { status: 400 });
@@ -298,10 +324,7 @@ export async function POST(req: Request) {
       emailData = buildOtpEmailContent({ otpCode, otpType, recipientName });
     } else if (eventType === 'send.magic_link') {
       const magicLinkUrl = String(
-        payload.event_data?.magic_link_url ||
-          payload.event_data?.magicLinkUrl ||
-          payload.event_data?.url ||
-          ''
+        eventObj.magic_link_url || eventObj.magicLinkUrl || eventObj.url || ''
       ).trim();
       if (!magicLinkUrl) {
         return NextResponse.json({ error: 'URL magic link kosong.' }, { status: 400 });
