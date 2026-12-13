@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   Send,
   Camera,
+  User,
   Users,
   X,
   CheckCheck,
@@ -615,7 +616,7 @@ export function AttendanceChatClient({
       if (!isAdmin) {
         showAlert(
           'Foto Wajib Diisi',
-          'Untuk melakukan Absen Foto, silakan ambil foto selfie kehadiran terlebih dahulu.',
+          'Untuk melakukan Absen Sendiri (1 orang), silakan ambil foto selfie terlebih dahulu — atau pilih Absen Bareng jika bersama rekan.',
           'warning'
         );
         return;
@@ -712,19 +713,36 @@ export function AttendanceChatClient({
     setLightboxOpen(true);
   }
 
+  const hasCurrentUserAttendedToday = messages.some((m) => {
+    if (m.feed_type !== 'absen_pagi' && m.feed_type !== 'group_attendance') return false;
+    if (m.user_id === currentUserId) return true;
+    return Boolean(m.group_members?.some((gm) => gm.user_id === currentUserId));
+  });
+
   return (
     <div className="flex flex-col h-full max-h-full w-full max-w-3xl mx-auto bg-slate-50 dark:bg-slate-950 border-x border-slate-200 dark:border-slate-800 shadow-sm relative overflow-hidden">
       {/* 1. Top Bar */}
       <div className="shrink-0 px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 z-10 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
             <MessageSquare className="w-4 h-4" />
           </div>
-          <div>
-            <h1 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-none">
-              Absen Harian
-            </h1>
-            <p className="text-[11px] text-slate-500 mt-1">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h1 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-none">
+                Absen Harian
+              </h1>
+              {hasCurrentUserAttendedToday ? (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  <CheckCircle2 className="w-2.5 h-2.5" /> Sudah Absen
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  Belum Absen
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1 truncate">
               {formatIndonesia(workDate)}
             </p>
           </div>
@@ -792,22 +810,54 @@ export function AttendanceChatClient({
 
         {/* Empty State */}
         {messages.length === 0 && !loading && (
-          <div className="flex flex-col items-center justify-center py-20 px-4 text-center">
-            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mb-2">
+          <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mb-2.5">
               <MessageSquare className="w-6 h-6" />
             </div>
-            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Belum ada absensi pagi hari ini.
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Belum ada absensi hari ini. Pilih metode sesuai kondisi Anda:
             </p>
-            <p className="text-[11px] text-slate-400 mt-0.5 mb-4">
-              Kirim foto selfie atau buka Absen Bareng untuk scan QR bersama rekan.
-            </p>
-            <button
-              onClick={() => setGroupModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 rounded-lg transition"
-            >
-              <Users className="w-3.5 h-3.5" /> Buka Absen Bareng
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-4 w-full max-w-md text-left">
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedType('absen_pagi');
+                  setCameraFacingMode('user');
+                  setCameraOpen(true);
+                }}
+                className="flex items-start gap-2.5 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 transition shadow-2xs"
+              >
+                <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <User className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Absen Sendiri
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                    Datang sendirian (hanya mencatat 1 akun Anda).
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(true)}
+                className="flex items-start gap-2.5 p-3 rounded-2xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/30 hover:border-amber-400 dark:hover:border-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition shadow-2xs"
+              >
+                <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/70 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                    Absen Bareng (QR)
+                  </div>
+                  <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 leading-snug mt-0.5">
+                    Datang bersama teman (2+ orang tercatat sekaligus).
+                  </div>
+                </div>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1164,13 +1214,34 @@ export function AttendanceChatClient({
               />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200 flex-wrap">
                 <Camera className="w-3.5 h-3.5 text-blue-500" />
                 <span className="truncate">Foto GPS Map Terlampir</span>
+                {feedType === 'absen_pagi' && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+                    1 Orang (Sendiri)
+                  </span>
+                )}
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                Foto siap dikirim dengan watermark waktu &amp; lokasi
-              </p>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {feedType === 'absen_pagi'
+                    ? 'Hanya mencatat akun Anda.'
+                    : 'Foto siap dikirim dengan watermark waktu & lokasi'}
+                </p>
+                {feedType === 'absen_pagi' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAttachment();
+                      setGroupModalOpen(true);
+                    }}
+                    className="text-[10px] font-bold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                  >
+                    Foto bareng teman? Ganti ke Absen Bareng →
+                  </button>
+                )}
+              </div>
             </div>
             <button
               type="button"
@@ -1263,34 +1334,72 @@ export function AttendanceChatClient({
           </div>
         )}
 
-        {/* PILIHAN MODE: ABSEN FOTO ATAU CHAT */}
-        <div className="flex items-center gap-1.5 mb-2 text-xs">
+        {/* PILIHAN METODE ABSEN / CHAT YANG JELAS */}
+        <div className="flex items-center gap-1.5 mb-2 text-xs overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => {
               setFeedType('absen_pagi');
               setShowAttachMenu(false);
             }}
-            className={`px-2.5 py-1 rounded-lg font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-medium whitespace-nowrap transition border ${
               feedType === 'absen_pagi'
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
-                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 font-semibold shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            📷 Absen Foto
+            <User className="w-3.5 h-3.5" />
+            <span>Absen Sendiri</span>
+            <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-blue-100/80 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
+              1 org
+            </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowAttachMenu(false);
+              setGroupModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-semibold whitespace-nowrap transition border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70"
+            title="Pilih ini jika datang bareng rekan agar semua ikut tercatat hadir"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Absen Bareng</span>
+            <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-amber-200/70 dark:bg-amber-900/80 text-amber-900 dark:text-amber-200">
+              2+ org • QR
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setFeedType('chat')}
-            className={`px-2.5 py-1 rounded-lg font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-medium whitespace-nowrap transition border ${
               feedType === 'chat'
-                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
-                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-slate-300 dark:border-slate-700 font-semibold shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            💬 Obrolan
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Obrolan</span>
           </button>
         </div>
+
+        {/* BANNER PENGINGAT ANTI SALAH PILIH (MUNCUL SAAT BELUM ABSEN DI MODE SENDIRI) */}
+        {feedType === 'absen_pagi' && !hasCurrentUserAttendedToday && !attachedFile && (
+          <div className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 text-[11px]">
+            <span className="text-amber-900 dark:text-amber-200 leading-snug">
+              Mode <strong>Absen Sendiri</strong> hanya mencatat <strong>1 akun Anda</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => setGroupModalOpen(true)}
+              className="shrink-0 font-bold text-amber-700 dark:text-amber-300 hover:underline"
+            >
+              Bareng teman? Klik sini →
+            </button>
+          </div>
+        )}
 
         {/* FORM INPUT PESAN */}
         <form onSubmit={handleSendMessage} className="flex items-center gap-2">
@@ -1408,8 +1517,8 @@ export function AttendanceChatClient({
                 ? attachedFile
                   ? 'Keterangan absen foto (opsional)...'
                   : isAdmin
-                  ? 'Ambil foto atau tulis keterangan hadir (Admin boleh tanpa foto)...'
-                  : 'Wajib ambil foto selfie untuk Absen Masuk...'
+                  ? 'Foto sendiri / keterangan hadir (Admin boleh tanpa foto)...'
+                  : 'Ambil foto sendiri (1 orang) untuk Absen Masuk...'
                 : 'Tulis pesan / ketik @ untuk tag...'
             }
             className="flex-1 px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
