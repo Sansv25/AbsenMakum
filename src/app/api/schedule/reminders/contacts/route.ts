@@ -57,7 +57,8 @@ export async function GET(request: NextRequest) {
     ]);
 
     type ContactEntry = {
-      name: string;
+      displayName: string;
+      vcardName: string;
       phone: string; // 628...
       roleLabel: string;
     };
@@ -71,7 +72,8 @@ export async function GET(request: NextRequest) {
       const roleLabel = roles.length > 0 ? roles.join('/') : 'petugas';
       const displayName = (p.full_name || p.email || wa).trim();
       byPhone.set(wa, {
-        name: `${displayName} (ICONNET)`,
+        displayName,
+        vcardName: `${displayName} (ICONNET)`,
         phone: wa,
         roleLabel,
       });
@@ -95,24 +97,25 @@ export async function GET(request: NextRequest) {
       if (!isUsableWaNumber(wa) || byPhone.has(wa)) continue;
       const resolvedName = memberNameById.get(key) || key;
       byPhone.set(wa, {
-        name: `${resolvedName} (ICONNET)`,
+        displayName: resolvedName,
+        vcardName: `${resolvedName} (ICONNET)`,
         phone: wa,
         roleLabel: 'schedule',
       });
     }
 
     const contacts = Array.from(byPhone.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, 'id')
+      a.displayName.localeCompare(b.displayName, 'id')
     );
 
     if (format === 'csv') {
-      const lines = ['name,number,var1'];
+      const lines = ['Whatsapp,Name,Variable'];
       for (const c of contacts) {
         lines.push(
           [
-            escapeCsvCell(c.name),
             escapeCsvCell(c.phone),
-            escapeCsvCell(c.roleLabel),
+            escapeCsvCell(c.displayName),
+            escapeCsvCell(`ICONNET|${c.roleLabel}`),
           ].join(',')
         );
       }
@@ -130,8 +133,8 @@ export async function GET(request: NextRequest) {
       [
         'BEGIN:VCARD',
         'VERSION:3.0',
-        `FN:${escapeVcardValue(c.name)}`,
-        `N:;${escapeVcardValue(c.name)};;;`,
+        `FN:${escapeVcardValue(c.vcardName)}`,
+        `N:;${escapeVcardValue(c.vcardName)};;;`,
         'ORG:ICONNET Magang & Piket',
         `TITLE:${escapeVcardValue(c.roleLabel)}`,
         `TEL;TYPE=CELL,VOICE:+${c.phone}`,
