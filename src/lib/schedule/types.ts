@@ -1,8 +1,18 @@
+export interface ScheduleEligibleUser {
+  id: string;
+  fullName: string;
+  email: string;
+  roles: string[];
+  isApproved: boolean;
+}
+
 export interface ScheduleMember {
   id: string;
   name: string;
   roleOrArea: string;
   cells: Record<string, string>;
+  userId?: string;
+  userEmail?: string;
   nameBgColor?: string;
   nameTextColor?: string;
 }
@@ -34,6 +44,8 @@ export interface ScheduleRosterMember {
   id: string;
   name: string;
   roleOrArea: string;
+  userId?: string;
+  userEmail?: string;
   nameBgColor?: string;
   nameTextColor?: string;
 }
@@ -310,6 +322,8 @@ function toRosterMember(m: ScheduleMember): ScheduleRosterMember {
     name: String(m.name || '').trim(),
     roleOrArea: String(m.roleOrArea || '').trim(),
   };
+  if (m.userId) entry.userId = String(m.userId).trim();
+  if (m.userEmail) entry.userEmail = String(m.userEmail).trim().toLowerCase();
   if (m.nameBgColor) {
     entry.nameBgColor = normalizeHex(m.nameBgColor, m.nameBgColor);
     entry.nameTextColor = normalizeHex(m.nameTextColor, '#FFFFFF');
@@ -345,6 +359,10 @@ function parseRosterList(raw: unknown): ScheduleRosterMember[] {
       name,
       roleOrArea: String(obj.roleOrArea || '').trim(),
     };
+    const userIdRaw = String(obj.userId || '').trim();
+    const userEmailRaw = String(obj.userEmail || '').trim().toLowerCase();
+    if (userIdRaw) entry.userId = userIdRaw;
+    if (userEmailRaw) entry.userEmail = userEmailRaw;
     const bgRaw = String(obj.nameBgColor || '').trim();
     if (bgRaw) {
       entry.nameBgColor = normalizeHex(bgRaw, bgRaw);
@@ -392,6 +410,8 @@ export function applyRosterToMonthRows(
       name: rm.name,
       roleOrArea: rm.roleOrArea || existing?.roleOrArea || '',
       cells: existing?.cells ? { ...existing.cells } : {},
+      userId: rm.userId || existing?.userId,
+      userEmail: rm.userEmail || existing?.userEmail,
       nameBgColor: rm.nameBgColor,
       nameTextColor: rm.nameBgColor ? rm.nameTextColor || '#FFFFFF' : undefined,
     };

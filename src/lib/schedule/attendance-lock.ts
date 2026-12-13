@@ -136,10 +136,32 @@ function normalizeCustomPhonesMap(raw: unknown): Record<string, string> {
 }
 
 export function matchScheduleMemberToProfile(
-  member: Pick<ScheduleMember, 'id' | 'name'>,
+  member: Pick<ScheduleMember, 'id' | 'name' | 'userId' | 'userEmail'>,
   profiles: ProfileLookupRow[],
   customPhones: Record<string, string> = {}
 ): { matchedUserId: string | null; matchedProfileName: string | null } {
+  if (member.userId) {
+    const byId = profiles.find((p) => p.id === member.userId);
+    return {
+      matchedUserId: member.userId,
+      matchedProfileName:
+        byId?.full_name || byId?.email || member.userEmail || member.name || null,
+    };
+  }
+
+  if (member.userEmail) {
+    const targetEmail = member.userEmail.trim().toLowerCase();
+    const byEmail = profiles.find(
+      (p) => (p.email || '').trim().toLowerCase() === targetEmail
+    );
+    if (byEmail) {
+      return {
+        matchedUserId: byEmail.id,
+        matchedProfileName: byEmail.full_name || byEmail.email || null,
+      };
+    }
+  }
+
   const cleanName = member.name.trim().toLowerCase();
   if (!cleanName) return { matchedUserId: null, matchedProfileName: null };
 
@@ -207,12 +229,20 @@ export function matchScheduleMemberToProfile(
 }
 
 export function isUserMatchedToMember(
-  member: Pick<ScheduleMember, 'id' | 'name'>,
+  member: Pick<ScheduleMember, 'id' | 'name' | 'userId' | 'userEmail'>,
   matchedUserId: string | null,
   currentUser: Pick<ScheduleUserContext, 'userId' | 'fullName' | 'phone' | 'email'>,
   customPhones: Record<string, string> = {}
 ): boolean {
   if (!currentUser.userId) return false;
+  if (member.userId) {
+    return member.userId === currentUser.userId;
+  }
+  if (member.userEmail && currentUser.email) {
+    if (member.userEmail.trim().toLowerCase() === currentUser.email.trim().toLowerCase()) {
+      return true;
+    }
+  }
   if (matchedUserId) {
     return matchedUserId === currentUser.userId;
   }

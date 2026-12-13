@@ -35,9 +35,11 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { SwapSchedulePanel } from '@/components/schedule/swap-schedule-panel';
+import { MemberEmailDrawer } from '@/components/schedule/member-email-drawer';
 import type { ScheduleSwapRequest } from '@/lib/schedule/attendance-lock';
 import {
   MonthlyScheduleData,
+  ScheduleEligibleUser,
   ScheduleMember,
   ScheduleRosterSetting,
   SCHEDULE_ROSTER_SETTING_KEY,
@@ -69,6 +71,7 @@ interface ScheduleBoardProps {
   canEdit: boolean;
   currentUserId?: string;
   userName: string;
+  eligibleUsers?: ScheduleEligibleUser[];
   initialSwapDate?: string;
   initialSwapShift?: string;
   initialSwapJob?: string;
@@ -88,6 +91,7 @@ export function ScheduleBoard({
   canEdit,
   currentUserId = '',
   userName,
+  eligibleUsers = [],
   initialSwapDate,
   initialSwapShift,
   initialSwapJob,
@@ -182,13 +186,17 @@ export function ScheduleBoard({
     item: ShiftCodeMeta;
   } | null>(null);
 
-  // Add / edit member modal (nama + warna kelompok)
+  // Add / edit member modal (akun email + nama + warna kelompok)
   const [addTargetSection, setAddTargetSection] = useState<'magang' | 'freelance' | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberUserId, setNewMemberUserId] = useState('');
+  const [newMemberEmail, setNewMemberEmail] = useState('');
   const [memberEditor, setMemberEditor] = useState<{
     section: 'magang' | 'freelance';
     id: string;
     name: string;
+    userId: string;
+    userEmail: string;
     nameBgColor: string;
     nameTextColor: string;
   } | null>(null);
@@ -1018,6 +1026,8 @@ export function ScheduleBoard({
           ? {
               ...m,
               name: cleanName,
+              userId: memberEditor.userId.trim() || undefined,
+              userEmail: memberEditor.userEmail.trim().toLowerCase() || undefined,
               nameBgColor: memberEditor.nameBgColor || undefined,
               nameTextColor: memberEditor.nameBgColor
                 ? memberEditor.nameTextColor || '#FFFFFF'
@@ -1064,6 +1074,8 @@ export function ScheduleBoard({
       name: cleanName,
       roleOrArea: addTargetSection === 'freelance' ? 'Freelance' : 'Magang',
       cells: {},
+      ...(newMemberUserId ? { userId: newMemberUserId } : {}),
+      ...(newMemberEmail ? { userEmail: newMemberEmail } : {}),
     };
 
     const nextData: MonthlyScheduleData = {
@@ -1076,6 +1088,8 @@ export function ScheduleBoard({
 
     setAddTargetSection(null);
     setNewMemberName('');
+    setNewMemberUserId('');
+    setNewMemberEmail('');
     await persistSchedule(nextData, `${cleanName} ditambahkan`, true);
   };
 
@@ -1662,13 +1676,17 @@ export function ScheduleBoard({
                             section,
                             id: member.id,
                             name: member.name,
+                            userId: member.userId || '',
+                            userEmail: member.userEmail || '',
                             nameBgColor: member.nameBgColor || '',
                             nameTextColor: member.nameTextColor || '#FFFFFF',
                           });
                         }}
                         title={
                           editUnlocked
-                            ? `Klik nama "${member.name}" untuk atur warna kelompok / ubah nama`
+                            ? `Klik nama "${member.name}" untuk atur akun email (${member.userEmail || 'belum terhubung'}) & warna kelompok`
+                            : member.userEmail
+                            ? `${member.name} (${member.userEmail})`
                             : member.name
                         }
                         style={{
@@ -1722,6 +1740,12 @@ export function ScheduleBoard({
                             </span>
                           )}
                           <span className="truncate">{member.name}</span>
+                          {editUnlocked && !member.userId && (
+                            <span
+                              className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                              title="Belum terhubung ke akun email terdaftar"
+                            />
+                          )}
                         </div>
                       </td>
 
@@ -2186,6 +2210,8 @@ export function ScheduleBoard({
                         section,
                         id: member.id,
                         name: member.name,
+                        userId: member.userId || '',
+                        userEmail: member.userEmail || '',
                         nameBgColor: member.nameBgColor || '',
                         nameTextColor: member.nameTextColor || '#FFFFFF',
                       });
@@ -2208,8 +2234,17 @@ export function ScheduleBoard({
                       }`}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {member.name}
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                        <span className="truncate">{member.name}</span>
+                        {member.userEmail ? (
+                          <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 truncate hidden sm:inline">
+                            • {member.userEmail}
+                          </span>
+                        ) : editUnlocked ? (
+                          <span className="text-[10px] font-semibold text-amber-500 shrink-0">
+                            (Belum link email)
+                          </span>
+                        ) : null}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {section === 'magang'
@@ -3157,62 +3192,98 @@ export function ScheduleBoard({
       )}
 
       {/* Modal Tambah Anggota Baru */}
-      {addTargetSection && (
-        <div
-          onClick={() => setAddTargetSection(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
-        >
-          <form
-            onSubmit={handleAddMember}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+      {addTargetSection && (() => {
+        const assignedUsersById = new Map<string, { memberId: string; memberName: string }>();
+        for (const r of [...data.magangRows, ...data.freelanceRows]) {
+          if (r.userId) {
+            assignedUsersById.set(r.userId, { memberId: r.id, memberName: r.name });
+          }
+        }
+        const closeAddModal = () => {
+          setAddTargetSection(null);
+          setNewMemberName('');
+          setNewMemberUserId('');
+          setNewMemberEmail('');
+        };
+        return (
+          <div
+            onClick={closeAddModal}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
           >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Tambah Anggota {addTargetSection === 'magang' ? 'Piket Magang' : 'Freelance'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setAddTargetSection(null)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Nama Anggota
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoFocus
-                  value={newMemberName}
-                  onChange={(e) => setNewMemberName(e.target.value)}
-                  placeholder="Contoh: Budi"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
+            <form
+              onSubmit={handleAddMember}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Tambah Anggota {addTargetSection === 'magang' ? 'Piket Magang' : 'Freelance'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={closeAddModal}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            </div>
-            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
-              <button
-                type="button"
-                onClick={() => setAddTargetSection(null)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Tambahkan
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
+                <MemberEmailDrawer
+                  eligibleUsers={eligibleUsers}
+                  selectedUserId={newMemberUserId}
+                  selectedEmail={newMemberEmail}
+                  assignedUsersById={assignedUsersById}
+                  defaultRoleFilter={addTargetSection === 'freelance' ? 'all' : 'piket'}
+                  onSelectUser={(user) => {
+                    if (!user) {
+                      setNewMemberUserId('');
+                      setNewMemberEmail('');
+                      return;
+                    }
+                    setNewMemberUserId(user.id);
+                    setNewMemberEmail(user.email);
+                    if (!newMemberName.trim()) {
+                      setNewMemberName(user.fullName);
+                    }
+                  }}
+                />
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Nama Tampilan di Jadwal
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newMemberName}
+                    onChange={(e) => setNewMemberName(e.target.value)}
+                    placeholder="Contoh: Ajuz / Budi"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Boleh memakai nama panggilan singkat; kunci Absen Piket tetap mengikuti akun email di atas.
+                  </p>
+                </div>
+              </div>
+              <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
+                <button
+                  type="button"
+                  onClick={closeAddModal}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Tambahkan
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Modal Custom Kode & Warna Legenda Shift */}
       {legendEditor && (
@@ -3466,71 +3537,99 @@ export function ScheduleBoard({
       )}
 
       {/* Modal Atur Nama & Warna Kelompok Anggota */}
-      {memberEditor && (
-        <div
-          onClick={() => setMemberEditor(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
-        >
-          <form
-            onSubmit={handleSaveMemberStyle}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+      {memberEditor && (() => {
+        const assignedUsersById = new Map<string, { memberId: string; memberName: string }>();
+        for (const r of [...data.magangRows, ...data.freelanceRows]) {
+          if (r.userId) {
+            assignedUsersById.set(r.userId, { memberId: r.id, memberName: r.name });
+          }
+        }
+        return (
+          <div
+            onClick={() => setMemberEditor(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
           >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Palette className="w-4 h-4 text-blue-500" />
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Atur Nama &amp; Warna Kelompok
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMemberEditor(null)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              {/* Live Preview */}
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Preview di kolom Nama:
-                </span>
-                <div
-                  style={
-                    memberEditor.nameBgColor
-                      ? {
-                          backgroundColor: memberEditor.nameBgColor,
-                          color: memberEditor.nameTextColor || '#FFFFFF',
-                        }
-                      : undefined
-                  }
-                  className={`px-4 py-1.5 min-w-[110px] text-center font-bold text-xs border border-slate-200 dark:border-slate-700 ${
-                    memberEditor.nameBgColor
-                      ? ''
-                      : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                  }`}
-                >
-                  {memberEditor.name.trim() || 'Nama'}
+            <form
+              onSubmit={handleSaveMemberStyle}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-blue-500" />
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Atur Akun, Nama &amp; Warna Kelompok
+                  </h3>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setMemberEditor(null)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Nama Anggota
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={memberEditor.name}
-                  onChange={(e) =>
-                    setMemberEditor((prev) => (prev ? { ...prev, name: e.target.value } : null))
+              <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+                {/* Live Preview */}
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Preview di kolom Nama:
+                  </span>
+                  <div
+                    style={
+                      memberEditor.nameBgColor
+                        ? {
+                            backgroundColor: memberEditor.nameBgColor,
+                            color: memberEditor.nameTextColor || '#FFFFFF',
+                          }
+                        : undefined
+                    }
+                    className={`px-4 py-1.5 min-w-[110px] text-center font-bold text-xs border border-slate-200 dark:border-slate-700 ${
+                      memberEditor.nameBgColor
+                        ? ''
+                        : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {memberEditor.name.trim() || 'Nama'}
+                  </div>
+                </div>
+
+                <MemberEmailDrawer
+                  eligibleUsers={eligibleUsers}
+                  selectedUserId={memberEditor.userId}
+                  selectedEmail={memberEditor.userEmail}
+                  currentMemberId={memberEditor.id}
+                  currentMemberName={memberEditor.name}
+                  assignedUsersById={assignedUsersById}
+                  defaultRoleFilter={memberEditor.section === 'freelance' ? 'all' : 'piket'}
+                  onSelectUser={(user) =>
+                    setMemberEditor((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            userId: user ? user.id : '',
+                            userEmail: user ? user.email : '',
+                          }
+                        : null
+                    )
                   }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
-              </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Nama Anggota (Label Kolom)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={memberEditor.name}
+                    onChange={(e) =>
+                      setMemberEditor((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
 
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
@@ -3646,26 +3745,27 @@ export function ScheduleBoard({
                   </div>
                 )}
               </div>
-            </div>
+              </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
-              <button
-                type="button"
-                onClick={() => setMemberEditor(null)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Simpan
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
+                <button
+                  type="button"
+                  onClick={() => setMemberEditor(null)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Simpan
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 }

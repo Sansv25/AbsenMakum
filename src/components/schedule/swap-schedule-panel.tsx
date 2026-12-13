@@ -59,7 +59,16 @@ function formatShortDateID(dateStr: string): string {
   }).format(dt);
 }
 
-function matchMemberByUserName(members: MemberOption[], userName: string): MemberOption | null {
+function matchMemberForUser(
+  members: MemberOption[],
+  currentUserId: string,
+  userName: string
+): MemberOption | null {
+  if (currentUserId) {
+    const byId = members.find((opt) => opt.member.userId === currentUserId);
+    if (byId) return byId;
+  }
+
   const fullLower = userName.trim().toLowerCase();
   if (!fullLower) return null;
   const words = fullLower.split(/\s+/);
@@ -128,8 +137,8 @@ export function SwapSchedulePanel({
   );
 
   const matchedSelf = useMemo(
-    () => matchMemberByUserName(allMembers, userName),
-    [allMembers, userName]
+    () => matchMemberForUser(allMembers, currentUserId, userName),
+    [allMembers, currentUserId, userName]
   );
 
   const defaultDate = useMemo(() => {
