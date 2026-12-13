@@ -32,6 +32,7 @@ import { showAlert, showConfirm } from '@/lib/swal';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import { sendDailyRecapNowAction, sendDailyRecapWaNowAction } from '@/app/(app)/pengaturan/rekapan/actions';
 import { formatIndonesianPhone } from '@/lib/phone';
+import { blobToBase64, buildDailyPhotoPdfBlob } from '@/lib/client-photo-pdf';
 import {
   markManualAttendanceAction,
   updateManualAttendanceNoteAction,
@@ -349,12 +350,21 @@ export function RekapHarianClient({
 
     setBackingUpDrive(true);
     try {
+      const { blob, filename } = await buildDailyPhotoPdfBlob({
+        workDate: currentDate,
+        dateFormatted: formatIndonesia(currentDate),
+        recap: initialRecap,
+      });
+      const fileBase64 = await blobToBase64(blob);
+
       const res = await fetch('/api/backup/google-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'backup_daily_now',
-          workDate: currentDate,
+          action: 'upload_base64',
+          filename,
+          subFolderName: `Absen Harian/${currentDate.slice(0, 7)}`,
+          fileBase64,
         }),
       });
       const json = await res.json().catch(() => ({}));

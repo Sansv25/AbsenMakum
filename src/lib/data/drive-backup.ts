@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
+import type { PdfAttendanceItem } from '@/lib/pdf';
+import type { AppRole, ShiftType } from '@/lib/supabase/types';
 
 export const GOOGLE_DRIVE_BACKUP_SETTINGS_KEY = 'google_drive_backup_settings';
 
@@ -210,7 +212,9 @@ function doPost(e) {
     if (data.action === 'ping') {
       return jsonOut({
         ok: true,
-        message: 'Koneksi Google Drive berhasil!',
+        version: 2,
+        supportsPhotoPdf: true,
+        message: 'Koneksi Google Drive berhasil! (Apps Script v2 siap)',
         folderName: folder.getName(),
         folderUrl: folder.getUrl()
       });
@@ -352,6 +356,8 @@ async function postToAppsScript(
   timeoutMs = 28000
 ): Promise<{
   ok: boolean;
+  version?: number;
+  supportsPhotoPdf?: boolean;
   message?: string;
   fileId?: string;
   fileName?: string;
@@ -401,6 +407,8 @@ async function postToAppsScript(
 
     const json = JSON.parse(rawText) as {
       ok?: boolean;
+      version?: number;
+      supportsPhotoPdf?: boolean;
       message?: string;
       fileId?: string;
       fileName?: string;
@@ -410,9 +418,17 @@ async function postToAppsScript(
     };
 
     if (!res.ok || !json.ok) {
+      let errMsg = json.error || `HTTP ${res.status} dari Google Apps Script`;
+      if (
+        payload.action === 'create_photo_pdf' &&
+        errMsg.includes('fileBase64')
+      ) {
+        errMsg =
+          'Apps Script di URL /exec Anda masih versi lama (v1) sehingga belum mendukung create_photo_pdf untuk cron otomatis. Salin ulang Code.gs terbaru lalu klik Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.';
+      }
       return {
         ok: false,
-        error: json.error || `HTTP ${res.status} dari Google Apps Script`,
+        error: errMsg,
       };
     }
 
@@ -629,6 +645,136 @@ export async function backupDailyAttendancePhotosToDrive(
   };
 }
 
+export async function collectPiketPdfItems(
+  startDate: string,
+  endDate: string,
+  filterMode: 'complete_only' | 'all_with_photos' = 'all_with_photos',
+  customClient?: SupabaseClient | null
+): Promise<{ items: PdfAttendanceItem[]; error?: string }> {
+  const supabase = customClient || (await createClient());
+
+  const { data: attendances, error: attErr } = await supabase
+    .from('attendances')
+    .select('*')
+    .gte('work_date', startDate)
+    .lte('work_date', endDate)
+    .order('work_date', { ascending: true });
+
+  if (attErr) {
+    return { items: [], error: attErr.message };
+  }
+
+  const attList = attendances || [];
+  if (attList.length === 0) {
+    return { items: [] };
+  }
+
+  const attendanceIds = attList.map((a) => a.id);
+  const { data: attachments, error: attachErr } = await supabase
+    .from('attachments')
+    .select('*')
+    .in('attendance_id', attendanceIds)
+    .order('sort_order', { ascending: true });
+
+  if (attachErr) {
+    return { items: [], error: attachErr.message };
+  }
+
+  const signedUrlMap = new Map<string, string>();
+  const paths = (attachments ?? []).map((a) => a.storage_path).filter(Boolean);
+  if (paths.length > 0) {
+    const { data: signedData } = await supabase.storage
+      .from('evidence')
+      .createSignedUrls(paths, 3600);
+    for (const row of signedData ?? []) {
+      if (row.path && row.signedUrl) {
+        signedUrlMap.set(row.path, row.signedUrl);
+      }
+    }
+  }
+
+  const attachByAtt = new Map<string, typeof attachments>();
+  for (const att of attachments ?? []) {
+    if (!attachByAtt.has(att.attendance_id)) attachByAtt.set(att.attendance_id, []);
+    attachByAtt.get(att.attendance_id)!.push(att);
+  }
+
+  const userIds = Array.from(
+    new Set([
+      ...attList.map((a) => a.user_id).filter((id): id is string => Boolean(id)),
+      ...(attachments ?? []).map((a) => a.user_id).filter((id): id is string => Boolean(id)),
+    ])
+  );
+
+  const profileMap = new Map<string, { name: string; roles: AppRole[] }>();
+  if (userIds.length > 0) {
+    const { data: profs } = await supabase
+      .from('profiles')
+      .select('id, full_name, email, role, roles')
+      .in('id', userIds);
+
+    for (const p of profs ?? []) {
+      const roles: AppRole[] =
+        Array.isArray(p.roles) && p.roles.length > 0
+          ? (p.roles as AppRole[])
+          : p.role === 'master'
+          ? ['admin']
+          : ['magang'];
+      profileMap.set(p.id, {
+        name: p.full_name?.trim() || p.email || 'Petugas Piket',
+        roles,
+      });
+    }
+  }
+
+  const sorted = [...attList].sort((a, b) => {
+    if (a.work_date !== b.work_date) return a.work_date.localeCompare(b.work_date);
+    return a.shift_type === 'pagi' ? -1 : 1;
+  });
+
+  const items: PdfAttendanceItem[] = [];
+  for (const att of sorted) {
+    const list = attachByAtt.get(att.id) ?? [];
+    const mulai = list.find((a) => a.kind === 'mulai');
+    const selesai = list.find((a) => a.kind === 'selesai');
+    const aktivitas = list.filter((a) => a.kind === 'aktivitas');
+    const tickets = list.filter((a) => a.kind === 'ticket');
+
+    const mulaiUrl = mulai ? signedUrlMap.get(mulai.storage_path) ?? null : null;
+    const selesaiUrl = selesai ? signedUrlMap.get(selesai.storage_path) ?? null : null;
+    const aktivitasUrls = aktivitas
+      .map((a) => signedUrlMap.get(a.storage_path) ?? null)
+      .filter((u): u is string => Boolean(u));
+    const ticketUrls = tickets
+      .map((t) => signedUrlMap.get(t.storage_path) ?? null)
+      .filter((u): u is string => Boolean(u));
+
+    const hasAny = Boolean(mulaiUrl || selesaiUrl || aktivitasUrls.length > 0 || ticketUrls.length > 0);
+    const isComplete = Boolean(mulaiUrl && selesaiUrl && aktivitasUrls.length > 0);
+    if (filterMode === 'complete_only' && !isComplete) continue;
+    if (filterMode === 'all_with_photos' && !hasAny) continue;
+
+    const firstUploader = list.find((a) => a.user_id)?.user_id || att.user_id;
+    const prof = firstUploader ? profileMap.get(firstUploader) : undefined;
+
+    items.push({
+      work_date: att.work_date,
+      shift_type: att.shift_type as ShiftType,
+      job_type: att.job_type || 'marketer',
+      author_id: firstUploader || undefined,
+      author_name: prof?.name || 'Petugas Piket',
+      author_roles: prof?.roles || [],
+      note: att.note || null,
+      mulaiUrl,
+      selesaiUrl,
+      aktivitasUrls,
+      ticketUrls,
+    });
+  }
+
+  return { items };
+}
+
 export async function backupPiketPhotosToDrive(
   startDate: string,
   endDate: string,
@@ -669,125 +815,36 @@ export async function backupPiketPhotosToDrive(
     };
   }
 
-  const { data: attendances, error: attErr } = await supabase
-    .from('attendances')
-    .select('*')
-    .gte('work_date', startDate)
-    .lte('work_date', endDate)
-    .order('work_date', { ascending: true });
-
-  if (attErr) {
-    return { success: false, error: attErr.message };
-  }
-
-  const attList = attendances || [];
-  if (attList.length === 0) {
-    return {
-      success: false,
-      error: `Tidak ada data absensi piket pada rentang ${startDate} s/d ${endDate}.`,
-    };
-  }
-
-  const attendanceIds = attList.map((a) => a.id);
-  const { data: attachments, error: attachErr } = await supabase
-    .from('attachments')
-    .select('*')
-    .in('attendance_id', attendanceIds)
-    .order('sort_order', { ascending: true });
-
-  if (attachErr) {
-    return { success: false, error: attachErr.message };
-  }
-
-  const signedUrlMap = new Map<string, string>();
-  const paths = (attachments ?? []).map((a) => a.storage_path).filter(Boolean);
-  if (paths.length > 0) {
-    const { data: signedData } = await supabase.storage
-      .from('evidence')
-      .createSignedUrls(paths, 3600);
-    for (const row of signedData ?? []) {
-      if (row.path && row.signedUrl) {
-        signedUrlMap.set(row.path, row.signedUrl);
-      }
-    }
-  }
-
-  const attachByAtt = new Map<string, typeof attachments>();
-  for (const att of attachments ?? []) {
-    if (!attachByAtt.has(att.attendance_id)) attachByAtt.set(att.attendance_id, []);
-    attachByAtt.get(att.attendance_id)!.push(att);
-  }
-
-  const userIds = Array.from(
-    new Set([
-      ...attList.map((a) => a.user_id).filter((id): id is string => Boolean(id)),
-      ...(attachments ?? []).map((a) => a.user_id).filter((id): id is string => Boolean(id)),
-    ])
+  const { items, error: collectErr } = await collectPiketPdfItems(
+    startDate,
+    endDate,
+    filterMode,
+    supabase
   );
-
-  const profileMap = new Map<string, string>();
-  if (userIds.length > 0) {
-    const { data: profs } = await supabase
-      .from('profiles')
-      .select('id, full_name, email')
-      .in('id', userIds);
-
-    for (const p of profs ?? []) {
-      profileMap.set(p.id, p.full_name?.trim() || p.email || 'Petugas Piket');
-    }
+  if (collectErr) {
+    return { success: false, error: collectErr };
   }
 
-  const sorted = [...attList].sort((a, b) => {
-    if (a.work_date !== b.work_date) return a.work_date.localeCompare(b.work_date);
-    return a.shift_type === 'pagi' ? -1 : 1;
-  });
-
-  const entries: Array<{
-    heading: string;
-    subline: string;
-    note: string;
-    photos: Array<{ label: string; url: string }>;
-  }> = [];
-
-  for (const att of sorted) {
-    const list = attachByAtt.get(att.id) ?? [];
-    const mulai = list.find((a) => a.kind === 'mulai');
-    const selesai = list.find((a) => a.kind === 'selesai');
-    const aktivitas = list.filter((a) => a.kind === 'aktivitas');
-    const tickets = list.filter((a) => a.kind === 'ticket');
-
-    const mulaiUrl = mulai ? signedUrlMap.get(mulai.storage_path) ?? null : null;
-    const selesaiUrl = selesai ? signedUrlMap.get(selesai.storage_path) ?? null : null;
-    const aktivitasUrls = aktivitas
-      .map((a) => signedUrlMap.get(a.storage_path) ?? null)
-      .filter((u): u is string => Boolean(u));
-    const ticketUrls = tickets
-      .map((t) => signedUrlMap.get(t.storage_path) ?? null)
-      .filter((u): u is string => Boolean(u));
-
-    const hasAny = Boolean(mulaiUrl || selesaiUrl || aktivitasUrls.length > 0 || ticketUrls.length > 0);
-    const isComplete = Boolean(mulaiUrl && selesaiUrl && aktivitasUrls.length > 0);
-    if (filterMode === 'complete_only' && !isComplete) continue;
-    if (filterMode === 'all_with_photos' && !hasAny) continue;
-
-    const firstUploader = list.find((a) => a.user_id)?.user_id || att.user_id;
-    const officerName = (firstUploader ? profileMap.get(firstUploader) : undefined) || 'Petugas Piket';
-    const shiftText = att.shift_type === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)';
-    const jobText = String(att.job_type || 'marketer').toUpperCase();
-
+  const entries = items.map((item) => {
+    const shiftText = item.shift_type === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)';
+    const jobText = String(item.job_type || 'marketer').toUpperCase();
     const photos: Array<{ label: string; url: string }> = [];
-    if (mulaiUrl) photos.push({ label: 'Foto Mulai Kerja', url: mulaiUrl });
-    if (selesaiUrl) photos.push({ label: 'Foto Selesai Kerja', url: selesaiUrl });
-    aktivitasUrls.forEach((u, idx) => photos.push({ label: `Aktivitas #${idx + 1}`, url: u }));
-    ticketUrls.forEach((u, idx) => photos.push({ label: `Tiket #${idx + 1}`, url: u }));
+    if (item.mulaiUrl) photos.push({ label: 'Foto Mulai Kerja', url: item.mulaiUrl });
+    if (item.selesaiUrl) photos.push({ label: 'Foto Selesai Kerja', url: item.selesaiUrl });
+    (item.aktivitasUrls || []).forEach((u, idx) =>
+      photos.push({ label: `Aktivitas #${idx + 1}`, url: u })
+    );
+    (item.ticketUrls || []).forEach((u, idx) =>
+      photos.push({ label: `Tiket #${idx + 1}`, url: u })
+    );
 
-    entries.push({
-      heading: `${att.work_date} • ${shiftText} • ${jobText}`,
-      subline: `Petugas: ${officerName}`,
-      note: att.note || '',
+    return {
+      heading: `${item.work_date} • ${shiftText} • ${jobText}`,
+      subline: `Petugas: ${item.author_name || 'Petugas Piket'}`,
+      note: item.note || '',
       photos,
-    });
-  }
+    };
+  });
 
   if (entries.length === 0) {
     return {

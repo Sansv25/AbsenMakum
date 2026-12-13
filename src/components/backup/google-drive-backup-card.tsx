@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { showAlert, showToast } from '@/lib/swal';
 import { todayWITA } from '@/lib/dates';
+import { blobToBase64, buildDailyPhotoPdfBlob } from '@/lib/client-photo-pdf';
+import { generateAttendancePdf } from '@/lib/pdf';
 
 interface DriveSettingsState {
   webhookUrl: string;
@@ -133,9 +135,12 @@ export function GoogleDriveBackupCard() {
         if (json.folderUrl) {
           setSettings((prev) => ({ ...prev, lastBackupFolderUrl: json.folderUrl }));
         }
+        const vNote = json.supportsPhotoPdf
+          ? 'Versi Apps Script: v2 (siap backup manual & cron otomatis).'
+          : 'Catatan: Apps Script Anda masih versi v1 (backup manual sudah bisa, tetapi untuk cron otomatis silakan salin Code.gs terbaru & Deploy New version).';
         showAlert(
           'Koneksi Drive Berhasil!',
-          json.message || 'Google Apps Script terhubung dan folder siap menerima file PDF.',
+          `${json.message || 'Google Apps Script terhubung dan folder siap menerima file PDF.'}\n\n${vNote}`,
           'success'
         );
       } else {
@@ -156,17 +161,40 @@ export function GoogleDriveBackupCard() {
     setBackingUpDaily(true);
     try {
       const today = todayWITA();
-      const res = await fetch('/api/backup/google-drive', {
+      const dataRes = await fetch('/api/backup/google-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'backup_daily_now', workDate: today }),
+        body: JSON.stringify({ action: 'get_daily_pdf_data', workDate: today }),
       });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) {
+      const dataJson = await dataRes.json().catch(() => ({}));
+      if (!dataRes.ok || !dataJson.success || !dataJson.recap) {
+        showAlert('Backup Harian Gagal', dataJson.error || 'Gagal mengambil data absensi harian.', 'error');
+        return;
+      }
+
+      const { blob, filename } = await buildDailyPhotoPdfBlob({
+        workDate: dataJson.workDate,
+        dateFormatted: dataJson.dateFormatted,
+        recap: dataJson.recap,
+      });
+      const fileBase64 = await blobToBase64(blob);
+
+      const uploadRes = await fetch('/api/backup/google-drive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upload_base64',
+          filename,
+          subFolderName: `Absen Harian/${String(dataJson.workDate).slice(0, 7)}`,
+          fileBase64,
+        }),
+      });
+      const json = await uploadRes.json().catch(() => ({}));
+      if (uploadRes.ok && json.success) {
         setSettings((prev) => ({
           ...prev,
           lastBackupAt: new Date().toISOString(),
-          lastBackupFileName: json.fileName || prev.lastBackupFileName,
+          lastBackupFileName: json.fileName || filename,
           lastBackupFileUrl: json.fileUrl || prev.lastBackupFileUrl,
           lastBackupFolderUrl: json.folderUrl || prev.lastBackupFolderUrl,
           lastBackupStatus: json.message || 'Berhasil backup PDF harian',
@@ -194,22 +222,57 @@ export function GoogleDriveBackupCard() {
       const startDt = new Date(endDt.getTime() - 6 * 86400000);
       const startDate = startDt.toISOString().slice(0, 10);
 
-      const res = await fetch('/api/backup/google-drive', {
+      const dataRes = await fetch('/api/backup/google-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'backup_piket_range',
+          action: 'get_piket_pdf_data',
           startDate,
           endDate,
           filterMode: 'all_with_photos',
         }),
       });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) {
+      const dataJson = await dataRes.json().catch(() => ({}));
+      if (!dataRes.ok || !dataJson.success) {
+        showAlert('Backup Piket Gagal', dataJson.error || 'Gagal mengambil data foto piket.', 'error');
+        return;
+      }
+      const items = Array.isArray(dataJson.items) ? dataJson.items : [];
+      if (items.length === 0) {
+        showAlert(
+          'Tidak Ada Foto Piket',
+          `Tidak ditemukan foto bukti piket pada rentang ${startDate} s/d ${endDate}.`,
+          'info'
+        );
+        return;
+      }
+
+      const { blob, filename } = await generateAttendancePdf(
+        items,
+        startDate,
+        endDate,
+        undefined,
+        undefined,
+        { skipDownload: true }
+      );
+      const fileBase64 = await blobToBase64(blob);
+
+      const uploadRes = await fetch('/api/backup/google-drive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upload_base64',
+          filename,
+          subFolderName: `Absen Piket/${startDate.slice(0, 7)}`,
+          fileBase64,
+        }),
+      });
+      const json = await uploadRes.json().catch(() => ({}));
+      if (uploadRes.ok && json.success) {
         setSettings((prev) => ({
           ...prev,
           lastBackupAt: new Date().toISOString(),
-          lastBackupFileName: json.fileName || prev.lastBackupFileName,
+          lastBackupFileName: json.fileName || filename,
           lastBackupFileUrl: json.fileUrl || prev.lastBackupFileUrl,
           lastBackupFolderUrl: json.folderUrl || prev.lastBackupFolderUrl,
           lastBackupStatus: json.message || 'Berhasil backup PDF piket',

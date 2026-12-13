@@ -5,12 +5,15 @@ import {
   backupDailyAttendancePhotosToDrive,
   backupPiketPhotosToDrive,
   buildGoogleAppsScriptCode,
+  collectPiketPdfItems,
   getGoogleDriveBackupSettings,
   saveGoogleDriveBackupSettings,
   testGoogleDriveConnection,
   uploadBase64PdfToDrive,
   uploadPdfBufferToDrive,
 } from '@/lib/data/drive-backup';
+import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
+import { formatIndonesia, todayWITA } from '@/lib/dates';
 
 export const dynamic = 'force-dynamic';
 
@@ -236,8 +239,52 @@ export async function POST(req: Request) {
       }
       return NextResponse.json({
         success: true,
+        version: testRes.version ?? 1,
+        supportsPhotoPdf: Boolean(testRes.supportsPhotoPdf),
         message: testRes.message || 'Koneksi ke Google Drive berhasil!',
         folderUrl: testRes.folderUrl,
+      });
+    }
+
+    if (action === 'get_daily_pdf_data') {
+      const workDate =
+        typeof body.workDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.workDate)
+          ? body.workDate
+          : todayWITA();
+      const recap = await getDailyAttendanceRecap(workDate, supabase);
+      if (recap.error) {
+        return NextResponse.json({ error: recap.error }, { status: 400 });
+      }
+      return NextResponse.json({
+        success: true,
+        workDate,
+        dateFormatted: formatIndonesia(workDate),
+        recap,
+      });
+    }
+
+    if (action === 'get_piket_pdf_data') {
+      const startDate = String(body.startDate || '').trim();
+      const endDate = String(body.endDate || '').trim();
+      const filterMode =
+        body.filterMode === 'complete_only' ? 'complete_only' : 'all_with_photos';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return NextResponse.json({ error: 'Format tanggal tidak valid.' }, { status: 400 });
+      }
+      const { items, error } = await collectPiketPdfItems(
+        startDate,
+        endDate,
+        filterMode,
+        supabase
+      );
+      if (error) {
+        return NextResponse.json({ error }, { status: 400 });
+      }
+      return NextResponse.json({
+        success: true,
+        startDate,
+        endDate,
+        items,
       });
     }
 
