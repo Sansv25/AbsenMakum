@@ -25,6 +25,9 @@ import {
   History,
   Phone,
   Ticket,
+  Download,
+  Copy,
+  Webhook,
 } from 'lucide-react';
 
 interface PiketReminderClientProps {
@@ -247,6 +250,58 @@ export function PiketReminderClient({
 
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Phone className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Nomor WhatsApp Bot Pengirim Fonnte</span>
+            </label>
+            <input
+              type="text"
+              value={settings.senderPhone}
+              onChange={(e) => setSettings((s) => ({ ...s, senderPhone: e.target.value }))}
+              placeholder="Contoh: 6285151670374"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
+            />
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">
+              Dipakai untuk tombol <strong>Chat Bot WA</strong> dan kartu kontak <code>.vcf</code> petugas.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Webhook className="w-3.5 h-3.5 text-indigo-500" />
+              <span>Webhook Auto-Reply Fonnte</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                suppressHydrationWarning
+                value={
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/api/fonnte/webhook`
+                    : 'https://absen-icnt.madesanjaya255.workers.dev/api/fonnte/webhook'
+                }
+                className="flex-1 px-3 py-2 text-[11px] rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-100 dark:bg-slate-800/80 text-gray-600 dark:text-slate-300 font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/api/fonnte/webhook`;
+                  navigator.clipboard?.writeText(url);
+                  showToast('URL Webhook Fonnte disalin!', 'success');
+                }}
+                className="px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-gray-700 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">
+              Di Fonnte → Device → Edit: nyalakan <strong>Auto Read = On</strong> &amp; tempel URL ini agar petugas yang chat duluan dibalas otomatis sesuai nama sistem.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-blue-500" />
               <span>Jam Pengingat Shift Pagi (M1/Q1/T1) — WITA</span>
             </label>
@@ -295,6 +350,48 @@ export function PiketReminderClient({
             />
             <span>Lewati pengingat saat Akhir Pekan / Tanggal Merah</span>
           </label>
+
+          <label className="inline-flex items-center gap-2 text-xs text-gray-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.webhookAutoReplyEnabled}
+              onChange={(e) =>
+                setSettings((s) => ({ ...s, webhookAutoReplyEnabled: e.target.checked }))
+              }
+              className="w-4 h-4 accent-indigo-600 rounded"
+            />
+            <span>Balas otomatis chat masuk petugas via Webhook (arahan simpan kontak)</span>
+          </label>
+        </div>
+
+        {/* Sinkronisasi Kontak Anti-463 */}
+        <div className="p-3.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+              Sinkronisasi Kontak Petugas (Cegah Error 463 WhatsApp)
+            </p>
+            <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+              Export semua nama &amp; nomor WA petugas dari sistem untuk di-import ke HP WhatsApp bot (<code>.vcf</code>) atau Phone Book Fonnte (<code>.csv</code>).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href="/api/schedule/reminders/contacts?format=vcf"
+              download="Kontak-Petugas-ICONNET.vcf"
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Kontak HP (.vcf)</span>
+            </a>
+            <a
+              href="/api/schedule/reminders/contacts?format=csv"
+              download="Kontak-Petugas-ICONNET-Fonnte.csv"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 transition inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Phone Book (.csv)</span>
+            </a>
+          </div>
         </div>
 
         {/* Template Pesan */}
@@ -437,6 +534,11 @@ export function PiketReminderClient({
                       {c.alreadySentToday && (
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                           ✓ Sudah diingatkan hari ini
+                        </span>
+                      )}
+                      {c.waActivated && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                          ✓ Aktif Chat Bot
                         </span>
                       )}
                     </div>

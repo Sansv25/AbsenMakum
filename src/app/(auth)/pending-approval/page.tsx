@@ -1,5 +1,8 @@
 import { redirect } from 'next/navigation';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { getPiketWaReminderSettings } from '@/lib/data/piket-reminder';
+import { toWhatsAppNumber } from '@/lib/phone';
+import { WaActivationCard } from '@/components/wa-activation-card';
 import { logout } from '@/app/(auth)/login/actions';
 import { Clock, ShieldAlert, User, Mail, Phone, RefreshCw, LogOut } from 'lucide-react';
 import Link from 'next/link';
@@ -21,6 +24,10 @@ export default async function PendingApprovalPage() {
   if (profile.isMaster || profile.isApproved) {
     redirect('/');
   }
+
+  const waSettings = await getPiketWaReminderSettings();
+  const myWa = toWhatsAppNumber(profile.phone);
+  const isWaActivated = Boolean(myWa && waSettings.waActivatedPhones[myWa]);
 
   return (
     <main className="min-h-screen flex items-center justify-center p-4 bg-gray-50 dark:bg-slate-950 py-10 transition-colors">
@@ -66,6 +73,18 @@ export default async function PendingApprovalPage() {
             <span className="text-gray-500 dark:text-slate-400">No. HP:</span>
             <span className="font-semibold text-gray-900 dark:text-slate-100">{profile.phone || '-'}</span>
           </div>
+        </div>
+
+        {/* Aktivasi WA Bot Pengingat */}
+        <div className="mb-5">
+          <WaActivationCard
+            senderPhone={waSettings.senderPhone}
+            userName={profile.fullName}
+            userPhone={profile.phone}
+            isActivated={isWaActivated}
+            dismissible={false}
+            compact
+          />
         </div>
 
         {/* Action Buttons */}

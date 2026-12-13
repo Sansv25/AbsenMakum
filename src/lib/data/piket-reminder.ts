@@ -41,15 +41,20 @@ export interface PiketWaReminderLog {
   detail: string;
 }
 
+export const DEFAULT_BOT_SENDER_PHONE = '6285151670374';
+
 export interface PiketWaReminderSettings {
   enabled: boolean;
   fonnteToken: string;
+  senderPhone: string;
+  webhookAutoReplyEnabled: boolean;
   pagiReminderTime: string; // HH:MM WITA
   malamReminderTime: string; // HH:MM WITA
   skipDayOff: boolean;
   includeTicketWarning: boolean;
   messageTemplate: string;
   customPhones: Record<string, string>; // key: member.id or lowercase member.name
+  waActivatedPhones: Record<string, string>; // key: 628..., value: ISO timestamp chat terakhir ke bot
   lastSentDates: Record<string, string>; // key: `${dateStr}_${shiftType}_${jobType}_${memberKey}`
   lastLogs: PiketWaReminderLog[];
   updatedAt?: string;
@@ -58,12 +63,15 @@ export interface PiketWaReminderSettings {
 export const DEFAULT_PIKET_WA_SETTINGS: PiketWaReminderSettings = {
   enabled: false,
   fonnteToken: '',
+  senderPhone: DEFAULT_BOT_SENDER_PHONE,
+  webhookAutoReplyEnabled: true,
   pagiReminderTime: '08:15',
   malamReminderTime: '14:15',
   skipDayOff: false,
   includeTicketWarning: true,
   messageTemplate: DEFAULT_PIKET_WA_TEMPLATE,
   customPhones: {},
+  waActivatedPhones: {},
   lastSentDates: {},
   lastLogs: [],
 };
@@ -90,6 +98,7 @@ export interface TodayPiketReminderCandidate {
   reminderTimeReached: boolean;
   alreadySentToday: boolean;
   lastSentAt: string | null;
+  waActivated: boolean;
 }
 
 export interface TodayPiketReminderEvaluation {
@@ -195,10 +204,32 @@ export function normalizePiketWaSettings(raw: unknown): PiketWaReminderSettings 
     .filter((item): item is PiketWaReminderLog => Boolean(item && typeof item === 'object'))
     .slice(0, 25);
 
+  const waActivatedRaw =
+    obj.waActivatedPhones && typeof obj.waActivatedPhones === 'object'
+      ? (obj.waActivatedPhones as Record<string, unknown>)
+      : {};
+  const waActivatedPhones: Record<string, string> = {};
+  for (const [k, v] of Object.entries(waActivatedRaw)) {
+    const normalizedKey = toWhatsAppNumber(k);
+    if (normalizedKey && typeof v === 'string' && v.trim()) {
+      waActivatedPhones[normalizedKey] = v.trim();
+    }
+  }
+
+  const rawSender = typeof obj.senderPhone === 'string' ? toWhatsAppNumber(obj.senderPhone) : '';
+  const senderPhone = isUsableWaNumber(rawSender)
+    ? rawSender
+    : DEFAULT_BOT_SENDER_PHONE;
+
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_PIKET_WA_SETTINGS.enabled,
     fonnteToken:
       typeof obj.fonnteToken === 'string' ? obj.fonnteToken.trim() : DEFAULT_PIKET_WA_SETTINGS.fonnteToken,
+    senderPhone,
+    webhookAutoReplyEnabled:
+      typeof obj.webhookAutoReplyEnabled === 'boolean'
+        ? obj.webhookAutoReplyEnabled
+        : DEFAULT_PIKET_WA_SETTINGS.webhookAutoReplyEnabled,
     pagiReminderTime:
       typeof obj.pagiReminderTime === 'string' && /^\d{2}:\d{2}$/.test(obj.pagiReminderTime.trim())
         ? obj.pagiReminderTime.trim()
@@ -215,6 +246,7 @@ export function normalizePiketWaSettings(raw: unknown): PiketWaReminderSettings 
         ? obj.messageTemplate
         : DEFAULT_PIKET_WA_TEMPLATE,
     customPhones,
+    waActivatedPhones,
     lastSentDates,
     lastLogs,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
@@ -302,11 +334,26 @@ function mapCodeToJobAndShifts(
   return { jobType, jobLabelText, shifts, meta };
 }
 
-function isUsableWaNumber(waNum: string): boolean {
+export function isUsableWaNumber(waNum: string): boolean {
   if (!waNum || !/^628[1-9][0-9]{7,12}$/.test(waNum)) return false;
   // Tolak nomor placeholder dummy seperti 62123123123123
   if (/^62(123)+/.test(waNum)) return false;
   return true;
+}
+
+export function buildBotVcardContent(senderPhone: string): string {
+  const wa = toWhatsAppNumber(senderPhone) || DEFAULT_BOT_SENDER_PHONE;
+  return [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'FN:Bot Pengingat Piket ICONNET',
+    'N:ICONNET;Bot Pengingat Piket;;;',
+    'ORG:ICONNET Magang & Piket',
+    `TEL;TYPE=CELL,VOICE:+${wa}`,
+    'NOTE:Simpan nomor ini agar pengingat jadwal piket & tiket WhatsApp masuk lancar.',
+    'END:VCARD',
+    '',
+  ].join('\r\n');
 }
 
 export function matchMemberToPhone(
@@ -555,6 +602,9 @@ export async function evaluateTodayPiketReminders(
           reminderTimeReached,
           alreadySentToday,
           lastSentAt,
+          waActivated: Boolean(
+            match.waTarget && settings.waActivatedPhones[match.waTarget]
+          ),
         });
       }
     }
@@ -616,6 +666,9 @@ export async function sendFonnteWhatsApp(params: {
   target: string;
   message: string;
   delay?: string;
+  inboxid?: string;
+  fileUrl?: string;
+  filename?: string;
 }): Promise<{ ok: boolean; detail: string; messageId?: string }> {
   const token = params.token.trim();
   if (!token) {
@@ -632,6 +685,15 @@ export async function sendFonnteWhatsApp(params: {
     body.set('countryCode', '62');
     if (params.delay) {
       body.set('delay', params.delay);
+    }
+    if (params.inboxid) {
+      body.set('inboxid', params.inboxid);
+    }
+    if (params.fileUrl) {
+      body.set('url', params.fileUrl);
+    }
+    if (params.filename) {
+      body.set('filename', params.filename);
     }
 
     const res = await fetch('https://api.fonnte.com/send', {

@@ -1,0 +1,169 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { createNeonSqlCronClient } from '@/lib/neon/cron-client';
+import { toWhatsAppNumber } from '@/lib/phone';
+import {
+  getPiketWaReminderSettings,
+  isUsableWaNumber,
+  savePiketWaReminderSettings,
+  sendFonnteWhatsApp,
+} from '@/lib/data/piket-reminder';
+
+export const dynamic = 'force-dynamic';
+
+function resolvePublicOrigin(req: NextRequest): string {
+  const url = new URL(req.url);
+  const rawForwardedHost = req.headers.get('x-forwarded-host');
+  const forwardedHost = rawForwardedHost ? rawForwardedHost.split(',')[0].trim() : null;
+  if (forwardedHost && !forwardedHost.includes('localhost')) {
+    return `https://${forwardedHost}`;
+  }
+  return process.env.NEXT_PUBLIC_SITE_URL || url.origin;
+}
+
+function shouldSendAutoReply(message: string, wasActivated: boolean, lastActivatedIso?: string): boolean {
+  // Hindari spam reply berulang bila baru saja membalas dalam 5 menit terakhir
+  if (lastActivatedIso) {
+    const lastMs = Date.parse(lastActivatedIso);
+    if (Number.isFinite(lastMs) && Date.now() - lastMs < 5 * 60 * 1000) {
+      return false;
+    }
+  }
+
+  if (!wasActivated) return true;
+
+  const lower = message.trim().toLowerCase();
+  if (!lower) return false;
+  return /\b(halo|hai|hi|aktif|aktivasi|piket|bot|start|simpan|save|kontak|vcard|tes|test|daftar)\b/.test(
+    lower
+  );
+}
+
+export async function GET() {
+  return NextResponse.json({ ok: true, service: 'fonnte-webhook' });
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    let payload: Record<string, unknown> = {};
+    const contentType = req.headers.get('content-type') || '';
+
+    if (contentType.includes('application/json')) {
+      payload = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    } else if (
+      contentType.includes('application/x-www-form-urlencoded') ||
+      contentType.includes('multipart/form-data')
+    ) {
+      const fd = await req.formData().catch(() => null);
+      if (fd) {
+        for (const [k, v] of fd.entries()) {
+          if (typeof v === 'string') payload[k] = v;
+        }
+      }
+    } else {
+      const rawText = await req.text().catch(() => '');
+      if (rawText.trim().startsWith('{')) {
+        payload = JSON.parse(rawText) as Record<string, unknown>;
+      }
+    }
+
+    const rawSender = typeof payload.sender === 'string' ? payload.sender.trim() : '';
+    const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+    const rawSenderName = typeof payload.name === 'string' ? payload.name.trim() : '';
+    const inboxId =
+      typeof payload.inboxid === 'string' || typeof payload.inboxid === 'number'
+        ? String(payload.inboxid)
+        : undefined;
+
+    // Abaikan chat grup atau pengirim kosong
+    if (!rawSender || rawSender.includes('@g.us')) {
+      return NextResponse.json({ ok: true, ignored: true });
+    }
+
+    const senderWa = toWhatsAppNumber(rawSender.split('@')[0]);
+    if (!isUsableWaNumber(senderWa)) {
+      return NextResponse.json({ ok: true, ignored: true });
+    }
+
+    const dbUrl = (process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || '').trim();
+    const sqlClient = dbUrl ? createNeonSqlCronClient(dbUrl) : null;
+    if (!sqlClient) {
+      return NextResponse.json({ ok: true, skipped: 'Database cron client not configured' });
+    }
+
+    const settings = await getPiketWaReminderSettings(sqlClient);
+    const previousActivatedIso = settings.waActivatedPhones[senderWa];
+    const wasActivated = Boolean(previousActivatedIso);
+    const nowIso = new Date().toISOString();
+
+    // Simpan status bahwa nomor ini sudah pernah chat duluan ke bot (mengurangi risiko Error 463)
+    const needsActivationUpdate =
+      !previousActivatedIso ||
+      Date.now() - Date.parse(previousActivatedIso) > 6 * 60 * 60 * 1000;
+
+    if (needsActivationUpdate) {
+      await savePiketWaReminderSettings(
+        {
+          ...settings,
+          waActivatedPhones: {
+            ...settings.waActivatedPhones,
+            [senderWa]: nowIso,
+          },
+        },
+        sqlClient
+      );
+    }
+
+    const effectiveToken = settings.fonnteToken || (process.env.FONNTE_TOKEN || '').trim();
+    if (
+      !settings.webhookAutoReplyEnabled ||
+      !effectiveToken ||
+      !shouldSendAutoReply(rawMessage, wasActivated, previousActivatedIso)
+    ) {
+      return NextResponse.json({ ok: true, recorded: true, replied: false });
+    }
+
+    const { data: profilesData } = await sqlClient
+      .from('profiles')
+      .select('id, full_name, email, phone');
+
+    let matchedName: string | null = null;
+    for (const p of (profilesData || []) as Array<{
+      full_name?: string | null;
+      email?: string | null;
+      phone?: string | null;
+    }>) {
+      if (toWhatsAppNumber(p.phone) === senderWa) {
+        matchedName = (p.full_name || p.email || '').trim() || null;
+        break;
+      }
+    }
+
+    const origin = resolvePublicOrigin(req).replace(/\/+$/, '');
+    const vcardUrl = `${origin}/api/schedule/reminders/bot-vcard`;
+    const profilUrl = `${origin}/profil`;
+
+    const replyMessage = matchedName
+      ? `Halo *${matchedName}* 👋\n\nNomor WhatsApp Anda (*+${senderWa}*) sudah aktif terhubung dengan *Bot Pengingat Piket ICONNET*.\n\nMohon *simpan nomor ini* agar notifikasi jadwal piket & tiket selalu masuk lancar tanpa terblokir WhatsApp.\n📇 Simpan kontak 1-klik: ${vcardUrl}`
+      : `Halo *${rawSenderName || `+${senderWa}`}* 👋\n\nTerima kasih sudah menghubungi *Bot Pengingat Piket ICONNET*.\nNomor Anda belum cocok dengan data profil di web. Silakan pastikan nomor WhatsApp di menu Profil (*${profilUrl}*) sudah diisi *+${senderWa}*, lalu simpan nomor bot ini:\n📇 ${vcardUrl}`;
+
+    const sendRes = await sendFonnteWhatsApp({
+      token: effectiveToken,
+      target: senderWa,
+      message: replyMessage,
+      inboxid: inboxId,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      recorded: true,
+      replied: sendRes.ok,
+      detail: sendRes.detail,
+    });
+  } catch (err: unknown) {
+    // Fonnte mewajibkan HTTP 200 agar tidak retry berulang
+    return NextResponse.json({
+      ok: true,
+      error: err instanceof Error ? err.message : 'Webhook processing error',
+    });
+  }
+}

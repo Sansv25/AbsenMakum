@@ -12,13 +12,20 @@ const PUBLIC_ROUTES = [
   '/privacy',
   '/terms',
   '/api/cron',
+  '/api/fonnte/webhook',
+  '/api/schedule/reminders/bot-vcard',
 ];
 
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  // Endpoint cron dan proxy auth tidak perlu diproses ulang oleh auth middleware
-  if (pathname.startsWith('/api/cron') || pathname.startsWith('/api/auth')) {
+  // Endpoint cron, webhook Fonnte, vCard bot, dan proxy auth tidak perlu diproses ulang oleh auth middleware
+  if (
+    pathname.startsWith('/api/cron') ||
+    pathname.startsWith('/api/auth') ||
+    pathname.startsWith('/api/fonnte/webhook') ||
+    pathname.startsWith('/api/schedule/reminders/bot-vcard')
+  ) {
     return NextResponse.next({ request });
   }
 

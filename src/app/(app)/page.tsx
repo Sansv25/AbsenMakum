@@ -1,6 +1,9 @@
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { getPiketWaReminderSettings } from '@/lib/data/piket-reminder';
+import { toWhatsAppNumber } from '@/lib/phone';
+import { WaActivationCard } from '@/components/wa-activation-card';
 import { todayWITA, formatIndonesia, getDatesInMonth, toYearMonth } from '@/lib/dates';
 import { getRequiredShifts, shiftLabel, JOB_TYPES, jobLabel, type JobType } from '@/lib/shifts';
 import Link from 'next/link';
@@ -53,10 +56,13 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   const prevMonthStr = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
   const nextMonthStr = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}`;
 
-  // Ambil holidays bulan ini & hari ini
-  const { data: holidaysData } = await supabase
-    .from('holidays')
-    .select('*');
+  // Ambil holidays bulan ini & hari ini + pengaturan pengingat WA
+  const [{ data: holidaysData }, waSettings] = await Promise.all([
+    supabase.from('holidays').select('*'),
+    getPiketWaReminderSettings(supabase),
+  ]);
+  const myWa = toWhatsAppNumber(profile.phone);
+  const isWaActivated = Boolean(myWa && waSettings.waActivatedPhones[myWa]);
 
   const holidays = (holidaysData ?? []) as Holiday[];
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
@@ -209,6 +215,15 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
           </span>
         </div>
       </div>
+
+      <WaActivationCard
+        senderPhone={waSettings.senderPhone}
+        userName={profile.fullName}
+        userPhone={profile.phone}
+        isActivated={isWaActivated}
+        dismissible
+        compact
+      />
 
       {/* Kartu Hari Ini */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 p-4 sm:p-5">

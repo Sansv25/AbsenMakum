@@ -79,6 +79,14 @@ export async function POST(request: NextRequest) {
           typeof incoming.fonnteToken === 'string'
             ? incoming.fonnteToken.trim()
             : current.fonnteToken,
+        senderPhone:
+          typeof incoming.senderPhone === 'string'
+            ? incoming.senderPhone.trim()
+            : current.senderPhone,
+        webhookAutoReplyEnabled:
+          typeof incoming.webhookAutoReplyEnabled === 'boolean'
+            ? incoming.webhookAutoReplyEnabled
+            : current.webhookAutoReplyEnabled,
         pagiReminderTime:
           typeof incoming.pagiReminderTime === 'string'
             ? incoming.pagiReminderTime
