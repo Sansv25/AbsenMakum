@@ -1,7 +1,6 @@
 import { createClient } from '@/lib/supabase/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { generateServerRecapPdf } from '@/lib/server-pdf';
 import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
 import { todayWITA, formatIndonesia } from '@/lib/dates';
 import type { Attendance, Attachment, Holiday } from '@/lib/supabase/types';
@@ -502,7 +501,8 @@ export async function sendRecapEmailNow(
   );
   const holidays = (holData ?? []) as Holiday[];
 
-  // 4. Generate PDF buffer
+  // 4. Generate PDF buffer (dynamic import agar jsPDF tidak membebani cold start route lain)
+  const { generateServerRecapPdf } = await import('@/lib/server-pdf');
   const pdfBuffer = generateServerRecapPdf({
     periodTitle: title,
     periodType,

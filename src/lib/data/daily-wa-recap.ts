@@ -4,7 +4,6 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { getDailyAttendanceRecap, type DailyAttendanceRecapResult } from '@/lib/data/daily-attendance-recap';
 import { getEmailRecapSettings } from '@/lib/data/email-recap';
 import { getPiketWaReminderSettings, isUsableWaNumber, sendFonnteWhatsApp } from '@/lib/data/piket-reminder';
-import { generateDailyAttendancePdf } from '@/lib/server-pdf';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
 
@@ -266,6 +265,7 @@ export async function sendDailyRecapWaNow(
   const pdfFilename = `Rekap_Absen_Harian_${workDate}.pdf`;
   if (shouldIncludePdf) {
     try {
+      const { generateDailyAttendancePdf } = await import('@/lib/server-pdf');
       pdfBuffer = generateDailyAttendancePdf({
         workDate,
         dateFormatted: formatIndonesia(workDate),

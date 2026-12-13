@@ -462,14 +462,27 @@ export function NotaTableModal({
       if (backupToDrive) {
         setProgressPercent(85);
         setProgressMsg('Mengunggah PDF ke Google Drive...');
-        const form = new FormData();
-        form.set('file', blob, filename);
-        form.set('filename', filename);
-        form.set('subFolderName', `Absen Piket/${startDate.slice(0, 7)}`);
+
+        const fileBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || '');
+            const idx = res.indexOf(',');
+            resolve(idx >= 0 ? res.slice(idx + 1) : res);
+          };
+          reader.onerror = () => reject(new Error('Gagal membaca file PDF untuk diunggah.'));
+          reader.readAsDataURL(blob);
+        });
 
         const uploadRes = await fetch('/api/backup/google-drive', {
           method: 'POST',
-          body: form,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'upload_base64',
+            filename,
+            subFolderName: `Absen Piket/${startDate.slice(0, 7)}`,
+            fileBase64,
+          }),
         });
         const uploadJson = await uploadRes.json().catch(() => ({}));
         if (!uploadRes.ok || !uploadJson.success) {

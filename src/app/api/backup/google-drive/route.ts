@@ -8,6 +8,7 @@ import {
   getGoogleDriveBackupSettings,
   saveGoogleDriveBackupSettings,
   testGoogleDriveConnection,
+  uploadBase64PdfToDrive,
   uploadPdfBufferToDrive,
 } from '@/lib/data/drive-backup';
 
@@ -134,16 +135,53 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2. JSON Actions (hanya Admin/Owner/Master)
+    // 2. JSON Actions
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const action = String(body.action || '');
+
+    // Upload base64 PDF langsung dari browser (/export) agar Worker tidak perlu encode binary
+    if (action === 'upload_base64') {
+      if (
+        !profile.isMaster &&
+        !profile.isOwner &&
+        !profile.canAccessPiket &&
+        !profile.canAccessRekapHarian
+      ) {
+        return NextResponse.json({ error: 'Akses upload Drive ditolak' }, { status: 403 });
+      }
+      const fileBase64 = String(body.fileBase64 || '').trim();
+      const filename = String(body.filename || '').trim() || `Backup_Absensi_${Date.now()}.pdf`;
+      const subFolderName = String(body.subFolderName || '').trim();
+      if (!fileBase64) {
+        return NextResponse.json({ error: 'Data PDF base64 kosong.' }, { status: 400 });
+      }
+      const uploadRes = await uploadBase64PdfToDrive(
+        { fileBase64, filename, subFolderName },
+        supabase
+      );
+      if (!uploadRes.ok) {
+        return NextResponse.json(
+          { error: uploadRes.error || 'Gagal mengunggah PDF ke Google Drive.' },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        fileId: uploadRes.fileId,
+        fileName: uploadRes.fileName || filename,
+        fileUrl: uploadRes.fileUrl,
+        folderUrl: uploadRes.folderUrl,
+        message: `File ${uploadRes.fileName || filename} berhasil di-backup ke Google Drive!`,
+      });
+    }
+
+    // Action konfigurasi & trigger server hanya untuk Admin/Owner/Master
     if (!profile.isMaster && !profile.isOwner) {
       return NextResponse.json(
         { error: 'Hanya Owner/Admin yang dapat mengatur atau menjalankan backup Drive.' },
         { status: 403 }
       );
     }
-
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-    const action = String(body.action || '');
 
     if (action === 'save_settings') {
       const saveRes = await saveGoogleDriveBackupSettings(
