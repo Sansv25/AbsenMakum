@@ -5,6 +5,8 @@ export default defineConfig({
     name: "absen-icnt",
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-05",
+    workersDev: true,
+    domains: ["magang-iconnet.online", "www.magang-iconnet.online"],
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",

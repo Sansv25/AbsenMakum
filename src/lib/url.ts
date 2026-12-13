@@ -1,12 +1,11 @@
-const CLOUDFLARE_APP_URL = 'https://absen-icnt.madesanjaya255.workers.dev';
+const CLOUDFLARE_APP_URL = 'https://www.magang-iconnet.online';
 
 export function isUsablePublicHost(host: string | null | undefined): host is string {
   return Boolean(
     host &&
       !host.includes('localhost') &&
       !host.includes('127.0.0.1') &&
-      !host.endsWith('.vercel.app') &&
-      !host.includes('magang-iconnet.online')
+      !host.endsWith('.vercel.app')
   );
 }
 
