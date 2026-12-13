@@ -24,7 +24,6 @@ import {
   UserCheck,
   Pencil,
   Trash2,
-  CloudUpload,
 } from 'lucide-react';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
 import { CANONICAL_APP_URL } from '@/lib/url';
@@ -32,7 +31,6 @@ import { showAlert, showConfirm } from '@/lib/swal';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import { sendDailyRecapNowAction, sendDailyRecapWaNowAction } from '@/app/(app)/pengaturan/rekapan/actions';
 import { formatIndonesianPhone } from '@/lib/phone';
-import { blobToBase64, buildDailyPhotoPdfBlob } from '@/lib/client-photo-pdf';
 import {
   markManualAttendanceAction,
   updateManualAttendanceNoteAction,
@@ -82,7 +80,6 @@ export function RekapHarianClient({
   const [waCustomInput, setWaCustomInput] = useState<string>('');
   const [waIncludePdf, setWaIncludePdf] = useState<boolean>(waSendPdfDefault);
   const [sendingWa, setSendingWa] = useState<boolean>(false);
-  const [backingUpDrive, setBackingUpDrive] = useState<boolean>(false);
 
   // Lightbox Preview Foto Bukti
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
@@ -339,55 +336,6 @@ export function RekapHarianClient({
     }
   }
 
-  async function handleBackupDailyDrive() {
-    if (backingUpDrive) return;
-    const confirmed = await showConfirm(
-      `Backup PDF Foto ke Google Drive?`,
-      `Sistem akan membuat file PDF daftar hadir beserta foto bukti absen harian tanggal ${formatIndonesia(currentDate)} dan mengunggahnya ke Google Drive via Google Apps Script.`,
-      'Ya, Backup Sekarang'
-    );
-    if (!confirmed) return;
-
-    setBackingUpDrive(true);
-    try {
-      const { blob, filename } = await buildDailyPhotoPdfBlob({
-        workDate: currentDate,
-        dateFormatted: formatIndonesia(currentDate),
-        recap: initialRecap,
-      });
-      const fileBase64 = await blobToBase64(blob);
-
-      const res = await fetch('/api/backup/google-drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'upload_base64',
-          filename,
-          subFolderName: `Absen Harian/${currentDate.slice(0, 7)}`,
-          fileBase64,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) {
-        showAlert(
-          'Backup Drive Berhasil!',
-          json.message || 'PDF foto absen harian berhasil tersimpan di Google Drive.',
-          'success'
-        );
-      } else {
-        showAlert(
-          'Backup Drive Gagal',
-          json.error || 'Pastikan URL Google Apps Script sudah diatur di Pengaturan -> Monitoring.',
-          'error'
-        );
-      }
-    } catch {
-      showAlert('Error', 'Gagal terhubung ke endpoint backup Google Drive.', 'error');
-    } finally {
-      setBackingUpDrive(false);
-    }
-  }
-
   function openPhotoLightbox(url: string) {
     setLightboxSrc(url);
     setLightboxOpen(true);
@@ -440,29 +388,6 @@ export function RekapHarianClient({
             >
               <MessageCircle className="h-3.5 w-3.5" />
               <span>Kirim ke WA</span>
-            </button>
-          )}
-
-          {/* Tombol Backup PDF Foto ke Google Drive */}
-          {isMaster && (
-            <button
-              type="button"
-              disabled={backingUpDrive}
-              onClick={handleBackupDailyDrive}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
-              title="Simpan PDF foto bukti absen harian ini ke Google Drive (Google Apps Script)"
-            >
-              {backingUpDrive ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>Backup Drive...</span>
-                </>
-              ) : (
-                <>
-                  <CloudUpload className="h-3.5 w-3.5" />
-                  <span>Backup Drive</span>
-                </>
-              )}
             </button>
           )}
 

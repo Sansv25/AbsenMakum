@@ -2,8 +2,6 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import {
-  backupDailyAttendancePhotosToDrive,
-  backupPiketPhotosToDrive,
   buildGoogleAppsScriptCode,
   collectPiketPdfItems,
   getGoogleDriveBackupSettings,
@@ -12,8 +10,6 @@ import {
   uploadBase64PdfToDrive,
   uploadPdfBufferToDrive,
 } from '@/lib/data/drive-backup';
-import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
-import { formatIndonesia, todayWITA } from '@/lib/dates';
 
 export const dynamic = 'force-dynamic';
 
@@ -246,23 +242,6 @@ export async function POST(req: Request) {
       });
     }
 
-    if (action === 'get_daily_pdf_data') {
-      const workDate =
-        typeof body.workDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.workDate)
-          ? body.workDate
-          : todayWITA();
-      const recap = await getDailyAttendanceRecap(workDate, supabase);
-      if (recap.error) {
-        return NextResponse.json({ error: recap.error }, { status: 400 });
-      }
-      return NextResponse.json({
-        success: true,
-        workDate,
-        dateFormatted: formatIndonesia(workDate),
-        recap,
-      });
-    }
-
     if (action === 'get_piket_pdf_data') {
       const startDate = String(body.startDate || '').trim();
       const endDate = String(body.endDate || '').trim();
@@ -286,37 +265,6 @@ export async function POST(req: Request) {
         endDate,
         items,
       });
-    }
-
-    if (action === 'backup_daily_now') {
-      const workDate =
-        typeof body.workDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.workDate)
-          ? body.workDate
-          : undefined;
-      const res = await backupDailyAttendancePhotosToDrive(workDate, supabase, {
-        skipAuthCheck: true,
-      });
-      if (!res.success) {
-        return NextResponse.json({ error: res.error }, { status: 400 });
-      }
-      return NextResponse.json(res);
-    }
-
-    if (action === 'backup_piket_range') {
-      const startDate = String(body.startDate || '').trim();
-      const endDate = String(body.endDate || '').trim();
-      const filterMode =
-        body.filterMode === 'complete_only' ? 'complete_only' : 'all_with_photos';
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
-        return NextResponse.json({ error: 'Format tanggal tidak valid.' }, { status: 400 });
-      }
-      const res = await backupPiketPhotosToDrive(startDate, endDate, filterMode, supabase, {
-        skipAuthCheck: true,
-      });
-      if (!res.success) {
-        return NextResponse.json({ error: res.error }, { status: 400 });
-      }
-      return NextResponse.json(res);
     }
 
     return NextResponse.json({ error: 'Action tidak dikenali.' }, { status: 400 });

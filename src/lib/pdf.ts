@@ -1096,10 +1096,24 @@ export async function generateAttendancePdf(
   return { blob, filename };
 }
 
+export async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file PDF menjadi base64.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function generateSingleFormPdf(
   item: PdfAttendanceItem,
-  onProgress?: ProgressCallback
-): Promise<void> {
+  onProgress?: ProgressCallback,
+  options?: { skipDownload?: boolean }
+): Promise<{ blob: Blob; filename: string }> {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1266,6 +1280,15 @@ export async function generateSingleFormPdf(
   applyFooters(doc);
 
   const jobSuffix = item.job_type ? `_${item.job_type}` : '';
-  const filename = `absen-piket_${item.work_date}_shift-${item.shift_type}${jobSuffix}.pdf`;
-  doc.save(filename);
+  const safeOfficer = (item.author_name || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const officerSuffix = safeOfficer ? `_${safeOfficer}` : '';
+  const filename = `absen-piket_${item.work_date}_shift-${shiftNumber(item.shift_type)}${jobSuffix}${officerSuffix}.pdf`;
+  const blob = doc.output('blob');
+  if (!options?.skipDownload) {
+    doc.save(filename);
+  }
+  return { blob, filename };
 }

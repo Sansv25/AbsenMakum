@@ -18,6 +18,7 @@ import {
   Eye,
   ArrowLeftRight,
   CalendarDays,
+  CloudUpload,
 } from 'lucide-react';
 import { isWithin48Hours } from '@/lib/dates';
 import { showAlert, showConfirm, showToast } from '@/lib/swal';
@@ -25,7 +26,7 @@ import {
   unlockAttendanceAction,
   getSingleFormExportData,
 } from '@/app/(app)/absen/[date]/[shift]/actions';
-import { generateSingleFormPdf } from '@/lib/pdf';
+import { blobToBase64, generateSingleFormPdf } from '@/lib/pdf';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import type { AttendanceDetail, AttachmentWithUrl } from '@/lib/data/attendance';
 import type { ScheduleSlotAccess } from '@/lib/schedule/attendance-lock';
@@ -214,7 +215,7 @@ export function AttendanceFormClient({
     }
   }
 
-  async function handleExportForm() {
+  async function handleExportForm(backupToDrive = false) {
     if (isPhotoRestricted) {
       showAlert('Akses Dibatasi', 'Petugas hanya dapat melihat dan mengekspor absensi di hari itu.', 'warning');
       return;
@@ -234,11 +235,50 @@ export function AttendanceFormClient({
       }
 
       setExportMsg('Memproses foto...');
-      await generateSingleFormPdf(res.data, (_cur, _tot, msg) => {
-        setExportMsg(msg);
-      });
+      const { blob, filename } = await generateSingleFormPdf(
+        res.data,
+        (_cur, _tot, msg) => {
+          setExportMsg(msg);
+        },
+        { skipDownload: backupToDrive }
+      );
 
-      showToast('PDF Form Absensi berhasil diunduh!', 'success');
+      if (backupToDrive) {
+        setExportMsg('Mengunggah ke Google Drive...');
+        const fileBase64 = await blobToBase64(blob);
+        const officerFolder = (res.data.author_name || 'Petugas')
+          .trim()
+          .replace(/[\\/:*?"<>|]+/g, ' ')
+          .replace(/\s+/g, ' ');
+        const subFolderName = `Absen Piket/${res.data.work_date.slice(0, 7)}/${officerFolder}`;
+
+        const uploadRes = await fetch('/api/backup/google-drive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'upload_base64',
+            filename,
+            subFolderName,
+            fileBase64,
+          }),
+        });
+        const uploadJson = await uploadRes.json().catch(() => ({}));
+        if (!uploadRes.ok || !uploadJson.success) {
+          showAlert(
+            'Backup Drive Gagal',
+            uploadJson.error || 'Pastikan URL Google Apps Script sudah diatur di Pengaturan -> Monitoring.',
+            'error'
+          );
+          return;
+        }
+        showAlert(
+          'Backup Piket Berhasil!',
+          `PDF khusus piket ${res.data.author_name || 'petugas ini'} (${uploadJson.fileName || filename}) berhasil tersimpan di Google Drive.`,
+          'success'
+        );
+      } else {
+        showToast('PDF Form Absensi berhasil diunduh!', 'success');
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal membuat dokumen PDF.';
       showAlert('Gagal Export', msg, 'error');
@@ -480,24 +520,37 @@ export function AttendanceFormClient({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportForm}
-          disabled={isExporting}
-          className="w-full sm:w-auto px-4 py-2.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px]"
-        >
-          {isExporting ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
-              <span>{exportMsg || 'Membuat PDF...'}</span>
-            </>
-          ) : (
-            <>
-              <FileDown className="h-4 w-4" />
-              <span>Download PDF Form Ini</span>
-            </>
-          )}
-        </button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => handleExportForm(false)}
+            disabled={isExporting}
+            className="w-full sm:w-auto px-4 py-2.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
+          >
+            {isExporting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
+                <span>{exportMsg || 'Membuat PDF...'}</span>
+              </>
+            ) : (
+              <>
+                <FileDown className="h-4 w-4" />
+                <span>Download PDF Form Ini</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportForm(true)}
+            disabled={isExporting}
+            className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
+            title="Simpan PDF khusus shift & petugas ini langsung ke folder Google Drive"
+          >
+            <CloudUpload className="h-4 w-4" />
+            <span>Backup ke Drive</span>
+          </button>
+        </div>
       </div>
 
       {/* 7. Aksi Bawah & Tombol Selesai */}

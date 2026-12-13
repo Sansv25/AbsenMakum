@@ -20,8 +20,7 @@ import {
 } from 'lucide-react';
 import { showAlert, showToast } from '@/lib/swal';
 import { todayWITA } from '@/lib/dates';
-import { blobToBase64, buildDailyPhotoPdfBlob } from '@/lib/client-photo-pdf';
-import { generateAttendancePdf } from '@/lib/pdf';
+import { blobToBase64, generateSingleFormPdf } from '@/lib/pdf';
 
 interface DriveSettingsState {
   webhookUrl: string;
@@ -41,8 +40,11 @@ export function GoogleDriveBackupCard() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [backingUpDaily, setBackingUpDaily] = useState(false);
   const [backingUpPiket, setBackingUpPiket] = useState(false);
+  const [backupProgress, setBackupProgress] = useState<string | null>(null);
+  const [piketStartDate, setPiketStartDate] = useState(() => todayWITA());
+  const [piketEndDate, setPiketEndDate] = useState(() => todayWITA());
+  const [officerFilter, setOfficerFilter] = useState('');
   const [showSecret, setShowSecret] = useState(false);
   const [showScript, setShowScript] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -153,82 +155,21 @@ export function GoogleDriveBackupCard() {
     }
   }
 
-  async function handleBackupDailyNow() {
-    if (!settings.webhookUrl.trim()) {
-      showAlert('Belum Terhubung', 'Simpan URL Web App Google Apps Script terlebih dahulu.', 'warning');
-      return;
-    }
-    setBackingUpDaily(true);
-    try {
-      const today = todayWITA();
-      const dataRes = await fetch('/api/backup/google-drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'get_daily_pdf_data', workDate: today }),
-      });
-      const dataJson = await dataRes.json().catch(() => ({}));
-      if (!dataRes.ok || !dataJson.success || !dataJson.recap) {
-        showAlert('Backup Harian Gagal', dataJson.error || 'Gagal mengambil data absensi harian.', 'error');
-        return;
-      }
-
-      const { blob, filename } = await buildDailyPhotoPdfBlob({
-        workDate: dataJson.workDate,
-        dateFormatted: dataJson.dateFormatted,
-        recap: dataJson.recap,
-      });
-      const fileBase64 = await blobToBase64(blob);
-
-      const uploadRes = await fetch('/api/backup/google-drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'upload_base64',
-          filename,
-          subFolderName: `Absen Harian/${String(dataJson.workDate).slice(0, 7)}`,
-          fileBase64,
-        }),
-      });
-      const json = await uploadRes.json().catch(() => ({}));
-      if (uploadRes.ok && json.success) {
-        setSettings((prev) => ({
-          ...prev,
-          lastBackupAt: new Date().toISOString(),
-          lastBackupFileName: json.fileName || filename,
-          lastBackupFileUrl: json.fileUrl || prev.lastBackupFileUrl,
-          lastBackupFolderUrl: json.folderUrl || prev.lastBackupFolderUrl,
-          lastBackupStatus: json.message || 'Berhasil backup PDF harian',
-        }));
-        showAlert('Backup Harian Tersimpan!', json.message || 'PDF foto absen harian berhasil diunggah ke Drive.', 'success');
-      } else {
-        showAlert('Backup Harian Gagal', json.error || 'Gagal mengunggah PDF ke Drive.', 'error');
-      }
-    } catch {
-      showAlert('Error', 'Gagal menjalankan backup foto harian.', 'error');
-    } finally {
-      setBackingUpDaily(false);
-    }
-  }
-
-  async function handleBackupPiket7Days() {
+  async function handleBackupPiketPerShift() {
     if (!settings.webhookUrl.trim()) {
       showAlert('Belum Terhubung', 'Simpan URL Web App Google Apps Script terlebih dahulu.', 'warning');
       return;
     }
     setBackingUpPiket(true);
+    setBackupProgress('Mengambil daftar form piket...');
     try {
-      const endDate = todayWITA();
-      const endDt = new Date(`${endDate}T12:00:00Z`);
-      const startDt = new Date(endDt.getTime() - 6 * 86400000);
-      const startDate = startDt.toISOString().slice(0, 10);
-
       const dataRes = await fetch('/api/backup/google-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'get_piket_pdf_data',
-          startDate,
-          endDate,
+          startDate: piketStartDate,
+          endDate: piketEndDate,
           filterMode: 'all_with_photos',
         }),
       });
@@ -237,54 +178,90 @@ export function GoogleDriveBackupCard() {
         showAlert('Backup Piket Gagal', dataJson.error || 'Gagal mengambil data foto piket.', 'error');
         return;
       }
-      const items = Array.isArray(dataJson.items) ? dataJson.items : [];
-      if (items.length === 0) {
+
+      const rawItems = Array.isArray(dataJson.items) ? dataJson.items : [];
+      const filterText = officerFilter.trim().toLowerCase();
+      const filteredItems = filterText
+        ? rawItems.filter((it: { author_name?: string }) =>
+            String(it.author_name || '').toLowerCase().includes(filterText)
+          )
+        : rawItems;
+
+      if (filteredItems.length === 0) {
         showAlert(
-          'Tidak Ada Foto Piket',
-          `Tidak ditemukan foto bukti piket pada rentang ${startDate} s/d ${endDate}.`,
+          'Tidak Ada Form Piket',
+          filterText
+            ? `Tidak ditemukan absen piket untuk petugas "${officerFilter}" pada ${piketStartDate} s/d ${piketEndDate}.`
+            : `Tidak ditemukan foto piket pada rentang ${piketStartDate} s/d ${piketEndDate}.`,
           'info'
         );
         return;
       }
 
-      const { blob, filename } = await generateAttendancePdf(
-        items,
-        startDate,
-        endDate,
-        undefined,
-        undefined,
-        { skipDownload: true }
-      );
-      const fileBase64 = await blobToBase64(blob);
+      let uploadedCount = 0;
+      let lastFileName = '';
+      let lastFileUrl: string | null = null;
+      let lastFolderUrl: string | null = null;
 
-      const uploadRes = await fetch('/api/backup/google-drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'upload_base64',
-          filename,
-          subFolderName: `Absen Piket/${startDate.slice(0, 7)}`,
-          fileBase64,
-        }),
-      });
-      const json = await uploadRes.json().catch(() => ({}));
-      if (uploadRes.ok && json.success) {
-        setSettings((prev) => ({
-          ...prev,
-          lastBackupAt: new Date().toISOString(),
-          lastBackupFileName: json.fileName || filename,
-          lastBackupFileUrl: json.fileUrl || prev.lastBackupFileUrl,
-          lastBackupFolderUrl: json.folderUrl || prev.lastBackupFolderUrl,
-          lastBackupStatus: json.message || 'Berhasil backup PDF piket',
-        }));
-        showAlert('Backup Piket Tersimpan!', json.message || 'PDF foto piket 7 hari terakhir berhasil disimpan ke Drive.', 'success');
-      } else {
-        showAlert('Backup Piket Gagal', json.error || 'Gagal backup foto piket ke Drive.', 'error');
+      for (let idx = 0; idx < filteredItems.length; idx++) {
+        const item = filteredItems[idx];
+        const officerName = String(item.author_name || 'Petugas').trim();
+        setBackupProgress(
+          `Membuat & upload PDF ${idx + 1}/${filteredItems.length}: ${officerName} (${item.work_date})...`
+        );
+
+        const { blob, filename } = await generateSingleFormPdf(
+          item,
+          undefined,
+          { skipDownload: true }
+        );
+        const fileBase64 = await blobToBase64(blob);
+        const officerFolder = officerName
+          .replace(/[\\/:*?"<>|]+/g, ' ')
+          .replace(/\s+/g, ' ');
+        const subFolderName = `Absen Piket/${String(item.work_date).slice(0, 7)}/${officerFolder}`;
+
+        const uploadRes = await fetch('/api/backup/google-drive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'upload_base64',
+            filename,
+            subFolderName,
+            fileBase64,
+          }),
+        });
+        const uploadJson = await uploadRes.json().catch(() => ({}));
+        if (!uploadRes.ok || !uploadJson.success) {
+          showAlert(
+            'Sebagian / Gagal Upload Drive',
+            `Gagal saat mengunggah ${filename}: ${uploadJson.error || 'Error Drive'}`,
+            'error'
+          );
+          return;
+        }
+
+        uploadedCount++;
+        lastFileName = uploadJson.fileName || filename;
+        lastFileUrl = uploadJson.fileUrl || lastFileUrl;
+        lastFolderUrl = uploadJson.folderUrl || lastFolderUrl;
       }
+
+      const summaryMsg = `Berhasil backup ${uploadedCount} file PDF piket per shift (masing-masing fokus per petugas)`;
+      setSettings((prev) => ({
+        ...prev,
+        lastBackupAt: new Date().toISOString(),
+        lastBackupFileName: lastFileName || prev.lastBackupFileName,
+        lastBackupFileUrl: lastFileUrl || prev.lastBackupFileUrl,
+        lastBackupFolderUrl: lastFolderUrl || prev.lastBackupFolderUrl,
+        lastBackupStatus: summaryMsg,
+      }));
+      showAlert('Backup Piket Berhasil!', `${summaryMsg} ke Google Drive.`, 'success');
     } catch {
-      showAlert('Error', 'Gagal menjalankan backup foto piket.', 'error');
+      showAlert('Error', 'Gagal menjalankan backup PDF piket per shift.', 'error');
     } finally {
       setBackingUpPiket(false);
+      setBackupProgress(null);
     }
   }
 
@@ -334,7 +311,7 @@ export function GoogleDriveBackupCard() {
               </span>
             </div>
             <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-              Hubungkan Google Drive pribadi lewat <strong>Google Apps Script Web App</strong> untuk mengarsipkan foto bukti absensi piket &amp; absen harian menjadi dokumen PDF secara manual (/export) maupun otomatis.
+              Hubungkan Google Drive lewat <strong>Google Apps Script Web App</strong> untuk mengarsipkan <strong>1 PDF terpisah per petugas &amp; per shift piket</strong> (fokus ke bukti foto &amp; aktivitas petugas tersebut saja).
             </p>
           </div>
         </div>
@@ -434,7 +411,7 @@ export function GoogleDriveBackupCard() {
                 className="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
               />
               <span>
-                <strong>Backup Otomatis Harian (Absen Magang):</strong> Tiap hari kerja, simpan PDF foto kehadiran anak magang ke folder <code>Absen Harian/YYYY-MM</code>.
+                <strong>Backup Otomatis Harian (Piket per Shift):</strong> Tiap malam (22:15 WITA), simpan 1 PDF per petugas untuk setiap shift piket hari ini ke folder <code>Absen Piket/YYYY-MM/Nama Petugas</code>.
               </span>
             </label>
             <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -447,9 +424,57 @@ export function GoogleDriveBackupCard() {
                 className="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
               />
               <span>
-                <strong>Backup Otomatis Mingguan (Foto Piket Shift):</strong> Tiap hari Senin pagi, simpan PDF dokumentasi foto piket minggu sebelumnya ke folder <code>Absen Piket/YYYY-MM</code>.
+                <strong>Backup Otomatis Mingguan (Arsip Piket per Shift):</strong> Tiap hari Senin pagi, pastikan seluruh shift piket 7 hari sebelumnya tersimpan per petugas di folder <code>Absen Piket/YYYY-MM/Nama Petugas</code>.
               </span>
             </label>
+          </div>
+
+          {/* Filter Manual Backup Piket per Shift */}
+          <div className="p-3.5 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/50 space-y-3">
+            <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+              Backup Manual PDF Piket per Shift (1 PDF = 1 Petugas &amp; 1 Shift)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Dari Tanggal
+                </label>
+                <input
+                  type="date"
+                  value={piketStartDate}
+                  onChange={(e) => setPiketStartDate(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Sampai Tanggal
+                </label>
+                <input
+                  type="date"
+                  value={piketEndDate}
+                  onChange={(e) => setPiketEndDate(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Filter Nama Petugas (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={officerFilter}
+                  onChange={(e) => setOfficerFilter(e.target.value)}
+                  placeholder="Mis. Marfin (kosong = semua)"
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+            {backupProgress && (
+              <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                {backupProgress}
+              </p>
+            )}
           </div>
 
           {/* Tombol Aksi */}
@@ -476,22 +501,12 @@ export function GoogleDriveBackupCard() {
 
             <button
               type="button"
-              disabled={backingUpDaily}
-              onClick={handleBackupDailyNow}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900 border border-blue-200 dark:border-blue-800 transition cursor-pointer"
-            >
-              {backingUpDaily ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="h-3.5 w-3.5" />}
-              <span>Backup Foto Harian Sekarang</span>
-            </button>
-
-            <button
-              type="button"
               disabled={backingUpPiket}
-              onClick={handleBackupPiket7Days}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+              onClick={handleBackupPiketPerShift}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer"
             >
               {backingUpPiket ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="h-3.5 w-3.5" />}
-              <span>Backup Foto Piket (7 Hari)</span>
+              <span>Backup PDF Piket per Shift</span>
             </button>
           </div>
 

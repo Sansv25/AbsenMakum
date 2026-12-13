@@ -1,8 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
-import { formatIndonesia, todayWITA } from '@/lib/dates';
 import type { PdfAttendanceItem } from '@/lib/pdf';
 import type { AppRole, ShiftType } from '@/lib/supabase/types';
 
@@ -525,126 +523,6 @@ export async function uploadPdfBufferToDrive(
   );
 }
 
-export async function backupDailyAttendancePhotosToDrive(
-  targetDate?: string,
-  customClient?: SupabaseClient | null,
-  options?: { isScheduledAuto?: boolean; skipAuthCheck?: boolean }
-): Promise<{
-  success: boolean;
-  message?: string;
-  error?: string;
-  fileUrl?: string;
-  folderUrl?: string;
-  fileName?: string;
-  alreadyBackedUp?: boolean;
-}> {
-  if (!options?.skipAuthCheck) {
-    const { isMaster } = await getCurrentUserProfile();
-    if (!isMaster) {
-      return { success: false, error: 'Hanya Admin/Owner yang dapat menjalankan backup Drive.' };
-    }
-  }
-
-  const supabase = customClient || (await createClient());
-  const workDate = targetDate || todayWITA();
-  const settings = await getGoogleDriveBackupSettings(supabase);
-
-  if (!settings.webhookUrl) {
-    return {
-      success: false,
-      error: 'URL Web App Google Apps Script belum diatur.',
-    };
-  }
-
-  if (options?.isScheduledAuto && settings.autoDailyLastBackupDate === workDate) {
-    return {
-      success: true,
-      alreadyBackedUp: true,
-      message: `Backup PDF foto absen harian ${workDate} sudah dijalankan hari ini.`,
-    };
-  }
-
-  const recap = await getDailyAttendanceRecap(workDate, supabase);
-  if (recap.error) {
-    return { success: false, error: recap.error };
-  }
-
-  const dateFormatted = formatIndonesia(workDate);
-  const hadirList = recap.records.filter((r) => r.isHadir);
-  const tidakHadirList = recap.records.filter((r) => !r.isHadir);
-
-  const summaryLines = [
-    `Total Anak Magang: ${recap.totalInterns} orang`,
-    `Hadir: ${recap.totalHadir} (${recap.persentaseHadir}%)`,
-    `Tidak Hadir / Belum Absen: ${recap.totalTidakHadir}`,
-    tidakHadirList.length > 0
-      ? `Belum Hadir: ${tidakHadirList.map((r) => r.user.full_name).join(', ')}`
-      : 'Semua anak magang hadir lengkap.',
-  ];
-
-  const entries = hadirList.map((rec, idx) => {
-    const timeStr = rec.attendanceTime
-      ? rec.attendanceTime.includes('WITA')
-        ? rec.attendanceTime
-        : `${rec.attendanceTime} WITA`
-      : '-';
-    return {
-      heading: `${idx + 1}. ${rec.user.full_name || 'Anak Magang'}`,
-      subline: `Jam Masuk: ${timeStr} • Metode: ${rec.methodLabel || 'Absen Foto'}`,
-      note: rec.message || '',
-      photos: rec.photoUrl ? [{ label: 'Foto Bukti Kehadiran', url: rec.photoUrl }] : [],
-    };
-  });
-
-  const monthFolder = workDate.slice(0, 7);
-  const filename = `Backup_Foto_Absen_Harian_${workDate}.pdf`;
-  const uploadRes = await postToAppsScript(
-    settings,
-    {
-      action: 'create_photo_pdf',
-      filename,
-      subFolderName: `Absen Harian/${monthFolder}`,
-      docTitle: 'DOKUMENTASI FOTO ABSEN HARIAN ICONNET',
-      subtitle: `Tanggal: ${dateFormatted} (${workDate})`,
-      summaryLines,
-      entries,
-    },
-    55000
-  );
-
-  const nowIso = new Date().toISOString();
-  if (!uploadRes.ok) {
-    await saveGoogleDriveBackupSettings(
-      {
-        lastBackupAt: nowIso,
-        lastBackupStatus: `Gagal: ${uploadRes.error || 'Error backup harian'}`,
-      },
-      supabase
-    );
-    return { success: false, error: uploadRes.error };
-  }
-
-  await saveGoogleDriveBackupSettings(
-    {
-      lastBackupAt: nowIso,
-      lastBackupFileName: uploadRes.fileName || filename,
-      lastBackupFileUrl: uploadRes.fileUrl || null,
-      lastBackupFolderUrl: uploadRes.folderUrl || null,
-      lastBackupStatus: `Berhasil upload ${uploadRes.fileName || filename}`,
-      ...(options?.isScheduledAuto ? { autoDailyLastBackupDate: workDate } : {}),
-    },
-    supabase
-  );
-
-  return {
-    success: true,
-    fileName: uploadRes.fileName || filename,
-    fileUrl: uploadRes.fileUrl,
-    folderUrl: uploadRes.folderUrl,
-    message: `Backup PDF foto harian (${filename}) berhasil disimpan ke Google Drive.`,
-  };
-}
-
 export async function collectPiketPdfItems(
   startDate: string,
   endDate: string,
@@ -775,12 +653,12 @@ export async function collectPiketPdfItems(
   return { items };
 }
 
-export async function backupPiketPhotosToDrive(
+export async function backupPiketPerShiftToDrive(
   startDate: string,
   endDate: string,
   filterMode: 'complete_only' | 'all_with_photos' = 'all_with_photos',
   customClient?: SupabaseClient | null,
-  options?: { isScheduledAuto?: boolean; weekKey?: string; skipAuthCheck?: boolean }
+  options?: { isScheduledAuto?: boolean; autoKind?: 'daily' | 'weekly'; autoKey?: string; skipAuthCheck?: boolean }
 ): Promise<{
   success: boolean;
   message?: string;
@@ -788,6 +666,7 @@ export async function backupPiketPhotosToDrive(
   fileUrl?: string;
   folderUrl?: string;
   fileName?: string;
+  uploadedCount?: number;
   alreadyBackedUp?: boolean;
 }> {
   if (!options?.skipAuthCheck) {
@@ -807,12 +686,21 @@ export async function backupPiketPhotosToDrive(
     };
   }
 
-  if (options?.isScheduledAuto && options.weekKey && settings.autoWeeklyLastBackupWeek === options.weekKey) {
-    return {
-      success: true,
-      alreadyBackedUp: true,
-      message: `Backup PDF foto piket ${options.weekKey} sudah tersimpan.`,
-    };
+  if (options?.isScheduledAuto && options.autoKey) {
+    if (options.autoKind === 'daily' && settings.autoDailyLastBackupDate === options.autoKey) {
+      return {
+        success: true,
+        alreadyBackedUp: true,
+        message: `Backup PDF piket per shift ${options.autoKey} sudah dijalankan.`,
+      };
+    }
+    if (options.autoKind === 'weekly' && settings.autoWeeklyLastBackupWeek === options.autoKey) {
+      return {
+        success: true,
+        alreadyBackedUp: true,
+        message: `Backup PDF piket mingguan ${options.autoKey} sudah dijalankan.`,
+      };
+    }
   }
 
   const { items, error: collectErr } = await collectPiketPdfItems(
@@ -825,9 +713,33 @@ export async function backupPiketPhotosToDrive(
     return { success: false, error: collectErr };
   }
 
-  const entries = items.map((item) => {
+  if (items.length === 0) {
+    return {
+      success: false,
+      error: `Tidak ada foto piket (${filterMode === 'complete_only' ? 'shift lengkap' : 'semua foto'}) pada ${startDate} s/d ${endDate}.`,
+    };
+  }
+
+  let uploadedCount = 0;
+  let lastRes: Awaited<ReturnType<typeof postToAppsScript>> | null = null;
+  let firstError: string | undefined;
+
+  for (const item of items) {
+    const shiftNum = item.shift_type === 'pagi' ? 1 : 2;
     const shiftText = item.shift_type === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)';
     const jobText = String(item.job_type || 'marketer').toUpperCase();
+    const officerName = item.author_name || 'Petugas Piket';
+    const safeSlug = officerName
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const officerFolder = officerName
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/\s+/g, ' ');
+    const monthFolder = item.work_date.slice(0, 7);
+    const filename = `absen-piket_${item.work_date}_shift-${shiftNum}_${String(item.job_type || 'marketer')}${safeSlug ? `_${safeSlug}` : ''}.pdf`;
+
     const photos: Array<{ label: string; url: string }> = [];
     if (item.mulaiUrl) photos.push({ label: 'Foto Mulai Kerja', url: item.mulaiUrl });
     if (item.selesaiUrl) photos.push({ label: 'Foto Selesai Kerja', url: item.selesaiUrl });
@@ -838,58 +750,63 @@ export async function backupPiketPhotosToDrive(
       photos.push({ label: `Tiket #${idx + 1}`, url: u })
     );
 
-    return {
-      heading: `${item.work_date} • ${shiftText} • ${jobText}`,
-      subline: `Petugas: ${item.author_name || 'Petugas Piket'}`,
-      note: item.note || '',
-      photos,
-    };
-  });
+    const res = await postToAppsScript(
+      settings,
+      {
+        action: 'create_photo_pdf',
+        filename,
+        subFolderName: `Absen Piket/${monthFolder}/${officerFolder}`,
+        docTitle: `DOKUMENTASI PIKET — ${officerName.toUpperCase()}`,
+        subtitle: `${item.work_date} • ${shiftText} • ${jobText}`,
+        summaryLines: [
+          `Petugas: ${officerName}`,
+          `Tugas / Shift: ${jobText} — ${shiftText}`,
+          `Total Foto Bukti: ${photos.length} foto`,
+        ],
+        entries: [
+          {
+            heading: `${officerName} (${shiftText} • ${jobText})`,
+            subline: `Tanggal: ${item.work_date}`,
+            note: item.note || '',
+            photos,
+          },
+        ],
+      },
+      55000
+    );
 
-  if (entries.length === 0) {
-    return {
-      success: false,
-      error: `Tidak ada foto piket (${filterMode === 'complete_only' ? 'shift lengkap' : 'semua foto'}) pada ${startDate} s/d ${endDate}.`,
-    };
+    if (res.ok) {
+      uploadedCount++;
+      lastRes = res;
+    } else if (!firstError) {
+      firstError = res.error;
+    }
   }
 
-  const monthFolder = startDate.slice(0, 7);
-  const filename = `Backup_Foto_Piket_${startDate}_sd_${endDate}.pdf`;
-  const uploadRes = await postToAppsScript(
-    settings,
-    {
-      action: 'create_photo_pdf',
-      filename,
-      subFolderName: `Absen Piket/${monthFolder}`,
-      docTitle: 'BACKUP DOKUMENTASI FOTO PIKET ICONNET',
-      subtitle: `Periode: ${startDate} s/d ${endDate}`,
-      summaryLines: [`Total Sesi Piket Terdokumentasi: ${entries.length}`],
-      entries,
-    },
-    58000
-  );
-
   const nowIso = new Date().toISOString();
-  if (!uploadRes.ok) {
+  if (uploadedCount === 0) {
     await saveGoogleDriveBackupSettings(
       {
         lastBackupAt: nowIso,
-        lastBackupStatus: `Gagal: ${uploadRes.error || 'Error backup piket'}`,
+        lastBackupStatus: `Gagal: ${firstError || 'Error backup piket per shift'}`,
       },
       supabase
     );
-    return { success: false, error: uploadRes.error };
+    return { success: false, error: firstError || 'Gagal mengunggah PDF piket ke Google Drive.' };
   }
 
   await saveGoogleDriveBackupSettings(
     {
       lastBackupAt: nowIso,
-      lastBackupFileName: uploadRes.fileName || filename,
-      lastBackupFileUrl: uploadRes.fileUrl || null,
-      lastBackupFolderUrl: uploadRes.folderUrl || null,
-      lastBackupStatus: `Berhasil upload ${uploadRes.fileName || filename}`,
-      ...(options?.isScheduledAuto && options.weekKey
-        ? { autoWeeklyLastBackupWeek: options.weekKey }
+      lastBackupFileName: lastRes?.fileName || null,
+      lastBackupFileUrl: lastRes?.fileUrl || null,
+      lastBackupFolderUrl: lastRes?.folderUrl || null,
+      lastBackupStatus: `Berhasil backup ${uploadedCount} PDF piket per shift`,
+      ...(options?.isScheduledAuto && options.autoKind === 'daily' && options.autoKey
+        ? { autoDailyLastBackupDate: options.autoKey }
+        : {}),
+      ...(options?.isScheduledAuto && options.autoKind === 'weekly' && options.autoKey
+        ? { autoWeeklyLastBackupWeek: options.autoKey }
         : {}),
     },
     supabase
@@ -897,9 +814,10 @@ export async function backupPiketPhotosToDrive(
 
   return {
     success: true,
-    fileName: uploadRes.fileName || filename,
-    fileUrl: uploadRes.fileUrl,
-    folderUrl: uploadRes.folderUrl,
-    message: `Backup PDF foto piket (${filename}) berhasil disimpan ke Google Drive.`,
+    uploadedCount,
+    fileName: lastRes?.fileName,
+    fileUrl: lastRes?.fileUrl,
+    folderUrl: lastRes?.folderUrl,
+    message: `Berhasil backup ${uploadedCount} file PDF piket per shift ke Google Drive.`,
   };
 }

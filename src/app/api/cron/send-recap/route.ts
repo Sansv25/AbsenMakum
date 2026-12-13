@@ -3,8 +3,7 @@ import { resolveCronRequestClient } from '@/lib/neon/cron-client';
 import { getEmailRecapSettings, sendRecapEmailNow, sendDailyRecapEmailNow } from '@/lib/data/email-recap';
 import { sendDailyRecapWaNow } from '@/lib/data/daily-wa-recap';
 import {
-  backupDailyAttendancePhotosToDrive,
-  backupPiketPhotosToDrive,
+  backupPiketPerShiftToDrive,
   getGoogleDriveBackupSettings,
 } from '@/lib/data/drive-backup';
 import { cleanupOldChatMessages } from '@/lib/data/attendance-feed';
@@ -202,17 +201,24 @@ export async function GET(req: Request) {
 
         if (
           driveSettings.autoBackupDailyEnabled &&
-          !isDayOff &&
           driveSettings.autoDailyLastBackupDate !== todayWitaStr
         ) {
-          const [dHour, dMin] = (settings.dailySendTime || '18:00').split(':').map(Number);
-          if (currentMinutes >= dHour * 60 + (dMin || 0)) {
+          // Jalankan backup per shift piket hari ini pada malam hari (>= 22:15 WITA setelah shift 1 & 2 selesai)
+          if (currentMinutes >= 22 * 60 + 15) {
             triggeredDriveBackup = true;
-            const driveDailyRes = await backupDailyAttendancePhotosToDrive(todayWitaStr, supabase, {
-              isScheduledAuto: true,
-              skipAuthCheck: true,
-            });
-            results.push({ type: 'drive_backup_daily', ...driveDailyRes });
+            const driveDailyRes = await backupPiketPerShiftToDrive(
+              todayWitaStr,
+              todayWitaStr,
+              'all_with_photos',
+              supabase,
+              {
+                isScheduledAuto: true,
+                autoKind: 'daily',
+                autoKey: todayWitaStr,
+                skipAuthCheck: true,
+              }
+            );
+            results.push({ type: 'drive_backup_piket_daily', ...driveDailyRes });
           }
         }
 
@@ -228,14 +234,15 @@ export async function GET(req: Request) {
 
             if (driveSettings.autoWeeklyLastBackupWeek !== weekKey) {
               triggeredDriveBackup = true;
-              const driveWeeklyRes = await backupPiketPhotosToDrive(
+              const driveWeeklyRes = await backupPiketPerShiftToDrive(
                 lastMonStr,
                 lastSunStr,
                 'all_with_photos',
                 supabase,
                 {
                   isScheduledAuto: true,
-                  weekKey,
+                  autoKind: 'weekly',
+                  autoKey: weekKey,
                   skipAuthCheck: true,
                 }
               );
