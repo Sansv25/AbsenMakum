@@ -31,7 +31,7 @@ export function SettingsTabs({ activeTab, isOwner = false }: SettingsTabsProps) 
     },
     {
       id: 'monitoring',
-      label: 'Monitoring Supabase',
+      label: 'Monitoring Sistem',
       href: '/pengaturan/monitoring',
       icon: HardDrive,
       ownerOnly: true,

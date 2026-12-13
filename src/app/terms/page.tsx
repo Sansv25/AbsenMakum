@@ -70,7 +70,7 @@ export default function TermsOfServicePage() {
               4. Integrasi Layanan Pihak Ketiga
             </h2>
             <p>
-              Sistem ini dapat berinteraksi dengan layanan pihak ketiga seperti platform pesan Meta (Instagram/Facebook) dan basis data Supabase untuk memfasilitasi pelaporan tiket gangguan. Pengguna wajib mematuhi seluruh ketentuan dan kebijakan platform pihak ketiga tersebut saat beroperasi melalui sistem.
+              Sistem ini dapat berinteraksi dengan layanan pihak ketiga seperti platform pesan Meta (Instagram/Facebook) dan basis data Neon PostgreSQL untuk memfasilitasi pelaporan tiket gangguan. Pengguna wajib mematuhi seluruh ketentuan dan kebijakan platform pihak ketiga tersebut saat beroperasi melalui sistem.
             </p>
           </section>
 

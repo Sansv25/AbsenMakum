@@ -74,7 +74,7 @@ export default function PrivacyPolicyPage() {
               4. Perlindungan dan Keamanan Data
             </h2>
             <p>
-              Kami menerapkan langkah-langkah keamanan teknis standar industri seperti enkripsi SSL/TLS, otentikasi aman berbasis token Supabase, dan pembatasan hak akses berbasis peran (Role-Based Access Control). Kami tidak menjual atau membagikan data pribadi Anda kepada pihak ketiga untuk tujuan komersial.
+              Kami menerapkan langkah-langkah keamanan teknis standar industri seperti enkripsi SSL/TLS, otentikasi aman berbasis token Neon Auth, dan pembatasan hak akses berbasis peran (Role-Based Access Control). Kami tidak menjual atau membagikan data pribadi Anda kepada pihak ketiga untuk tujuan komersial.
             </p>
           </section>
 

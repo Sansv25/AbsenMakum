@@ -60,7 +60,7 @@ export const ROLE_INFO: Record<
     text: 'text-amber-800 dark:text-amber-300',
     border: 'border-amber-300 dark:border-amber-800',
     badgeBg: 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700',
-    description: 'Pemilik tertinggi sistem (1 orang). Akses penuh Shift, Akun, Monitoring Supabase, Rekapan Email, & Reset Data.',
+    description: 'Pemilik tertinggi sistem (1 orang). Akses penuh Shift, Akun, Monitoring Sistem, Rekapan Email, & Reset Data.',
   },
   admin: {
     label: 'Admin Piket',

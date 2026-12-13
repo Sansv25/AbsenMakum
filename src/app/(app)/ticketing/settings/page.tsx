@@ -309,7 +309,7 @@ export default function TicketingSettingsPage() {
       {saveSuccess && (
         <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs text-emerald-800 dark:text-emerald-300 font-semibold flex items-center gap-2 shadow-xs">
           <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-          <span>Pengaturan sistem tiket berhasil disimpan ke Supabase!</span>
+          <span>Pengaturan sistem tiket berhasil disimpan ke database Neon!</span>
         </div>
       )}
 

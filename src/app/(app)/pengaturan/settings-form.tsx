@@ -116,7 +116,7 @@ export function SettingsForm({ settings, isOwner = false }: SettingsFormProps) {
       if (res.error) {
         showAlert(
           'Gagal Reset',
-          `Gagal mereset data: ${res.error}\n\nJika ada batasan RLS, Anda dapat menjalankan script pembersihan di SQL Editor Supabase.`,
+          `Gagal mereset data: ${res.error}\n\nJika ada batasan akses, Anda dapat menjalankan script pembersihan di Neon SQL Editor.`,
           'error'
         );
       } else {

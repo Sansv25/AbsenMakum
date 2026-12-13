@@ -50,7 +50,7 @@ export function MonitoringView({ initialStats }: MonitoringViewProps) {
 
   // Database calculations
   const dbUsed = stats.dbSizeBytes;
-  const dbLimit = stats.dbLimitBytes || 524288000; // 500 MB
+  const dbLimit = stats.dbLimitBytes || 536870912; // 512 MB (Neon Free Tier)
   const dbPercent = Math.min(100, Math.max(0, (dbUsed / dbLimit) * 100));
   const dbRemaining = Math.max(0, dbLimit - dbUsed);
   const dbPercentRemaining = Math.max(0, 100 - dbPercent);
@@ -74,12 +74,12 @@ export function MonitoringView({ initialStats }: MonitoringViewProps) {
     }
   }
 
-  const rpcSql = `-- Jalankan di Supabase SQL Editor untuk mengaktifkan metrik disk riil:
+  const rpcSql = `-- Jalankan di Neon SQL Editor (branch migration) untuk mengaktifkan fungsi RPC metrik disk riil:
 CREATE OR REPLACE FUNCTION public.get_system_storage_stats()
 RETURNS json
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
   caller_id uuid := auth.uid();
@@ -95,26 +95,16 @@ DECLARE
   foto_ticket_count bigint := 0;
 BEGIN
   IF NOT public.is_master(caller_id) THEN
-    RETURN json_build_object('success', false, 'error', 'Hanya Akun Master yang diizinkan.');
+    RETURN json_build_object('success', false, 'error', 'Hanya Akun Master yang diizinkan melihat metrik sistem.');
   END IF;
 
   SELECT pg_database_size(current_database()) INTO db_size_bytes;
-
-  BEGIN
-    SELECT
-      coalesce(sum((metadata->>'size')::bigint), 0),
-      count(*)
-    INTO storage_size_bytes, storage_file_count
-    FROM storage.objects
-    WHERE bucket_id = 'evidence';
-  EXCEPTION WHEN OTHERS THEN
-    SELECT count(*) INTO storage_file_count FROM public.attachments;
-    storage_size_bytes := storage_file_count * 327680;
-  END;
-
   SELECT count(*) INTO attendances_count FROM public.attendances;
   SELECT count(*) INTO attachments_count FROM public.attachments;
   SELECT count(*) INTO profiles_count FROM public.profiles;
+
+  storage_file_count := attachments_count;
+  storage_size_bytes := storage_file_count * 327680;
 
   SELECT count(*) INTO foto_mulai_count FROM public.attachments WHERE kind = 'mulai';
   SELECT count(*) INTO foto_selesai_count FROM public.attachments WHERE kind = 'selesai';
@@ -124,7 +114,7 @@ BEGIN
   RETURN json_build_object(
     'success', true,
     'db_size_bytes', db_size_bytes,
-    'db_limit_bytes', 524288000,
+    'db_limit_bytes', 536870912,
     'storage_size_bytes', storage_size_bytes,
     'storage_limit_bytes', 1073741824,
     'storage_file_count', storage_file_count,
@@ -188,7 +178,7 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
-                Paket: Supabase Free Tier
+                Paket: Neon Free Tier
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-md border border-emerald-200/60 dark:border-emerald-800">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -196,7 +186,9 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
               </span>
             </div>
             <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
-              {stats.isLive ? 'Metrik riil live dari disk Supabase.' : 'Metrik kalkulasi dari data tabel absensi.'}
+              {stats.isLive
+                ? 'Metrik riil langsung dari database Neon PostgreSQL.'
+                : 'Metrik estimasi dari data tabel Neon PostgreSQL.'}
             </p>
           </div>
         </div>
@@ -226,7 +218,7 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
                   Storage Bukti Foto
                 </h3>
                 <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                  Bucket Supabase: <code className="bg-gray-100 dark:bg-slate-800 px-1 py-0.5 rounded text-[10px]">evidence</code>
+                  Bucket Storage: <code className="bg-gray-100 dark:bg-slate-800 px-1 py-0.5 rounded text-[10px]">evidence</code>
                 </p>
               </div>
             </div>
@@ -294,10 +286,10 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
               </div>
               <div>
                 <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
-                  Database PostgreSQL
+                  Database Neon PostgreSQL
                 </h3>
                 <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                  Tabel Absensi, Profil, &amp; Relasi
+                  Tabel Absensi, Tiket, Profil, &amp; Relasi
                 </p>
               </div>
             </div>
@@ -365,11 +357,11 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
             Komposisi Bukti Foto di Storage
           </h3>
           <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
-            Sebaran jenis foto yang saat ini menempati kapasitas bucket bukti piket.
+            Sebaran jenis foto yang tercatat pada bukti piket, absen harian, dan tiket.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="bg-gray-50 dark:bg-slate-800/60 p-3 rounded-xl border border-gray-100 dark:border-slate-700/60 text-center">
             <span className="text-[11px] font-medium text-gray-500 dark:text-slate-400 block mb-1">
               1. Mulai Piket
@@ -409,42 +401,52 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
             </span>
             <span className="text-[10px] text-gray-400 block mt-0.5">foto</span>
           </div>
+
+          <div className="bg-gray-50 dark:bg-slate-800/60 p-3 rounded-xl border border-gray-100 dark:border-slate-700/60 text-center col-span-2 sm:col-span-1">
+            <span className="text-[11px] font-medium text-gray-500 dark:text-slate-400 block mb-1">
+              5. Absen Harian
+            </span>
+            <span className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
+              {(stats.breakdown.harian ?? 0).toLocaleString('id-ID')}
+            </span>
+            <span className="text-[10px] text-gray-400 block mt-0.5">foto</span>
+          </div>
         </div>
       </div>
 
-      {/* PANDUAN & ATURAN KUOTA SUPABASE */}
+      {/* PANDUAN & ATURAN KUOTA NEON */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-gray-100 dark:border-slate-800 shadow-xs space-y-3">
         <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100 flex items-center gap-2">
           <Info className="h-4 w-4 text-blue-500" />
-          Ketentuan &amp; Batasan Supabase Free Tier
+          Ketentuan &amp; Batasan Neon Free Tier &amp; Storage
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800 space-y-1">
-            <strong className="text-gray-900 dark:text-slate-200 block">Kapasitas Storage: 1 GB</strong>
+            <strong className="text-gray-900 dark:text-slate-200 block">Kapasitas Storage Foto: 1 GB</strong>
             <p className="text-gray-600 dark:text-slate-400">
               Cukup untuk menampung sekitar 2.500 – 4.000 foto bukti (foto otomatis dikompresi di browser ke format JPEG ~300 KB). File foto absen harian yang berumur &gt; 14 hari juga otomatis dibersihkan tanpa menghapus catatan jam kehadiran.
             </p>
           </div>
 
           <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800 space-y-1">
-            <strong className="text-gray-900 dark:text-slate-200 block">Kapasitas Database: 500 MB</strong>
+            <strong className="text-gray-900 dark:text-slate-200 block">Kapasitas Database Neon: 512 MB</strong>
             <p className="text-gray-600 dark:text-slate-400">
-              Khusus data teks (shift, catatan, profil akun). Sangat luas dan dapat menampung ratusan ribu data absensi harian.
+              Khusus data teks (shift, jadwal, tiket, chat, dan profil akun) di Neon PostgreSQL. Sangat luas dan dapat menampung ratusan ribu data operasional.
             </p>
           </div>
 
           <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800 space-y-1">
-            <strong className="text-gray-900 dark:text-slate-200 block">Bandwidth Download: 2 GB / bulan</strong>
+            <strong className="text-gray-900 dark:text-slate-200 block">Arsitektur Terhubung</strong>
             <p className="text-gray-600 dark:text-slate-400">
-              Kuota pengambilan gambar dari Supabase ke tampilan browser pengguna.
+              Autentikasi &amp; database utama berjalan di Neon (branch migration) melalui Cloudflare Workers, sedangkan file foto diarsipkan berkala ke Google Drive.
             </p>
           </div>
 
           <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800 space-y-1">
-            <strong className="text-gray-900 dark:text-slate-200 block">Anti-Pause Otomatis: Aktif</strong>
+            <strong className="text-gray-900 dark:text-slate-200 block">Scale-to-Zero Instan: Aktif</strong>
             <p className="text-gray-600 dark:text-slate-400">
-              Project Supabase gratis tidak akan pernah tertidur (*paused*) karena ada aktivitas piket harian secara rutin.
+              Database Neon PostgreSQL tidak mengalami auto-pause permanen mingguan dan langsung aktif kembali secara instan saat ada aktivitas piket atau login.
             </p>
           </div>
         </div>
@@ -456,7 +458,7 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-bold">
               <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0" />
-              <span>Ingin pembacaan disk riil dari PostgreSQL?</span>
+              <span>Ingin pembacaan disk riil dari Neon PostgreSQL?</span>
             </div>
             <button
               type="button"
@@ -467,7 +469,7 @@ GRANT EXECUTE ON FUNCTION public.get_system_storage_stats() TO authenticated;`;
             </button>
           </div>
           <p className="text-amber-800 dark:text-amber-400 leading-relaxed">
-            Saat ini metrik di atas dihitung berdasarkan jumlah baris di tabel. Jika ingin membaca kapasitas persis dari disk fisik PostgreSQL (`pg_database_size`) dan objek storage Supabase, jalankan fungsi RPC di Supabase SQL Editor.
+            Saat ini metrik di atas dihitung berdasarkan jumlah baris di tabel. Jika ingin membaca kapasitas persis dari disk fisik Neon PostgreSQL (`pg_database_size`), pastikan `DATABASE_URL` terpasang atau jalankan fungsi RPC di Neon SQL Editor.
           </p>
 
           {showSqlGuide && (
