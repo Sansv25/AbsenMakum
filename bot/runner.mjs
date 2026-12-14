@@ -1858,7 +1858,7 @@ async function extractTicketCsBubbles(messages, activeTicket, options = {}) {
     if (activeTicket.started_at && !options.requireOpeningIndex) {
       openingMsgIndex = 0;
     } else {
-      return { csBubbles: [], openingMsgIndex: -1 };
+      return { csBubbles: [], openingMsgIndex: -1, hasOutAfterLastCs: false };
     }
   }
 
@@ -1870,6 +1870,7 @@ async function extractTicketCsBubbles(messages, activeTicket, options = {}) {
   const outBodies = new Set((outMsgs || []).map((o) => (o.body || '').replace(/\s+/g, ' ').trim()));
 
   const csBubbles = [];
+  let hasOutAfterLastCs = false;
   const startIndex =
     openingMsgIndex === 0 && (!activeTicket.customer_id || !messages[0]?.text.includes(activeTicket.customer_id))
       ? 0
@@ -1924,6 +1925,7 @@ async function extractTicketCsBubbles(messages, activeTicket, options = {}) {
     }
 
     if (item.direction === 'out') {
+      hasOutAfterLastCs = true;
       if (options.syncManualOut !== false && !outBodies.has(normM)) {
         console.log(`\n💬 [SYNC IG MANUAL] Pesan manual admin dari Instagram terdeteksi: "${m}"`);
         await supabase.from('ticket_messages').insert({
@@ -1998,10 +2000,13 @@ async function extractTicketCsBubbles(messages, activeTicket, options = {}) {
 
     if (csBubbles.length === 0 || csBubbles[csBubbles.length - 1] !== m) {
       csBubbles.push(m);
+      hasOutAfterLastCs = false;
+    } else if (csBubbles.length > 0 && csBubbles[csBubbles.length - 1] === m) {
+      hasOutAfterLastCs = false;
     }
   }
 
-  return { csBubbles, openingMsgIndex };
+  return { csBubbles, openingMsgIndex, hasOutAfterLastCs };
 }
 
 async function syncIncomingCsBubblesToDb(ticketId, csBubbles) {
@@ -2203,7 +2208,7 @@ async function syncActiveChat(activeTicket) {
     const messages = await scrapeRawThreadMessages(page);
     if (!messages || messages.length === 0) return;
 
-    const { csBubbles } = await extractTicketCsBubbles(messages, activeTicket, {
+    const { csBubbles, hasOutAfterLastCs } = await extractTicketCsBubbles(messages, activeTicket, {
       syncManualOut: true,
       requireOpeningIndex: true,
     });
@@ -2525,7 +2530,23 @@ async function syncActiveChat(activeTicket) {
       return;
     }
 
+    let alreadyRepliedAfterLastCs = hasOutAfterLastCs;
+    if (!alreadyRepliedAfterLastCs) {
+      try {
+        const { data: latestDbMsgs } = await supabase
+          .from('ticket_messages')
+          .select('direction')
+          .eq('ticket_id', activeTicket.id)
+          .order('created_at', { ascending: false })
+          .limit(1);
+        if (latestDbMsgs?.[0]?.direction === 'out') {
+          alreadyRepliedAfterLastCs = true;
+        }
+      } catch { }
+    }
+
     if (
+      !alreadyRepliedAfterLastCs &&
       lastCsMessage &&
       lastCsMessage !== lastAnsweredMessage &&
       ['in_conversation', 'needs_admin'].includes(activeTicket.status) &&
@@ -2619,13 +2640,15 @@ async function syncActiveChat(activeTicket) {
             body: aiReply.text,
           });
 
+          const nextAiTurns = (activeTicket.ai_turns || 0) + 1;
           await supabase
             .from('tickets')
             .update({
-              ai_turns: (activeTicket.ai_turns || 0) + 1,
+              ai_turns: nextAiTurns,
               updated_at: new Date().toISOString(),
             })
             .eq('id', activeTicket.id);
+          activeTicket.ai_turns = nextAiTurns;
 
           lastAnsweredMessage = lastCsMessage;
           console.log(`✅ [AI TERKIRIM] Berhasil membalas ke CS ICONNET: "${aiReply.text}"\n`);
