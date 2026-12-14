@@ -616,6 +616,7 @@ function TicketDetailContent() {
           return [...prev, incoming];
         });
       }
+      void broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
       setReplyInput('');
       setTimeout(() => {
         chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
