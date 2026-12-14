@@ -21,8 +21,17 @@ export function buildFirstMessage(ticket: {
   if (ticket.email) parts.push(`Email: ${ticket.email}`);
   if (ticket.regional) parts.push(`Regional: ${ticket.regional}`);
   if (ticket.office) parts.push(`Kantor Perwakilan: ${ticket.office}`);
+  const complaintText = ticket.complaint || '-';
+  const lowerComplaint = complaintText.toLowerCase();
+  const isFixBilling =
+    complaintText.toUpperCase().includes('[KATEGORI: FIX BILLING]') ||
+    /(?:fix\s*billing|tanggal\s*bayar\s*terakhir)/.test(lowerComplaint);
+
   parts.push('');
-  parts.push(`Keluhan: ${ticket.complaint || '-'}`);
+  parts.push(`Keluhan: ${complaintText}`);
+  if (isFixBilling && !lowerComplaint.includes('tiket fdb')) {
+    parts.push('Permintaan: Buatkan Tiket FDB');
+  }
   if (ticket.alt_phone) parts.push(`cp alt ${ticket.alt_phone}`);
 
   return parts.join('\n');

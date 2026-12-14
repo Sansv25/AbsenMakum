@@ -146,6 +146,7 @@ function extractTicketOutcome(
     .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ')
     .replace(/perubahan\s+pada\s+siklus\s+tagihan/gi, ' ');
   if (
+    ticketCategory !== 'fix_billing' &&
     !isAskingDataQuestion &&
     ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:ubah|perbarui|ganti|update|sesuaikan|proses)/.test(
       lowerWithoutBillingCycle

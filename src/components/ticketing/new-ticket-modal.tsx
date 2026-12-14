@@ -370,7 +370,7 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     lines.push(
       `Keterangan: ${
         formData.complaint.trim() ||
-        'Mohon bantu fix billing / sinkronisasi status pembayaran pelanggan.'
+        'Buatkan Tiket FDB / sinkronisasi status pembayaran pelanggan.'
       }`
     );
     return lines.join('\n');
