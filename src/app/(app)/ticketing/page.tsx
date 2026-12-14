@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
@@ -129,6 +129,11 @@ export default function TicketingDashboardPage() {
   const [botStatus, setBotStatus] = useState<BotStatusResponse | null>(null);
   const [activeMessagesMap, setActiveMessagesMap] = useState<Record<string, CsWaitMessageSummary[]>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const fetchSeqRef = useRef(0);
+  const lastFocusSyncAtRef = useRef(0);
+  const forwardOverridesRef = useRef<
+    Map<string, { state: boolean; forwardedAt: string | null; expiresAt: number }>
+  >(new Map());
 
   const handleRequeueTicket = async (ticket: Ticket) => {
     const confirmRequeue = await showConfirm(
@@ -172,6 +177,14 @@ export default function TicketingDashboardPage() {
     const nextState = !Boolean(ticket.is_forwarded_to_user);
     const nextForwardedAt = nextState ? new Date().toISOString() : null;
 
+    // Batalkan efek fetchTickets yang sedang in-flight dan lindungi state lokal sementara
+    fetchSeqRef.current += 1;
+    forwardOverridesRef.current.set(ticket.id, {
+      state: nextState,
+      forwardedAt: nextForwardedAt,
+      expiresAt: Date.now() + 10000,
+    });
+
     setForwardingId(ticket.id);
     setTickets((prev) =>
       prev.map((item) =>
@@ -194,9 +207,21 @@ export default function TicketingDashboardPage() {
       if (!res.ok) {
         throw new Error(data.error || 'Gagal memperbarui status forward user');
       }
+      if (data?.ticket) {
+        const updated = data.ticket as Ticket;
+        forwardOverridesRef.current.set(ticket.id, {
+          state: Boolean(updated.is_forwarded_to_user),
+          forwardedAt: updated.forwarded_at ?? null,
+          expiresAt: Date.now() + 4000,
+        });
+        setTickets((prev) =>
+          prev.map((item) => (item.id === ticket.id ? { ...item, ...updated } : item))
+        );
+      }
       const supabase = createClient();
-      await broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
+      void broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
     } catch (err: unknown) {
+      forwardOverridesRef.current.delete(ticket.id);
       setTickets((prev) =>
         prev.map((item) =>
           item.id === ticket.id
@@ -455,6 +480,7 @@ export default function TicketingDashboardPage() {
   }, []);
 
   const fetchTickets = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const supabase = createClient();
       const [{ data: ticketsData, error: ticketsError }, { data: queueSettingRow }] =
@@ -470,14 +496,30 @@ export default function TicketingDashboardPage() {
       if (ticketsError) {
         throw new Error(ticketsError.message);
       }
+      if (seq !== fetchSeqRef.current) {
+        return;
+      }
 
-      const loadedTickets = (ticketsData ?? []) as Ticket[];
+      const now = Date.now();
+      const loadedTickets = ((ticketsData ?? []) as Ticket[]).map((t) => {
+        const ov = forwardOverridesRef.current.get(t.id);
+        if (!ov) return t;
+        if (ov.expiresAt < now || Boolean(t.is_forwarded_to_user) === ov.state) {
+          forwardOverridesRef.current.delete(t.id);
+          return t;
+        }
+        return {
+          ...t,
+          is_forwarded_to_user: ov.state,
+          forwarded_at: ov.forwardedAt,
+        };
+      });
       const orderedIds = Array.isArray(queueSettingRow?.value)
         ? (queueSettingRow.value as string[])
         : [];
       setQueueOrder(orderedIds);
       setTickets(loadedTickets);
-      setNowMs(Date.now());
+      setNowMs(now);
 
       const activeIds = loadedTickets
         .filter((t) => t.status === 'in_conversation')
@@ -584,9 +626,12 @@ export default function TicketingDashboardPage() {
       setNowMs(Date.now());
     }, 10000);
 
-    // Segera perbarui saat tab/jendela kembali aktif (misal switch tab atau buka layar HP)
+    // Segera perbarui saat tab/jendela kembali aktif (dibatasi agar focus + visibilitychange tidak memicu fetch ganda)
     const handleSyncOnFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastFocusSyncAtRef.current < 2000) return;
+        lastFocusSyncAtRef.current = now;
         fetchTickets();
         fetchBotStatus();
       }
@@ -1520,7 +1565,7 @@ export default function TicketingDashboardPage() {
                         className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[36px] ${
                           isForwarded
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/80'
+                            : 'bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 border-slate-300 dark:border-slate-700 hover:border-emerald-400'
                         }`}
                         title={
                           isForwarded
@@ -1979,7 +2024,7 @@ export default function TicketingDashboardPage() {
                       className={`p-1 rounded-md transition disabled:opacity-50 ${
                         isForwarded
                           ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                          : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
                       }`}
                       title={isForwarded ? 'Sudah Forward ke User (klik untuk batal)' : 'Tandai Sudah Forward ke User'}
                     >

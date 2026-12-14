@@ -86,6 +86,12 @@ function TicketDetailContent() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const forwardOverrideRef = useRef<{
+    state: boolean;
+    forwardedAt: string | null;
+    expiresAt: number;
+  } | null>(null);
 
   // Manual chat input
   const [replyInput, setReplyInput] = useState('');
@@ -105,6 +111,7 @@ function TicketDetailContent() {
 
   const loadTicketAndImages = useCallback(async () => {
     if (!ticketId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -118,7 +125,22 @@ function TicketDetailContent() {
         .single();
 
       if (ticketError) throw new Error(ticketError.message);
-      setTicket(ticketData as Ticket);
+      if (seq !== loadSeqRef.current) return;
+
+      let resolvedTicket = ticketData as Ticket;
+      const ov = forwardOverrideRef.current;
+      if (ov) {
+        if (ov.expiresAt < Date.now() || Boolean(resolvedTicket.is_forwarded_to_user) === ov.state) {
+          forwardOverrideRef.current = null;
+        } else {
+          resolvedTicket = {
+            ...resolvedTicket,
+            is_forwarded_to_user: ov.state,
+            forwarded_at: ov.forwardedAt,
+          };
+        }
+      }
+      setTicket(resolvedTicket);
 
       // 2. Check if another ticket is active
       const { data: conflictData } = await supabase
@@ -750,8 +772,23 @@ function TicketDetailContent() {
 
   const handleToggleForwardUser = async () => {
     if (!ticket || togglingForward) return;
+    const prevTicket = ticket;
     const nextState = !Boolean(ticket.is_forwarded_to_user);
     const nextForwardedAt = nextState ? new Date().toISOString() : null;
+
+    loadSeqRef.current += 1;
+    forwardOverrideRef.current = {
+      state: nextState,
+      forwardedAt: nextForwardedAt,
+      expiresAt: Date.now() + 10000,
+    };
+
+    // Update UI secara langsung (optimistic) agar sekali klik langsung hijau
+    setTicket((prev) =>
+      prev
+        ? { ...prev, is_forwarded_to_user: nextState, forwarded_at: nextForwardedAt }
+        : prev
+    );
     setTogglingForward(true);
     setActionError(null);
     try {
@@ -765,13 +802,17 @@ function TicketDetailContent() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status forward user');
-      setTicket((prev) =>
-        prev
-          ? { ...prev, is_forwarded_to_user: nextState, forwarded_at: nextForwardedAt }
-          : prev
-      );
+      if (data?.ticket) {
+        const updated = data.ticket as Ticket;
+        forwardOverrideRef.current = {
+          state: Boolean(updated.is_forwarded_to_user),
+          forwardedAt: updated.forwarded_at ?? null,
+          expiresAt: Date.now() + 4000,
+        };
+        setTicket((prev) => (prev ? { ...prev, ...updated } : prev));
+      }
       const supabase = createClient();
-      await broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
+      void broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
       setActionSuccess(
         nextState
           ? '✓ Tiket ditandai Sudah Forward ke User (kartu di dashboard kini hijau).'
@@ -779,6 +820,8 @@ function TicketDetailContent() {
       );
       setTimeout(() => setActionSuccess(null), 3500);
     } catch (err: unknown) {
+      forwardOverrideRef.current = null;
+      setTicket(prevTicket);
       setActionError(err instanceof Error ? err.message : 'Gagal memperbarui status forward user');
     } finally {
       setTogglingForward(false);
@@ -852,7 +895,7 @@ function TicketDetailContent() {
             className={`px-3.5 py-2 rounded-2xl text-xs font-bold border transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50 ${
               ticket.is_forwarded_to_user
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-400 dark:hover:bg-emerald-950/40'
             }`}
             title={
               ticket.is_forwarded_to_user
