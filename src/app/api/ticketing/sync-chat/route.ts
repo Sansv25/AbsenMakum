@@ -1,7 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 
-function extractTicketOutcome(text: string): { type: string; value: string } | null {
+function detectTicketCategory(complaint?: string | null): 'gangguan' | 'ubah_data' | 'fix_billing' {
+  const raw = String(complaint || '').trim();
+  const upper = raw.toUpperCase();
+  const lower = raw.toLowerCase();
+  if (
+    upper.includes('[KATEGORI: UBAH DATA]') ||
+    /(?:ubah|ganti)\s*(?:password|pw|kata\s*sandi|nama\s*wifi|ssid|email|e-mail|no\.?\s*(?:hp|telp|wa|telepon)|nomor)/.test(
+      lower
+    ) ||
+    /(?:nama\s*wifi\s*baru|password\s*baru|ssid\s*baru|email\s*baru|nomor\s*baru)/.test(lower)
+  ) {
+    return 'ubah_data';
+  }
+  if (
+    upper.includes('[KATEGORI: FIX BILLING]') ||
+    /(?:fix\s*billing|tanggal\s*bayar\s*terakhir)/.test(lower)
+  ) {
+    return 'fix_billing';
+  }
+  return 'gangguan';
+}
+
+function extractTicketOutcome(
+  text: string,
+  ticketCategory: 'gangguan' | 'ubah_data' | 'fix_billing' = 'gangguan'
+): { type: string; value: string } | null {
   if (!text) return null;
   const lower = text.toLowerCase();
 
@@ -53,13 +78,28 @@ function extractTicketOutcome(text: string): { type: string; value: string } | n
     }
   }
 
-  // 2. Cek status tagihan / isolir pelanggan
-  if (
-    /\b(?:terisolir|isolir)\b/i.test(text) ||
-    /(?:belum\s*(?:melakukan\s*)?pembayaran|tagihan\s*(?:belum\s*dibayar|tertunggak|menunggak))/i.test(text) ||
-    /(?:ada\s*tagihan|menunggu\s*pembayaran)/i.test(text) ||
-    /(?:melakukan\s*pembayaran|lakukan\s*pembayaran)/i.test(text)
-  ) {
+  // 2. Cek status tagihan / isolir pelanggan (hindari mencocokkan 'pada tagihan', info siklus tagihan umum, atau 'sudah melakukan pembayaran')
+  const strippedForBilling = text
+    .replace(/(?:tidak|bukan|sudah\s+tidak|telah\s+tidak)\s+(?:terisolir|diisolir|isolir)/gi, ' ')
+    .replace(/(?:sudah|telah)\s+(?:melakukan|lakukan)\s+pembayaran/gi, ' ')
+    .replace(/kendala\s+(?:pada\s+)?tagihan/gi, ' ')
+    .replace(/jika\s+pembayaran\s+belum\s+dilakukan/gi, ' ')
+    .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ');
+
+  const hasExplicitIsolationOrArrears =
+    /\b(?:terisolir|diisolir|isolir)\b/i.test(strippedForBilling) ||
+    /\b(?:belum\s+(?:melakukan\s+|ada\s+)?pembayaran|tagihan\s+(?:belum\s+(?:dibayar|terbayar|lunas)|tertunggak|menunggak)|masih\s+(?:ada\s+|memiliki\s+)?tunggakan|terdapat\s+tunggakan)\b/i.test(
+      strippedForBilling
+    ) ||
+    /\b(?:ada|terdapat)\s+tagihan\s+(?:yang\s+)?(?:belum|tertunggak|menunggak)\b/i.test(strippedForBilling);
+
+  const hasPaymentInstruction =
+    ticketCategory !== 'fix_billing' &&
+    /\b(?:menunggu\s+pembayaran|mohon\s+(?:segera\s+)?(?:melakukan|lakukan)\s+pembayaran|silakan\s+(?:melakukan|lakukan)\s+pembayaran|dibantu\s+(?:untuk\s+)?melakukan\s+pembayaran)\b/i.test(
+      strippedForBilling
+    );
+
+  if (hasExplicitIsolationOrArrears || hasPaymentInstruction) {
     return { type: 'billing', value: 'Belum Bayar / Tagihan Tertunggak' };
   }
 
@@ -102,11 +142,20 @@ function extractTicketOutcome(text: string): { type: string; value: string } | n
     lower.includes('sudah sesuai?') ||
     lower.includes('menyetujui perubahan') ||
     lower.includes('konfirmasi kembali');
+  const lowerWithoutBillingCycle = lower
+    .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ')
+    .replace(/perubahan\s+pada\s+siklus\s+tagihan/gi, ' ');
   if (
     !isAskingDataQuestion &&
-    ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:ubah|perbarui|ganti|update|sesuaikan|proses)/.test(lower) &&
-      /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan)/.test(lower)) ||
-      /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:diubah|diperbarui|diganti|terubah|diproses)/.test(lower))
+    ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:ubah|perbarui|ganti|update|sesuaikan|proses)/.test(
+      lowerWithoutBillingCycle
+    ) &&
+      /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan)/.test(
+        lowerWithoutBillingCycle
+      )) ||
+      /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:diubah|diperbarui|diganti|terubah|diproses)/.test(
+        lowerWithoutBillingCycle
+      ))
   ) {
     return { type: 'data_updated', value: 'Perubahan Data / Billing Selesai Diproses' };
   }
@@ -176,7 +225,8 @@ export async function POST(request: NextRequest) {
       .reverse()
       .join('\n');
 
-    const outcome = extractTicketOutcome(combinedIncoming);
+    const ticketCategory = detectTicketCategory(activeTicket.complaint);
+    const outcome = extractTicketOutcome(combinedIncoming, ticketCategory);
 
     // 3. Jika outcome ditemukan dan berbeda dari yang tersimpan
     if (outcome && (!activeTicket.ticket_number || activeTicket.ticket_number !== outcome.value)) {
