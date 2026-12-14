@@ -1093,14 +1093,37 @@ async function dispatchTicket(ticket) {
       try {
         for (let i = 0; i < images.length; i++) {
           const img = images[i];
-          const { data: fileData, error: downloadError } = await supabase.storage
-            .from('ticket-images')
-            .download(img.storage_path);
+          const cleanPath = String(img.storage_path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+          const storedPath = cleanPath.startsWith('ticket-images/') ? cleanPath : `ticket-images/${cleanPath}`;
+          let buffer = null;
 
-          if (!downloadError && fileData) {
+          // 1. Cek di Neon public.evidence_files terlebih dahulu
+          try {
+            const { data: neonRow } = await supabase
+              .from('evidence_files')
+              .select('data_base64')
+              .eq('path', storedPath)
+              .maybeSingle();
+            if (neonRow?.data_base64) {
+              buffer = Buffer.from(neonRow.data_base64, 'base64');
+            }
+          } catch { }
+
+          // 2. Fallback ke Supabase Storage lama
+          if (!buffer) {
+            const { data: fileData, error: downloadError } = await supabase.storage
+              .from('ticket-images')
+              .download(img.storage_path);
+            if (!downloadError && fileData) {
+              buffer = Buffer.from(await fileData.arrayBuffer());
+            } else {
+              console.warn(`   ⚠️ Gagal mengunduh foto (${img.storage_path}): ${downloadError?.message || 'kosong'}`);
+            }
+          }
+
+          if (buffer) {
             const ext = img.storage_path.endsWith('.png') ? '.png' : '.jpg';
             const tempPath = path.resolve(__dirname, `temp_${Date.now()}_${i}${ext}`);
-            const buffer = Buffer.from(await fileData.arrayBuffer());
             fs.writeFileSync(tempPath, buffer);
             tempPaths.push(tempPath);
           }

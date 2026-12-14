@@ -383,7 +383,7 @@ export function createNeonSqlCronClient(databaseUrl: string): SupabaseClient | n
   } as unknown as SupabaseClient;
 }
 
-async function verifyNeonBearerJwt(token: string): Promise<{ sub: string; email?: string } | null> {
+export async function verifyNeonBearerJwt(token: string): Promise<{ sub: string; email?: string } | null> {
   const jwksUrl =
     process.env.NEON_AUTH_JWKS_URL ||
     (process.env.NEON_AUTH_BASE_URL

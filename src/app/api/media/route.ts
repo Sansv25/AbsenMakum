@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { verifyNeonBearerJwt } from '@/lib/neon/cron-client';
 import {
   base64ToBytes,
   createSignedEvidenceUrl,
@@ -50,13 +51,21 @@ export async function GET(request: NextRequest) {
     const hasValidToken = await verifyEvidenceToken(cleanPath, exp, sig, bucket);
 
     if (!hasValidToken) {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const authHeader = request.headers.get('authorization');
+      const bearer = authHeader?.startsWith('Bearer ')
+        ? authHeader.replace(/^Bearer\s+/i, '').trim()
+        : '';
+      const bearerClaims = bearer ? await verifyNeonBearerJwt(bearer) : null;
 
-      if (!user) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      if (!bearerClaims) {
+        const supabase = await createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+
+        if (!user) {
+          return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        }
       }
     }
 
