@@ -161,6 +161,18 @@ function extractTicketOutcome(
     return { type: 'data_updated', value: 'Perubahan Data / Billing Selesai Diproses' };
   }
 
+  // 4c. Cek penolakan eksplisit CS
+  const hasExplicitRefusal =
+    /(?:tidak|belum|tdk|blm|gak|gk)\s+(?:dapat|bisa)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+)?(?:tindak\s*lanjuti|diproses|proses|dibuatkan(?:\s*tiket)?|buatkan(?:\s*tiket)?|diajukan|diperpanjang|perpanjang|ubah|ganti|sesuaikan)/i.test(
+      text
+    ) ||
+    /(?:permohonan|permintaan|pengajuan|perubahan|perpanjangan|tiket)\s+(?:tersebut\s+)?(?:tidak|belum)\s+(?:dapat|bisa)\s+(?:kami\s+)?(?:proses|tindak\s*lanjuti|buatkan|setujui|lakukan)/i.test(
+      text
+    );
+  if (hasExplicitRefusal) {
+    return { type: 'rejected', value: 'Tidak Dapat Ditindaklanjuti CS' };
+  }
+
   // 5. Cek penutupan sepihak oleh CS
   if (
     lower.includes('chat akan kami akhiri') ||
