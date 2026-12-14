@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { parseCustomerBlock } from '@/lib/ticketing/parseCustomerBlock';
+import { parseBillingBlock } from '@/lib/ticketing/parseBillingBlock';
 import { ticketInputSchema, ticketBaseIdentitySchema } from '@/lib/ticketing/validation';
 import { TicketImageUploader } from '@/components/ticketing/ticket-image-uploader';
 import type { CompressedImageResult } from '@/lib/ticketing/compressImage';
@@ -56,8 +57,13 @@ const EMPTY_FORM_DATA = {
   new_phone: '',
   // Khusus Fix Billing
   last_payment_date: '',
+  last_payment_time: '',
   payment_amount: '',
   payment_channel: '',
+  billing_status: '',
+  billing_month: '',
+  invoice_number: '',
+  usage_period: '',
 };
 
 function formatBillingDateIndonesian(dateStr: string): string {
@@ -90,6 +96,7 @@ export function NewTicketModal({
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   const [pasteInput, setPasteInput] = useState('');
+  const [billingPasteInput, setBillingPasteInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [checkingDuplicate, setCheckingDuplicate] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -123,20 +130,33 @@ export function NewTicketModal({
   const handleParse = (text: string) => {
     setPasteInput(text);
     if (!text.trim()) {
-      setFormData(EMPTY_FORM_DATA);
+      setFormData((prev) => ({
+        ...EMPTY_FORM_DATA,
+        // Pertahankan hasil parse data tagihan jika kotak ke-2 Fix Billing masih terisi
+        ...(billingPasteInput.trim()
+          ? {
+              last_payment_date: prev.last_payment_date,
+              last_payment_time: prev.last_payment_time,
+              payment_amount: prev.payment_amount,
+              payment_channel: prev.payment_channel,
+              billing_status: prev.billing_status,
+              billing_month: prev.billing_month,
+              invoice_number: prev.invoice_number,
+              usage_period: prev.usage_period,
+            }
+          : {}),
+      }));
       setFormErrors({});
       return;
     }
 
     const parsed = parseCustomerBlock(text);
+    const parsedBillingFromBox1 = parseBillingBlock(text);
     // Deteksi tambahan dari teks mentah untuk kategori Ubah Data & Fix Billing
     const emailNewMatch = text.match(/(?:email\s*baru)\s*[:=-]\s*([^\s\n]+)/i);
     const phoneNewMatch = text.match(/(?:(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru)\s*[:=-]\s*([^\n]+)/i);
     const userNewMatch = text.match(/(?:username|ssid)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
     const passNewMatch = text.match(/(?:password|pw|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
-    const payDateIsoMatch = text.match(/(?:tanggal\s*bayar(?:\s*terakhir)?|tgl\s*bayar)\s*[:=-]\s*(\d{4}-\d{2}-\d{2})/i);
-    const payAmountMatch = text.match(/(?:nominal(?:\s*bayar)?|jumlah\s*bayar)\s*[:=-]\s*([^\n]+)/i);
-    const payChannelMatch = text.match(/(?:metode(?:\s*bayar)?|channel)\s*[:=-]\s*([^\n]+)/i);
 
     setFormData((prev) => ({
       ...prev,
@@ -154,14 +174,56 @@ export function NewTicketModal({
       new_phone: phoneNewMatch?.[1]?.trim() || prev.new_phone,
       new_username: userNewMatch?.[1]?.trim() || prev.new_username,
       new_password: passNewMatch?.[1]?.trim() || prev.new_password,
-      last_payment_date: payDateIsoMatch?.[1]?.trim() || prev.last_payment_date,
-      payment_amount: payAmountMatch?.[1]?.trim() || prev.payment_amount,
-      payment_channel: payChannelMatch?.[1]?.trim() || prev.payment_channel,
+      last_payment_date: parsedBillingFromBox1.last_payment_date || prev.last_payment_date,
+      last_payment_time: parsedBillingFromBox1.last_payment_time || prev.last_payment_time,
+      payment_amount: parsedBillingFromBox1.payment_amount || prev.payment_amount,
+      payment_channel: parsedBillingFromBox1.payment_channel || prev.payment_channel,
+      billing_status: parsedBillingFromBox1.billing_status || prev.billing_status,
+      billing_month: parsedBillingFromBox1.billing_month || prev.billing_month,
+      invoice_number: parsedBillingFromBox1.invoice_number || prev.invoice_number,
+      usage_period: parsedBillingFromBox1.usage_period || prev.usage_period,
     }));
     setFormErrors({});
   };
 
-  const handlePasteFromClipboard = async () => {
+  const handleParseBilling = (text: string) => {
+    setBillingPasteInput(text);
+    if (!text.trim()) {
+      setFormData((prev) => ({
+        ...prev,
+        last_payment_date: '',
+        last_payment_time: '',
+        payment_amount: '',
+        payment_channel: '',
+        billing_status: '',
+        billing_month: '',
+        invoice_number: '',
+        usage_period: '',
+      }));
+      return;
+    }
+
+    const parsedBilling = parseBillingBlock(text);
+    setFormData((prev) => ({
+      ...prev,
+      last_payment_date: parsedBilling.last_payment_date || prev.last_payment_date,
+      last_payment_time: parsedBilling.last_payment_time || prev.last_payment_time,
+      payment_amount: parsedBilling.payment_amount || prev.payment_amount,
+      payment_channel: parsedBilling.payment_channel || prev.payment_channel,
+      billing_status: parsedBilling.billing_status || prev.billing_status,
+      billing_month: parsedBilling.billing_month || prev.billing_month,
+      invoice_number: parsedBilling.invoice_number || prev.invoice_number,
+      usage_period: parsedBilling.usage_period || prev.usage_period,
+    }));
+    setFormErrors((prev) => {
+      if (!prev.last_payment_date) return prev;
+      const next = { ...prev };
+      delete next.last_payment_date;
+      return next;
+    });
+  };
+
+  const handlePasteClipboardTo = async (target: 'customer' | 'billing') => {
     try {
       if (!navigator.clipboard?.readText) {
         showToast('Gunakan shortcut keyboard Ctrl+V di kotak teks.', 'info');
@@ -169,10 +231,14 @@ export function NewTicketModal({
       }
       const text = await navigator.clipboard.readText();
       if (!text || !text.trim()) {
-        showToast('Clipboard masih kosong. Salin teks chat terlebih dahulu.', 'info');
+        showToast('Clipboard masih kosong. Salin teks terlebih dahulu.', 'info');
         return;
       }
-      handleParse(text);
+      if (target === 'billing') {
+        handleParseBilling(text);
+      } else {
+        handleParse(text);
+      }
       showToast('Teks mentah berhasil ditempel!', 'success');
     } catch {
       showToast('Gunakan shortcut keyboard Ctrl+V langsung di kotak teks.', 'info');
@@ -196,16 +262,26 @@ Permintaan ubah password WiFi dan email akun pelanggan.`;
     }
 
     if (category === 'fix_billing') {
-      const demoBilling = `ID Pelanggan: 151000663039
+      const demoCustomer = `ID Pelanggan: 151000663039
 ID PLN: 551400201269
 Telepon: +6281775447019
 Nama: I NYOMAN MUDANA
 Email: mudana63@yahoo.com
-Tanggal Bayar Terakhir: 2026-12-10
-Nominal Bayar: Rp 265.000
-Metode Bayar: PLN Mobile
 Pelanggan sudah melakukan pembayaran namun status tagihan masih muncul / layanan belum aktif.`;
-      handleParse(demoBilling);
+      const demoBillingHistory = `Status
+LUNAS
+Tahun Bulan
+2026-11
+No. Invoice
+109335576
+Rp Total
+Rp. 331.890
+Tgl Lunas
+2026-11-22 18:22
+Periode Penggunaan
+2026-11-01 - 2026-11-30`;
+      handleParse(demoCustomer);
+      handleParseBilling(demoBillingHistory);
       return;
     }
 
@@ -267,12 +343,26 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     }
 
     // Fix Billing
+    const dateDisplay = formatBillingDateIndonesian(formData.last_payment_date);
+    const timeSuffix = formData.last_payment_time.trim() ? ` (${formData.last_payment_time.trim()})` : '';
     const lines: string[] = [
       '[KATEGORI: FIX BILLING]',
-      `• Tanggal Bayar Terakhir: ${formatBillingDateIndonesian(formData.last_payment_date)}`,
+      `• Tanggal Bayar Terakhir: ${dateDisplay}${timeSuffix}`,
     ];
+    if (formData.billing_status.trim()) {
+      lines.push(`• Status Pembayaran: ${formData.billing_status.trim()}`);
+    }
+    if (formData.billing_month.trim()) {
+      lines.push(`• Tahun Bulan Tagihan: ${formData.billing_month.trim()}`);
+    }
+    if (formData.invoice_number.trim()) {
+      lines.push(`• No. Invoice: ${formData.invoice_number.trim()}`);
+    }
     if (formData.payment_amount.trim()) {
       lines.push(`• Nominal Pembayaran: ${formData.payment_amount.trim()}`);
+    }
+    if (formData.usage_period.trim()) {
+      lines.push(`• Periode Penggunaan: ${formData.usage_period.trim()}`);
     }
     if (formData.payment_channel.trim()) {
       lines.push(`• Metode / Channel Bayar: ${formData.payment_channel.trim()}`);
@@ -289,6 +379,9 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
   const handleNextFromStep1 = () => {
     if (pasteInput.trim()) {
       handleParse(pasteInput);
+    }
+    if (category === 'fix_billing' && billingPasteInput.trim()) {
+      handleParseBilling(billingPasteInput);
     }
     setErrorMsg(null);
     setStep(2);
@@ -576,6 +669,7 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
     setChangeOptions(['password']);
     setStep(1);
     setPasteInput('');
+    setBillingPasteInput('');
     setSelectedImages([]);
     setErrorMsg(null);
     setFormErrors({});
@@ -727,12 +821,16 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <label className="text-xs font-bold text-gray-800 dark:text-slate-200 flex items-center gap-1.5">
                   <ClipboardPaste className="h-4 w-4 text-blue-600" />
-                  <span>Tempel Teks Mentah / Chat Pelanggan</span>
+                  <span>
+                    {category === 'fix_billing'
+                      ? '1. Data Mentah Pelanggan'
+                      : 'Tempel Teks Mentah / Chat Pelanggan'}
+                  </span>
                 </label>
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={handlePasteFromClipboard}
+                    onClick={() => handlePasteClipboardTo('customer')}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-lg transition"
                   >
                     <ClipboardPaste className="h-3 w-3" />
@@ -763,16 +861,57 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
               <textarea
                 value={pasteInput}
                 onChange={(e) => setPasteInput(e.target.value)}
-                rows={8}
+                rows={category === 'fix_billing' ? 5 : 8}
                 placeholder={
                   category === 'ubah_data'
                     ? `Tempelkan permintaan ubah data pelanggan di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nUsername Baru: ICONNET_Budi\nPassword Baru: Budi2026#\nEmail Baru: budi.baru@gmail.com`
                     : category === 'fix_billing'
-                    ? `Tempelkan data keluhan tagihan / fix billing di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nTanggal Bayar Terakhir: 2026-12-10\nNominal Bayar: Rp 265.000\nKeterangan: Sudah bayar via PLN Mobile tapi tagihan masih muncul.`
+                    ? `Tempelkan data identitas pelanggan di sini...\nContoh:\nID Pelanggan: 151000xxxxxx\nID PLN: 551400xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nKeluhan: Sudah bayar tapi tagihan masih muncul.`
                     : `Tempelkan chat keluhan pelanggan dari WhatsApp / Telegram / Email di sini...\nContoh format:\nID Pelanggan: 151000xxxxxx\nNama: Budi Santoso\nTelepon: 081234567890\nAlamat: Jl. Raya Denpasar No. 10\nKendala: Lampu LOS merah kedip-kedip, internet tidak bisa connect.`
                 }
                 className="w-full p-3.5 text-xs font-mono rounded-2xl border border-gray-300 dark:border-slate-700 bg-gray-50/50 dark:bg-slate-800/50 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed"
               />
+
+              {/* Kotak Data Mentah #2 khusus Fix Billing (Data Riwayat Pembayaran / Tagihan) */}
+              {category === 'fix_billing' && (
+                <div className="space-y-2.5 p-3.5 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <label className="text-xs font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                      <Receipt className="h-4 w-4 text-amber-600" />
+                      <span>2. Data Mentah Pembayaran / Tagihan</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePasteClipboardTo('billing')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-white hover:bg-amber-100/70 dark:bg-slate-800 dark:hover:bg-slate-700 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 rounded-lg transition"
+                      >
+                        <ClipboardPaste className="h-3 w-3" />
+                        <span>Tempel Billing</span>
+                      </button>
+                      {billingPasteInput && (
+                        <button
+                          type="button"
+                          onClick={() => handleParseBilling('')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
+                          title="Bersihkan Data Billing"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Hapus</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <textarea
+                    value={billingPasteInput}
+                    onChange={(e) => setBillingPasteInput(e.target.value)}
+                    rows={6}
+                    placeholder={`Tempelkan hasil copy riwayat pembayaran / tagihan di sini...\nContoh format:\nStatus\nLUNAS\nTahun Bulan\n2026-11\nNo. Invoice\n109335576\nRp Total\nRp. 331.890\nTgl Lunas\n2026-11-22 18:22\nPeriode Penggunaan\n2026-11-01 - 2026-11-30`}
+                    className="w-full p-3 text-xs font-mono rounded-xl border border-amber-300/80 dark:border-amber-800 bg-white dark:bg-slate-900/70 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-500 leading-relaxed"
+                  />
+                </div>
+              )}
 
               <div className="p-3.5 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-100 dark:border-sky-900/60 rounded-2xl space-y-1">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300">
@@ -780,7 +919,9 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
                   <span>Ekstraksi Otomatis:</span>
                 </div>
                 <p className="text-[11px] text-sky-700/90 dark:text-sky-300/80 leading-relaxed">
-                  Saat menekan tombol <strong>Lanjut</strong>, sistem otomatis mendeteksi ID Pelanggan, No PLN, Nama, Telepon WhatsApp, Alamat, dan Keluhan ke kolom isian formulir langkah ke-2.
+                  {category === 'fix_billing'
+                    ? 'Saat menekan tombol Lanjut, kotak 1 otomatis mengisi Data Pelanggan dan kotak 2 otomatis mengekstrak Status, Tahun Bulan, No. Invoice, Rp Total, Tgl Lunas, dan Periode Penggunaan.'
+                    : 'Saat menekan tombol Lanjut, sistem otomatis mendeteksi ID Pelanggan, No PLN, Nama, Telepon WhatsApp, Alamat, dan Keluhan ke kolom isian formulir langkah ke-2.'}
                 </p>
               </div>
             </div>
@@ -1168,6 +1309,66 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
                         value={formData.payment_channel}
                         onChange={handleChange}
                         placeholder="Contoh: PLN Mobile / VA BCA / QRIS"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* Status Pembayaran */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Status Pembayaran (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="billing_status"
+                        value={formData.billing_status}
+                        onChange={handleChange}
+                        placeholder="Contoh: LUNAS"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* Tahun Bulan */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Tahun Bulan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="billing_month"
+                        value={formData.billing_month}
+                        onChange={handleChange}
+                        placeholder="Contoh: 2026-11"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* No. Invoice */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        No. Invoice (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="invoice_number"
+                        value={formData.invoice_number}
+                        onChange={handleChange}
+                        placeholder="Contoh: 109335576"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    {/* Periode Penggunaan */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">
+                        Periode Penggunaan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        name="usage_period"
+                        value={formData.usage_period}
+                        onChange={handleChange}
+                        placeholder="Contoh: 2026-11-01 - 2026-11-30"
                         className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
                       />
                     </div>
