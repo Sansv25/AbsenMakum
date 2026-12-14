@@ -178,11 +178,14 @@ export function matchScheduleMemberToProfile(
 ): { matchedUserId: string | null; matchedProfileName: string | null } {
   if (member.userId) {
     const byId = profiles.find((p) => p.id === member.userId);
-    return {
-      matchedUserId: member.userId,
-      matchedProfileName:
-        byId?.full_name || byId?.email || member.userEmail || member.name || null,
-    };
+    if (byId) {
+      return {
+        matchedUserId: byId.id,
+        matchedProfileName:
+          byId.full_name || byId.email || member.userEmail || member.name || null,
+      };
+    }
+    // Bila member.userId masih UUID lama (mis. hasil migrasi), lanjutkan pencocokan ke userEmail/nama
   }
 
   if (member.userEmail) {
@@ -271,16 +274,24 @@ export function isUserMatchedToMember(
   customPhones: Record<string, string> = {}
 ): boolean {
   if (!currentUser.userId) return false;
-  if (member.userId) {
-    return member.userId === currentUser.userId;
+  if (member.userId && member.userId === currentUser.userId) {
+    return true;
   }
   if (member.userEmail && currentUser.email) {
     if (member.userEmail.trim().toLowerCase() === currentUser.email.trim().toLowerCase()) {
       return true;
     }
   }
-  if (matchedUserId) {
-    return matchedUserId === currentUser.userId;
+  if (matchedUserId && matchedUserId === currentUser.userId) {
+    return true;
+  }
+  // Jika member punya userEmail resmi yang berbeda dengan email user aktif, jangan cocokkan lewat nama
+  if (
+    member.userEmail &&
+    currentUser.email &&
+    member.userEmail.trim().toLowerCase() !== currentUser.email.trim().toLowerCase()
+  ) {
+    return false;
   }
 
   const cleanName = member.name.trim().toLowerCase();
