@@ -41,6 +41,9 @@ import {
   Pencil,
   Trash2,
   RotateCcw,
+  ArrowDown,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 interface DisplayImage {
@@ -93,10 +96,37 @@ function TicketDetailContent() {
     expiresAt: number;
   } | null>(null);
 
-  // Manual chat input
+  // Manual chat input & smart auto-scroll (scoped to chat container)
   const [replyInput, setReplyInput] = useState('');
   const [sendingManualChat, setSendingManualChat] = useState(false);
-  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const [chatFocusOnly, setChatFocusOnly] = useState(false);
+  const [hasNewChatBelow, setHasNewChatBelow] = useState(false);
+  const chatContainerRef = useRef<HTMLDivElement>(null);
+  const isNearChatBottomRef = useRef(true);
+  const prevMsgCountRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+
+  const scrollChatToBottom = useCallback((smooth = true) => {
+    const el = chatContainerRef.current;
+    if (!el) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+    isNearChatBottomRef.current = true;
+    setHasNewChatBelow(false);
+  }, []);
+
+  const handleChatScroll = useCallback(() => {
+    const el = chatContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 80;
+    isNearChatBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setHasNewChatBelow(false);
+    }
+  }, []);
 
   // Mode Monitoring: Pending reply draft
   const [pendingDraft, setPendingDraft] = useState<{
@@ -109,10 +139,41 @@ function TicketDetailContent() {
   const [editedDraftText, setEditedDraftText] = useState('');
   const [processingDraft, setProcessingDraft] = useState(false);
 
+  useEffect(() => {
+    hasLoadedRef.current = false;
+    prevMsgCountRef.current = 0;
+    isNearChatBottomRef.current = true;
+    setHasNewChatBelow(false);
+  }, [ticketId]);
+
+  useEffect(() => {
+    const prevCount = prevMsgCountRef.current;
+    const nextCount = messages.length;
+    if (nextCount > 0) {
+      if (prevCount === 0) {
+        requestAnimationFrame(() => scrollChatToBottom(false));
+      } else if (nextCount > prevCount) {
+        if (isNearChatBottomRef.current) {
+          requestAnimationFrame(() => scrollChatToBottom(true));
+        } else {
+          setHasNewChatBelow(true);
+        }
+      }
+    }
+    prevMsgCountRef.current = nextCount;
+  }, [messages.length, scrollChatToBottom]);
+
+  useEffect(() => {
+    if (!chatFocusOnly) return;
+    requestAnimationFrame(() => scrollChatToBottom(false));
+  }, [chatFocusOnly, scrollChatToBottom]);
+
   const loadTicketAndImages = useCallback(async () => {
     if (!ticketId) return;
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setErrorMsg(null);
     try {
       const supabase = createClient();
@@ -215,6 +276,7 @@ function TicketDetailContent() {
       const msg = err instanceof Error ? err.message : 'Gagal memuat detail tiket';
       setErrorMsg(msg);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, [ticketId]);
@@ -281,9 +343,6 @@ function TicketDetailContent() {
             if (prev.some((m) => m.id === incoming.id)) return prev;
             return [...prev, incoming];
           });
-          setTimeout(() => {
-            chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-          }, 100);
           fetchPendingDraft();
         }
       )
@@ -360,9 +419,6 @@ function TicketDetailContent() {
                prev[prev.length - 1]?.body !== latestMsgs[latestMsgs.length - 1]?.body);
 
             if (hasNewLength || hasDifferentLast) {
-              setTimeout(() => {
-                chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-              }, 100);
               return latestMsgs as Message[];
             }
             return prev;
@@ -618,9 +674,7 @@ function TicketDetailContent() {
       }
       void broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
       setReplyInput('');
-      setTimeout(() => {
-        chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
+      requestAnimationFrame(() => scrollChatToBottom(true));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal mengirim pesan';
       setActionError(msg);
@@ -1289,7 +1343,7 @@ function TicketDetailContent() {
       )}
 
       {/* Active Conversation Control Panel */}
-      {(ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
+      {!chatFocusOnly && (ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
         <div
           className={`bg-white dark:bg-slate-900 rounded-3xl border-2 shadow-sm p-6 space-y-4 ${
             runnerStatus.isOffline || csWait.isOver5Min
@@ -1364,10 +1418,135 @@ function TicketDetailContent() {
       )}
 
       {/* Main Grid: Details, Gallery, Chat */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column (2 Cols): Customer Data & Photo Gallery & Live Chatroom */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Customer Information Card */}
+      {(() => {
+        const prioritizeChatFirst = ticket.status !== 'queued';
+
+        const liveChatSection = (
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <h2 className="font-bold text-slate-900 dark:text-white text-base">
+                  Riwayat Percakapan Langsung
+                </h2>
+                <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold">
+                  {messages.length} Pesan
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400">Sinkron Realtime</span>
+                <button
+                  type="button"
+                  onClick={() => setChatFocusOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition ${
+                    chatFocusOnly
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                  title={chatFocusOnly ? 'Tampilkan kembali data pelanggan & foto' : 'Fokus tampilan chat saja tanpa scroll halaman'}
+                >
+                  {chatFocusOnly ? (
+                    <>
+                      <Minimize2 className="w-3 h-3" />
+                      <span>Tampilkan Semua</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3 h-3" />
+                      <span>Fokus Chat</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Message Stream */}
+            <div className="relative">
+              <div
+                ref={chatContainerRef}
+                onScroll={handleChatScroll}
+                className={`space-y-3 overflow-y-auto pr-1 ${
+                  chatFocusOnly ? 'max-h-[60vh] min-h-[320px]' : 'max-h-[420px]'
+                }`}
+              >
+                {messages.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
+                    Belum ada pesan tercatat di sesi ini. Riwayat percakapan n8n / Instagram akan tampil di sini secara realtime.
+                  </div>
+                ) : (
+                  messages.map((m) => {
+                    const isOut = m.direction === 'out';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}
+                      >
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mb-0.5 px-1">
+                          <span className="font-semibold uppercase">
+                            {m.sender === 'iconnet'
+                              ? 'CS ICONNET'
+                              : m.sender === 'ai'
+                              ? 'AI Bot'
+                              : m.sender === 'admin'
+                              ? 'Admin Manual'
+                              : 'System'}
+                          </span>
+                          <span>•</span>
+                          <span>{formatDateWITA(m.created_at)}</span>
+                          {isOut && m.ig_mid?.startsWith('pending') && (
+                            <span className="text-amber-400 font-medium ml-1">
+                              • Mengirim ke Instagram...
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
+                            isOut
+                              ? 'bg-blue-600 text-white rounded-br-xs shadow-xs'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <p className="whitespace-pre-wrap">{m.body}</p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {hasNewChatBelow && (
+                <button
+                  type="button"
+                  onClick={() => scrollChatToBottom(true)}
+                  className="absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-md flex items-center gap-1.5 transition"
+                >
+                  <ArrowDown className="w-3 h-3" />
+                  <span>Chat Terbaru</span>
+                </button>
+              )}
+            </div>
+
+            {/* Manual Admin Reply Input */}
+            <form onSubmit={handleSendManualChat} className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2 items-center">
+              <SlashCommandBox
+                value={replyInput}
+                onChange={setReplyInput}
+                ticket={ticket}
+                placeholder="Ketik catatan / balasan manual admin... (ketik / untuk template cepat)"
+                className="w-full text-xs px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={sendingManualChat || !replyInput.trim()}
+                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Kirim</span>
+              </button>
+            </form>
+          </div>
+        );
+
+        const customerInfoSection = (
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h2 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
@@ -1450,8 +1629,9 @@ function TicketDetailContent() {
               </div>
             </div>
           </div>
+        );
 
-          {/* Photos Gallery */}
+        const photosSection = (
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -1525,93 +1705,24 @@ function TicketDetailContent() {
               </div>
             )}
           </div>
+        );
 
-          {/* Live Chatroom History Feed */}
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <h2 className="font-bold text-slate-900 dark:text-white text-base">
-                  Riwayat Percakapan Langsung
-                </h2>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold">
-                  {messages.length} Pesan
-                </span>
-              </div>
-              <span className="text-[11px] text-slate-400">Sinkron Realtime</span>
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Left Column (2 Cols, or full width in Fokus Chat mode) */}
+            <div className={`${chatFocusOnly ? 'lg:col-span-3' : 'lg:col-span-2'} space-y-6`}>
+              {prioritizeChatFirst && liveChatSection}
+
+              {!chatFocusOnly && customerInfoSection}
+
+              {!chatFocusOnly && photosSection}
+              {!prioritizeChatFirst && liveChatSection}
             </div>
 
-            {/* Message Stream */}
-            <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
-              {messages.length === 0 ? (
-                <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
-                  Belum ada pesan tercatat di sesi ini. Riwayat percakapan n8n / Instagram akan tampil di sini secara realtime.
-                </div>
-              ) : (
-                messages.map((m) => {
-                  const isOut = m.direction === 'out';
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}
-                    >
-                      <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mb-0.5 px-1">
-                        <span className="font-semibold uppercase">
-                          {m.sender === 'iconnet'
-                            ? 'CS ICONNET'
-                            : m.sender === 'ai'
-                            ? 'AI Bot'
-                            : m.sender === 'admin'
-                            ? 'Admin Manual'
-                            : 'System'}
-                        </span>
-                        <span>•</span>
-                        <span>{formatDateWITA(m.created_at)}</span>
-                        {isOut && m.ig_mid?.startsWith('pending') && (
-                          <span className="text-amber-400 font-medium ml-1">
-                            • Mengirim ke Instagram...
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
-                          isOut
-                            ? 'bg-blue-600 text-white rounded-br-xs shadow-xs'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs border border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <p className="whitespace-pre-wrap">{m.body}</p>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-              <div ref={chatBottomRef} />
-            </div>
-
-            {/* Manual Admin Reply Input */}
-            <form onSubmit={handleSendManualChat} className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2 items-center">
-              <SlashCommandBox
-                value={replyInput}
-                onChange={setReplyInput}
-                ticket={ticket}
-                placeholder="Ketik catatan / balasan manual admin... (ketik / untuk template cepat)"
-                className="w-full text-xs px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <button
-                type="submit"
-                disabled={sendingManualChat || !replyInput.trim()}
-                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-xs disabled:opacity-50 flex items-center gap-1.5 shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Kirim</span>
-              </button>
-            </form>
-          </div>
-        </div>
-
-        {/* Right Column (1 Col): Status & Timeline Info */}
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-4">
+            {/* Right Column (1 Col): Status & Timeline Info */}
+            {!chatFocusOnly && (
+              <div className="space-y-6">
+                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-4">
             <h2 className="font-bold text-slate-900 dark:text-white text-base border-b border-slate-100 dark:border-slate-800 pb-3">
               Informasi Status Tiket
             </h2>
@@ -1669,9 +1780,12 @@ function TicketDetailContent() {
                 </div>
               )
             )}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Lightbox Modal */}
       {previewModalUrl && (
