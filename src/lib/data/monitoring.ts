@@ -65,12 +65,21 @@ async function getLiveNeonStats(dbUrl: string): Promise<StorageStats> {
       dbUrl,
       'SELECT kind, count(*)::int AS cnt FROM public.attachments GROUP BY kind'
     ),
-    queryNeonSql<{ ticket_images_cnt: number; harian_media_cnt: number }>(
+    queryNeonSql<{
+      ticket_images_cnt: number;
+      harian_media_cnt: number;
+      neon_files_cnt: number;
+      neon_files_bytes: string | number;
+    }>(
       dbUrl,
       `SELECT
         COALESCE((SELECT count(*)::int FROM public.ticket_images), 0) AS ticket_images_cnt,
-        COALESCE((SELECT sum(COALESCE(cardinality(media_paths), 0))::int FROM public.attendance_feed), 0) AS harian_media_cnt`
-    ).catch(() => [{ ticket_images_cnt: 0, harian_media_cnt: 0 }]),
+        COALESCE((SELECT sum(COALESCE(cardinality(media_paths), 0))::int FROM public.attendance_feed), 0) AS harian_media_cnt,
+        COALESCE((SELECT count(*)::int FROM public.evidence_files), 0) AS neon_files_cnt,
+        COALESCE((SELECT sum(size_bytes)::bigint FROM public.evidence_files), 0) AS neon_files_bytes`
+    ).catch(() => [
+      { ticket_images_cnt: 0, harian_media_cnt: 0, neon_files_cnt: 0, neon_files_bytes: 0 },
+    ]),
   ]);
 
   const dbSizeBytes = Number(sizeRows[0]?.db_size_bytes) || 0;
@@ -89,14 +98,17 @@ async function getLiveNeonStats(dbUrl: string): Promise<StorageStats> {
   const ticketAtt = kindMap.get('ticket') || 0;
   const ticketImages = Number(extraMediaRows[0]?.ticket_images_cnt) || 0;
   const harian = Number(extraMediaRows[0]?.harian_media_cnt) || 0;
+  const neonFilesCnt = Number(extraMediaRows[0]?.neon_files_cnt) || 0;
+  const neonFilesBytes = Number(extraMediaRows[0]?.neon_files_bytes) || 0;
   const ticket = ticketAtt + ticketImages;
-  const storageFileCount = attachmentsCount + ticketImages + harian;
+  const storageFileCount = Math.max(attachmentsCount + ticketImages + harian, neonFilesCnt);
+  const legacyEstimatedBytes = Math.max(0, storageFileCount - neonFilesCnt) * AVG_PHOTO_BYTES;
 
   return {
     isLive: true,
     dbSizeBytes,
     dbLimitBytes: NEON_DB_LIMIT_BYTES,
-    storageSizeBytes: storageFileCount * AVG_PHOTO_BYTES,
+    storageSizeBytes: neonFilesBytes + legacyEstimatedBytes,
     storageLimitBytes: STORAGE_LIMIT_BYTES,
     storageFileCount,
     attendancesCount,

@@ -238,7 +238,7 @@ export function CameraModal({
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
     ctx.shadowBlur = 10 * scale;
-    if (logoRef.current && logoRef.current.complete) {
+    if (logoRef.current && logoRef.current.complete && logoRef.current.naturalWidth > 0) {
       ctx.drawImage(logoRef.current, logoX, logoY, logoSize, logoSize);
     } else {
       drawIconnetSymbol(ctx, logoX, logoY, logoSize);
@@ -256,7 +256,7 @@ export function CameraModal({
     ctx.shadowBlur = 8 * scale;
     ctx.shadowOffsetX = 1 * scale;
     ctx.shadowOffsetY = 1 * scale;
-    if (plnLogoRef.current && plnLogoRef.current.complete) {
+    if (plnLogoRef.current && plnLogoRef.current.complete && plnLogoRef.current.naturalWidth > 0) {
       ctx.drawImage(plnLogoRef.current, plnX, plnY, plnW, plnH);
     } else {
       drawPlnSymbol(ctx, plnX, plnY, plnW, plnH);
@@ -298,17 +298,35 @@ export function CameraModal({
       curY -= lineHeight;
     }
 
-    // 6. Convert to JPEG Blob
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        setCapturedBlob(blob);
-        setCapturedPreview(canvas.toDataURL('image/jpeg', 0.9));
-        stopCamera();
-      },
-      'image/jpeg',
-      0.9
-    );
+    // 6. Convert to JPEG Blob (dengan fallback dataURL untuk browser mobile tertentu)
+    const applyCapturedResult = (blob: Blob, dataUrl: string) => {
+      setCapturedBlob(blob);
+      setCapturedPreview(dataUrl);
+      stopCamera();
+    };
+
+    const previewDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            applyCapturedResult(blob, previewDataUrl);
+            return;
+          }
+          fetch(previewDataUrl)
+            .then((r) => r.blob())
+            .then((fallbackBlob) => applyCapturedResult(fallbackBlob, previewDataUrl))
+            .catch(() => {});
+        },
+        'image/jpeg',
+        0.9
+      );
+    } else {
+      fetch(previewDataUrl)
+        .then((r) => r.blob())
+        .then((fallbackBlob) => applyCapturedResult(fallbackBlob, previewDataUrl))
+        .catch(() => {});
+    }
   }
 
   function handleRetake() {

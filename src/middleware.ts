@@ -27,6 +27,7 @@ export async function middleware(request: NextRequest) {
     pathname.endsWith('.html') ||
     pathname.startsWith('/api/cron') ||
     pathname.startsWith('/api/auth') ||
+    pathname.startsWith('/api/media') ||
     pathname.startsWith('/api/fonnte/webhook') ||
     pathname.startsWith('/api/public') ||
     pathname.startsWith('/api/schedule/reminders/bot-vcard')

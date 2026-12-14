@@ -129,5 +129,98 @@ export function createClient() {
         }
       },
     },
+    createEvidenceStorage: () => ({
+      async upload(path, fileBody, fileOptions) {
+        try {
+          const formData = new FormData();
+          const blob =
+            fileBody instanceof Blob
+              ? fileBody
+              : new Blob([fileBody as BlobPart], {
+                  type: fileOptions?.contentType || 'image/jpeg',
+                });
+          formData.append('file', blob, 'evidence.jpg');
+          formData.append('path', path);
+          if (fileOptions?.contentType) {
+            formData.append('contentType', fileOptions.contentType);
+          }
+
+          const res = await fetch('/api/media/upload', {
+            method: 'POST',
+            body: formData,
+            credentials: 'same-origin',
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            path?: string;
+            error?: string;
+          };
+          if (!res.ok || !json.path) {
+            return {
+              data: null,
+              error: { message: json.error || `Upload gagal (${res.status}).` },
+            };
+          }
+          return {
+            data: {
+              path: json.path,
+              id: json.path,
+              fullPath: `evidence/${json.path}`,
+            },
+            error: null,
+          };
+        } catch (err) {
+          return {
+            data: null,
+            error: {
+              message: err instanceof Error ? err.message : 'Gagal mengunggah foto ke server.',
+            },
+          };
+        }
+      },
+      async createSignedUrl(path) {
+        return {
+          data: { signedUrl: `/api/media?p=${encodeURIComponent(path)}` },
+          error: null,
+        };
+      },
+      async createSignedUrls(paths) {
+        return {
+          data: paths.map((path) => ({
+            path,
+            signedUrl: `/api/media?p=${encodeURIComponent(path)}`,
+            error: null,
+          })),
+          error: null,
+        };
+      },
+      async remove(paths) {
+        try {
+          const res = await fetch('/api/media', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths }),
+            credentials: 'same-origin',
+          });
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            return {
+              data: null,
+              error: { message: json.error || `Gagal menghapus foto (${res.status}).` },
+            };
+          }
+          return {
+            data: paths.map((name) => ({ name })),
+            error: null,
+          };
+        } catch (err) {
+          return {
+            data: null,
+            error: {
+              message: err instanceof Error ? err.message : 'Gagal menghapus foto.',
+            },
+          };
+        }
+      },
+    }),
   });
 }

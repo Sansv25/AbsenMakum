@@ -1,13 +1,13 @@
 import imageCompression, { type Options } from 'browser-image-compression';
 
-/** Target ukuran maksimal hasil kompresi (dalam MB): 2.0 MB */
-export const TARGET_MAX_SIZE_MB = 2.0;
+/** Target ukuran maksimal hasil kompresi (dalam MB): 0.7 MB */
+export const TARGET_MAX_SIZE_MB = 0.7;
 
 /** Batas maksimal ukuran file input sebelum kompresi: 50 MB */
 export const MAX_INPUT_SIZE_MB = 50;
 
-/** Resolusi maksimal sisi terpanjang (Full HD / 2K) agar teks & detail tetap tajam */
-export const MAX_WIDTH_OR_HEIGHT = 2048;
+/** Resolusi maksimal sisi terpanjang (1600px) agar teks & detail tetap tajam namun hemat kuota database */
+export const MAX_WIDTH_OR_HEIGHT = 1600;
 
 /** Kualitas awal JPEG sebelum dilakukan iterasi kompresi */
 export const INITIAL_JPEG_QUALITY = 0.85;
