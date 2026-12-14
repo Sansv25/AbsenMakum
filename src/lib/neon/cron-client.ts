@@ -1,7 +1,8 @@
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createDirectClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { withNeonDataApi } from '@/lib/neon/data-client';
+import { createStorageFacadeProxy, withNeonDataApi } from '@/lib/neon/data-client';
+import { createServerMediaBucketHandlers } from '@/lib/media/server-storage';
 
 type FilterOp =
   | { type: 'eq' | 'neq' | 'gte' | 'lte' | 'lt' | 'gt'; col: string; val: unknown }
@@ -369,11 +370,16 @@ export function createNeonSqlCronClient(databaseUrl: string): SupabaseClient | n
         )
       : null;
 
+  const baseStorage = (storageClient?.storage ?? { from: () => ({}) }) as object;
+  const cronStorage = createStorageFacadeProxy(baseStorage, (fallbackBucket, bucket) =>
+    createServerMediaBucketHandlers(fallbackBucket, bucket)
+  );
+
   return {
     from(table: string) {
       return new NeonHttpQueryBuilder(sqlEndpoint, trimmed, table);
     },
-    storage: storageClient?.storage,
+    storage: cronStorage,
   } as unknown as SupabaseClient;
 }
 
@@ -445,7 +451,8 @@ export async function resolveCronRequestClient(req: Request): Promise<
           process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
           { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
         ),
-        bearerToken
+        bearerToken,
+        (fallbackBucket, bucket) => createServerMediaBucketHandlers(fallbackBucket, bucket)
       );
     } else {
       supabase = await createServerClient();
@@ -483,7 +490,8 @@ export async function resolveCronRequestClient(req: Request): Promise<
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         { global: { headers: { Authorization: `Bearer ${bearerToken}` } } }
       ),
-      bearerToken
+      bearerToken,
+      (fallbackBucket, bucket) => createServerMediaBucketHandlers(fallbackBucket, bucket)
     );
     return { ok: true, supabase };
   }

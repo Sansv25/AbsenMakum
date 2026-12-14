@@ -6,7 +6,9 @@ import {
   createSignedEvidenceUrl,
   deleteEvidenceFilesFromNeon,
   getEvidenceFileFromNeon,
+  normalizeMediaBucket,
   sanitizeEvidencePath,
+  toStoredMediaPath,
   verifyEvidenceToken,
 } from '@/lib/media/evidence-store';
 
@@ -36,6 +38,7 @@ export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
     const rawPath = searchParams.get('p') || '';
+    const bucket = normalizeMediaBucket(searchParams.get('b'));
     const cleanPath = sanitizeEvidencePath(rawPath);
 
     if (!cleanPath) {
@@ -44,7 +47,7 @@ export async function GET(request: NextRequest) {
 
     const exp = searchParams.get('exp');
     const sig = searchParams.get('sig');
-    const hasValidToken = await verifyEvidenceToken(cleanPath, exp, sig);
+    const hasValidToken = await verifyEvidenceToken(cleanPath, exp, sig, bucket);
 
     if (!hasValidToken) {
       const supabase = await createClient();
@@ -60,11 +63,15 @@ export async function GET(request: NextRequest) {
     // Jika diminta dalam format JSON signed URL oleh browser
     if (searchParams.get('sign') === '1') {
       const ttl = Number(searchParams.get('expiresIn') || 3600);
-      const signedUrl = await createSignedEvidenceUrl(cleanPath, ttl, { relative: true });
+      const signedUrl = await createSignedEvidenceUrl(cleanPath, ttl, {
+        relative: true,
+        bucket,
+      });
       return NextResponse.json({ signedUrl });
     }
 
-    const file = await getEvidenceFileFromNeon(cleanPath);
+    const storedPath = toStoredMediaPath(bucket, cleanPath);
+    const file = await getEvidenceFileFromNeon(storedPath);
     if (file) {
       const bytes = base64ToBytes(file.data_base64);
       const headers = new Headers({
@@ -86,7 +93,7 @@ export async function GET(request: NextRequest) {
     const legacyClient = createLegacySupabaseStorageClient(request);
     if (legacyClient) {
       const { data } = await legacyClient.storage
-        .from('evidence')
+        .from(bucket)
         .createSignedUrl(cleanPath, 300);
       if (data?.signedUrl) {
         return NextResponse.redirect(data.signedUrl, 302);
@@ -114,7 +121,9 @@ export async function DELETE(request: NextRequest) {
 
     const body = (await request.json().catch(() => null)) as {
       paths?: unknown;
+      bucket?: string;
     } | null;
+    const bucket = normalizeMediaBucket(body?.bucket);
     const rawPaths = Array.isArray(body?.paths)
       ? body.paths.filter((p): p is string => typeof p === 'string').slice(0, 50)
       : [];
@@ -134,15 +143,16 @@ export async function DELETE(request: NextRequest) {
       .maybeSingle();
 
     const adminLike = isAdminLikeRole((profile as { role?: string | null } | null)?.role);
+    const storedPaths = cleanPaths.map((p) => toStoredMediaPath(bucket, p));
     const deletedCount = await deleteEvidenceFilesFromNeon(
-      cleanPaths,
+      storedPaths,
       adminLike ? null : user.id
     );
 
     // Best-effort hapus dari Supabase Storage bila file merupakan file lama
     const legacyClient = createLegacySupabaseStorageClient(request);
     if (legacyClient) {
-      await legacyClient.storage.from('evidence').remove(cleanPaths).catch(() => {});
+      await legacyClient.storage.from(bucket).remove(cleanPaths).catch(() => {});
     }
 
     return NextResponse.json({ deletedCount });

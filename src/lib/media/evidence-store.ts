@@ -55,6 +55,12 @@ async function runNeonSql<T = Record<string, unknown>>(
   return Array.isArray(payload.rows) ? payload.rows : [];
 }
 
+export type SupportedMediaBucket = 'evidence' | 'ticket-images';
+
+export function normalizeMediaBucket(rawBucket?: string | null): SupportedMediaBucket {
+  return rawBucket === 'ticket-images' ? 'ticket-images' : 'evidence';
+}
+
 export function sanitizeEvidencePath(rawPath: string): string | null {
   const normalized = String(rawPath || '')
     .trim()
@@ -72,6 +78,16 @@ export function sanitizeEvidencePath(rawPath: string): string | null {
   }
 
   return normalized;
+}
+
+export function toStoredMediaPath(
+  bucket: SupportedMediaBucket,
+  cleanPath: string
+): string {
+  if (bucket === 'ticket-images' && !cleanPath.startsWith('ticket-images/')) {
+    return `ticket-images/${cleanPath}`;
+  }
+  return cleanPath;
 }
 
 function getSigningSecret(): string {
@@ -139,17 +155,20 @@ export function base64ToBytes(base64: string): Uint8Array {
 export async function createSignedEvidenceUrl(
   rawPath: string,
   expiresInSeconds = 3600,
-  options?: { relative?: boolean }
+  options?: { relative?: boolean; bucket?: SupportedMediaBucket }
 ): Promise<string> {
   const cleanPath = sanitizeEvidencePath(rawPath);
   if (!cleanPath) {
     throw new Error('Path media tidak valid.');
   }
 
+  const bucket = normalizeMediaBucket(options?.bucket);
+  const storedPath = toStoredMediaPath(bucket, cleanPath);
   const safeTtl = Math.max(60, Math.min(Number(expiresInSeconds) || 3600, 60 * 60 * 24 * 7));
   const exp = Math.floor(Date.now() / 1000) + safeTtl;
-  const sig = await computeSignature(`evidence:${cleanPath}:${exp}`);
-  const query = `/api/media?p=${encodeURIComponent(cleanPath)}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  const sig = await computeSignature(`evidence:${storedPath}:${exp}`);
+  const bucketParam = bucket === 'ticket-images' ? `&b=${bucket}` : '';
+  const query = `/api/media?p=${encodeURIComponent(cleanPath)}${bucketParam}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
 
   return options?.relative ? query : `${CANONICAL_APP_URL}${query}`;
 }
@@ -157,7 +176,8 @@ export async function createSignedEvidenceUrl(
 export async function verifyEvidenceToken(
   rawPath: string,
   expStr: string | null,
-  sig: string | null
+  sig: string | null,
+  bucket: SupportedMediaBucket = 'evidence'
 ): Promise<boolean> {
   const cleanPath = sanitizeEvidencePath(rawPath);
   if (!cleanPath || !expStr || !sig) return false;
@@ -168,7 +188,8 @@ export async function verifyEvidenceToken(
   }
 
   try {
-    const expected = await computeSignature(`evidence:${cleanPath}:${exp}`);
+    const storedPath = toStoredMediaPath(bucket, cleanPath);
+    const expected = await computeSignature(`evidence:${storedPath}:${exp}`);
     return constantTimeEquals(sig, expected);
   } catch {
     return false;

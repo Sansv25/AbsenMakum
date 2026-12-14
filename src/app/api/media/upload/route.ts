@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import {
   createSignedEvidenceUrl,
+  normalizeMediaBucket,
   sanitizeEvidencePath,
   saveEvidenceFileToNeon,
+  toStoredMediaPath,
 } from '@/lib/media/evidence-store';
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -31,6 +33,7 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const fileEntry = formData.get('file');
     const rawPath = String(formData.get('path') || '');
+    const bucket = normalizeMediaBucket(String(formData.get('bucket') || 'evidence'));
     const explicitContentType = String(formData.get('contentType') || '').trim();
 
     if (!fileEntry || typeof fileEntry === 'string') {
@@ -48,20 +51,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Izinkan folder milik user sendiri (`{user.id}/...` atau `daily/{user.id}/...`) atau admin/owner
-    const ownsPath =
-      cleanPath.startsWith(`${user.id}/`) || cleanPath.startsWith(`daily/${user.id}/`);
+    if (bucket === 'evidence') {
+      // Izinkan folder milik user sendiri (`{user.id}/...` atau `daily/{user.id}/...`) atau admin/owner
+      const ownsPath =
+        cleanPath.startsWith(`${user.id}/`) || cleanPath.startsWith(`daily/${user.id}/`);
 
-    if (!ownsPath) {
+      if (!ownsPath) {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        if (!isAdminLikeRole((profile as { role?: string | null } | null)?.role)) {
+          return NextResponse.json(
+            { error: 'Anda tidak memiliki izin menulis ke folder bukti tersebut.' },
+            { status: 403 }
+          );
+        }
+      }
+    } else {
+      // Bucket `ticket-images` dipakai oleh akun yang disetujui untuk unggah lampiran tiket
       const { data: profile } = await supabase
         .from('profiles')
-        .select('role')
+        .select('role, is_approved')
         .eq('id', user.id)
         .maybeSingle();
 
-      if (!isAdminLikeRole((profile as { role?: string | null } | null)?.role)) {
+      const p = profile as { role?: string | null; is_approved?: boolean | null } | null;
+      if (!p?.is_approved && !isAdminLikeRole(p?.role)) {
         return NextResponse.json(
-          { error: 'Anda tidak memiliki izin menulis ke folder bukti tersebut.' },
+          { error: 'Akun belum disetujui untuk mengunggah lampiran tiket.' },
           { status: 403 }
         );
       }
@@ -91,17 +111,21 @@ export async function POST(request: NextRequest) {
     }
 
     const arrayBuffer = await blob.arrayBuffer();
+    const storedPath = toStoredMediaPath(bucket, cleanPath);
     const saved = await saveEvidenceFileToNeon({
-      path: cleanPath,
+      path: storedPath,
       userId: user.id,
       contentType,
       bytes: new Uint8Array(arrayBuffer),
     });
 
-    const signedUrl = await createSignedEvidenceUrl(saved.path, 3600, { relative: true });
+    const signedUrl = await createSignedEvidenceUrl(cleanPath, 3600, {
+      relative: true,
+      bucket,
+    });
 
     return NextResponse.json({
-      path: saved.path,
+      path: cleanPath,
       sizeBytes: saved.sizeBytes,
       signedUrl,
     });

@@ -33,13 +33,24 @@ async function getBrowserNeonJwt(): Promise<string | null> {
   inflightJwtPromise = (async () => {
     try {
       const authClient = await getAuthClient();
-      const res = await authClient.token();
-      const token = res?.data?.token ?? null;
+      const res = await authClient.token().catch(() => null);
+      let token = res?.data?.token ?? null;
+
+      if (!token) {
+        const sessionRes = await authClient.getSession().catch(() => null);
+        if (sessionRes?.data?.session) {
+          // Sesi masih aktif: coba ambil ulang token terautentikasi tanpa fallback ke anonymous
+          const retryRes = await authClient.token().catch(() => null);
+          token = retryRes?.data?.token ?? null;
+        }
+      }
+
       if (token) {
         const expMs = parseJwtExpMs(token) || Date.now() + 10 * 60_000;
         cachedBrowserJwt = { token, expMs };
         return token;
       }
+
       cachedBrowserJwt = null;
       const anonRes = await authClient.getAnonymousToken().catch(() => null);
       return anonRes?.data?.token ?? null;
@@ -47,6 +58,14 @@ async function getBrowserNeonJwt(): Promise<string | null> {
       cachedBrowserJwt = null;
       try {
         const authClient = await getAuthClient();
+        const sessionRes = await authClient.getSession().catch(() => null);
+        if (sessionRes?.data?.session) {
+          const retryRes = await authClient.token().catch(() => null);
+          if (retryRes?.data?.token) {
+            return retryRes.data.token;
+          }
+          return null;
+        }
         const anonRes = await authClient.getAnonymousToken();
         return anonRes?.data?.token ?? null;
       } catch {
@@ -129,98 +148,122 @@ export function createClient() {
         }
       },
     },
-    createEvidenceStorage: () => ({
-      async upload(path, fileBody, fileOptions) {
-        try {
-          const formData = new FormData();
-          const blob =
-            fileBody instanceof Blob
-              ? fileBody
-              : new Blob([fileBody as BlobPart], {
-                  type: fileOptions?.contentType || 'image/jpeg',
-                });
-          formData.append('file', blob, 'evidence.jpg');
-          formData.append('path', path);
-          if (fileOptions?.contentType) {
-            formData.append('contentType', fileOptions.contentType);
-          }
+    createEvidenceStorage: (_fallbackBucket, bucket) => {
+      const buildMediaUrl = (path: string) =>
+        bucket === 'ticket-images'
+          ? `/api/media?p=${encodeURIComponent(path)}&b=ticket-images`
+          : `/api/media?p=${encodeURIComponent(path)}`;
 
-          const res = await fetch('/api/media/upload', {
-            method: 'POST',
-            body: formData,
-            credentials: 'same-origin',
-          });
-          const json = (await res.json().catch(() => ({}))) as {
-            path?: string;
-            error?: string;
-          };
-          if (!res.ok || !json.path) {
+      return {
+        async upload(path, fileBody, fileOptions) {
+          try {
+            const formData = new FormData();
+            const blob =
+              fileBody instanceof Blob
+                ? fileBody
+                : new Blob([fileBody as BlobPart], {
+                    type: fileOptions?.contentType || 'image/jpeg',
+                  });
+            formData.append('file', blob, 'evidence.jpg');
+            formData.append('path', path);
+            formData.append('bucket', bucket);
+            if (fileOptions?.contentType) {
+              formData.append('contentType', fileOptions.contentType);
+            }
+
+            const res = await fetch('/api/media/upload', {
+              method: 'POST',
+              body: formData,
+              credentials: 'same-origin',
+            });
+            const json = (await res.json().catch(() => ({}))) as {
+              path?: string;
+              error?: string;
+            };
+            if (!res.ok || !json.path) {
+              return {
+                data: null,
+                error: { message: json.error || `Upload gagal (${res.status}).` },
+              };
+            }
+            return {
+              data: {
+                path: json.path,
+                id: json.path,
+                fullPath: `${bucket}/${json.path}`,
+              },
+              error: null,
+            };
+          } catch (err) {
             return {
               data: null,
-              error: { message: json.error || `Upload gagal (${res.status}).` },
+              error: {
+                message: err instanceof Error ? err.message : 'Gagal mengunggah foto ke server.',
+              },
             };
           }
+        },
+        async createSignedUrl(path) {
           return {
-            data: {
-              path: json.path,
-              id: json.path,
-              fullPath: `evidence/${json.path}`,
-            },
+            data: { signedUrl: buildMediaUrl(path) },
             error: null,
           };
-        } catch (err) {
+        },
+        async createSignedUrls(paths) {
           return {
-            data: null,
-            error: {
-              message: err instanceof Error ? err.message : 'Gagal mengunggah foto ke server.',
-            },
-          };
-        }
-      },
-      async createSignedUrl(path) {
-        return {
-          data: { signedUrl: `/api/media?p=${encodeURIComponent(path)}` },
-          error: null,
-        };
-      },
-      async createSignedUrls(paths) {
-        return {
-          data: paths.map((path) => ({
-            path,
-            signedUrl: `/api/media?p=${encodeURIComponent(path)}`,
+            data: paths.map((path) => ({
+              path,
+              signedUrl: buildMediaUrl(path),
+              error: null,
+            })),
             error: null,
-          })),
-          error: null,
-        };
-      },
-      async remove(paths) {
-        try {
-          const res = await fetch('/api/media', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paths }),
-            credentials: 'same-origin',
-          });
-          if (!res.ok) {
-            const json = (await res.json().catch(() => ({}))) as { error?: string };
+          };
+        },
+        async download(path) {
+          try {
+            const res = await fetch(buildMediaUrl(path), { credentials: 'same-origin' });
+            if (!res.ok) {
+              return { data: null, error: { message: `Unduh gagal (${res.status}).` } };
+            }
+            return { data: await res.blob(), error: null };
+          } catch (err) {
             return {
               data: null,
-              error: { message: json.error || `Gagal menghapus foto (${res.status}).` },
+              error: {
+                message: err instanceof Error ? err.message : 'Gagal mengunduh file media.',
+              },
             };
           }
-          return {
-            data: paths.map((name) => ({ name })),
-            error: null,
-          };
-        } catch (err) {
-          return {
-            data: null,
-            error: {
-              message: err instanceof Error ? err.message : 'Gagal menghapus foto.',
-            },
-          };
-        }
-      },
-    }),
+        },
+        async remove(paths) {
+          try {
+            const res = await fetch('/api/media', {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paths, bucket }),
+              credentials: 'same-origin',
+            });
+            if (!res.ok) {
+              const json = (await res.json().catch(() => ({}))) as { error?: string };
+              return {
+                data: null,
+                error: { message: json.error || `Gagal menghapus foto (${res.status}).` },
+              };
+            }
+            return {
+              data: paths.map((name) => ({ name })),
+              error: null,
+            };
+          } catch (err) {
+            return {
+              data: null,
+              error: {
+                message: err instanceof Error ? err.message : 'Gagal menghapus foto.',
+              },
+            };
+          }
+        },
+      };
+    },
   });
 }

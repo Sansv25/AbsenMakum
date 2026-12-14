@@ -532,10 +532,10 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
         creator_name: currentUser?.name || null,
       });
 
-      // 4. Update antrean di ticket_settings
+      // 4. Update antrean di ticketing_settings
       try {
         const { data: currentQueue } = await supabase
-          .from('ticket_settings')
+          .from('ticketing_settings')
           .select('value')
           .eq('key', 'queue_order')
           .single();
@@ -548,7 +548,7 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
         }
 
         await supabase
-          .from('ticket_settings')
+          .from('ticketing_settings')
           .upsert({ key: 'queue_order', value: newOrder, updated_at: new Date().toISOString() });
       } catch (queueErr) {
         console.warn('Could not update queue order:', queueErr);

@@ -55,6 +55,8 @@ export function createNeonDataClient(
   });
 }
 
+export type ManagedMediaBucket = 'evidence' | 'ticket-images';
+
 export interface EvidenceBucketHandlers {
   upload(
     path: string,
@@ -75,14 +77,20 @@ export interface EvidenceBucketHandlers {
     data: Array<{ path: string; signedUrl: string | null; error: string | null }> | null;
     error: { message: string } | null;
   }>;
+  download?: (
+    path: string
+  ) => Promise<{ data: Blob | null; error: { message: string } | null }>;
   remove(
     paths: string[]
   ): Promise<{ data: Array<{ name: string }> | null; error: { message: string } | null }>;
 }
 
-function createStorageFacadeProxy<S extends object>(
+export function createStorageFacadeProxy<S extends object>(
   fallbackStorage: S,
-  createHandlers: (bucketStorage: Record<string, unknown>) => EvidenceBucketHandlers
+  createHandlers: (
+    bucketStorage: Record<string, unknown>,
+    bucket: ManagedMediaBucket
+  ) => EvidenceBucketHandlers
 ): S {
   const storageObj = fallbackStorage as S & {
     from: (bucket: string) => Record<string, unknown>;
@@ -93,14 +101,17 @@ function createStorageFacadeProxy<S extends object>(
       if (property === 'from') {
         return (bucket: string) => {
           const originalBucket = target.from(bucket);
-          if (bucket !== 'evidence') return originalBucket;
+          if (bucket !== 'evidence' && bucket !== 'ticket-images') {
+            return originalBucket;
+          }
 
-          const handlers = createHandlers(originalBucket);
+          const handlers = createHandlers(originalBucket, bucket);
           return new Proxy(originalBucket, {
             get(bucketTarget, method) {
               if (method === 'upload') return handlers.upload;
               if (method === 'createSignedUrl') return handlers.createSignedUrl;
               if (method === 'createSignedUrls') return handlers.createSignedUrls;
+              if (method === 'download' && handlers.download) return handlers.download;
               if (method === 'remove') return handlers.remove;
               return Reflect.get(bucketTarget, method, bucketTarget);
             },
@@ -118,7 +129,8 @@ export function withNeonAuthAndData<T extends SupabaseClient>(
     getAccessToken: NeonTokenProvider;
     authFacade: NeonAuthFacade;
     createEvidenceStorage?: (
-      fallbackBucket: Record<string, unknown>
+      fallbackBucket: Record<string, unknown>,
+      bucket: ManagedMediaBucket
     ) => EvidenceBucketHandlers;
   }
 ): T {
@@ -146,7 +158,11 @@ export function withNeonAuthAndData<T extends SupabaseClient>(
 
 export function withNeonDataApi<T extends SupabaseClient>(
   client: T,
-  accessTokenOverride?: string | null
+  accessTokenOverride?: string | null,
+  createEvidenceStorage?: (
+    fallbackBucket: Record<string, unknown>,
+    bucket: ManagedMediaBucket
+  ) => EvidenceBucketHandlers
 ): T {
   const dataClient = createNeonDataClient(async () => {
     if (accessTokenOverride) return accessTokenOverride;
@@ -158,8 +174,13 @@ export function withNeonDataApi<T extends SupabaseClient>(
     return client;
   }
 
+  const storageFacade = createEvidenceStorage
+    ? createStorageFacadeProxy(client.storage, createEvidenceStorage)
+    : null;
+
   return new Proxy(client, {
     get(target, property) {
+      if (storageFacade && property === 'storage') return storageFacade;
       if (property === 'from') return dataClient.from.bind(dataClient);
       if (property === 'rpc') {
         return (
