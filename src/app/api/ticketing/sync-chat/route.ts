@@ -145,18 +145,29 @@ function extractTicketOutcome(
   const lowerWithoutBillingCycle = lower
     .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ')
     .replace(/perubahan\s+pada\s+siklus\s+tagihan/gi, ' ');
-  if (
-    ticketCategory !== 'fix_billing' &&
+  const isFixBillingResolvedPhrase =
     !isAskingDataQuestion &&
-    ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:ubah|perbarui|ganti|update|sesuaikan|proses)/.test(
+    (/(?:periode\s+penggunaan|layanan\s+iconnet|jaringan\s+iconnet|status\s+pembayaran|tagihan(?:\s+yang\s+terbit)?)[\s\S]{0,120}(?:sudah|telah)\s+(?:kami\s+|bantu\s+|berhasil\s+)?(?:di\s*)?(?:sesuaikan|aktifkan|normalkan|perbarui|update|proses)/.test(
       lowerWithoutBillingCycle
-    ) &&
-      /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan)/.test(
+    ) ||
+      /(?:sudah|telah)\s+(?:kami\s+|bantu\s+)?(?:di\s*)?(?:sesuaikan|aktifkan|normalkan)[\s\S]{0,80}(?:periode\s+penggunaan|sampai\s+(?:dengan\s+)?akhir\s+bulan|keadaan\s+aktif|aktif\s+kembali)/.test(
         lowerWithoutBillingCycle
-      )) ||
-      /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:diubah|diperbarui|diganti|terubah|diproses)/.test(
-        lowerWithoutBillingCycle
-      ))
+      ) ||
+      /\b(?:saat\s+ini\s+)?dalam\s+keadaan\s+aktif\b/.test(lowerWithoutBillingCycle));
+
+  if (
+    !isAskingDataQuestion &&
+    (isFixBillingResolvedPhrase ||
+      (ticketCategory !== 'fix_billing' &&
+        ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|update|sesuaikan|proses|aktifkan|normalkan)/.test(
+          lowerWithoutBillingCycle
+        ) &&
+          /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan|layanan)/.test(
+            lowerWithoutBillingCycle
+          )) ||
+          /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|terubah|proses)/.test(
+            lowerWithoutBillingCycle
+          ))))
   ) {
     return { type: 'data_updated', value: 'Perubahan Data / Billing Selesai Diproses' };
   }
