@@ -60,7 +60,7 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
     code: 'M2',
     label: 'Piket Marketer Sore',
-    shortDesc: '14:00 - 22:00',
+    shortDesc: '18:00 - 22:00',
     bgColor: '#9333EA',
     textColor: '#FFFFFF',
     excelFillHex: '9333EA',
@@ -100,7 +100,7 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
     code: 'Q2',
     label: 'Piket Qontak Sore',
-    shortDesc: '14:00 - 22:00',
+    shortDesc: '18:00 - 22:00',
     bgColor: '#1C4587',
     textColor: '#FFFFFF',
     excelFillHex: '1C4587',
@@ -130,7 +130,7 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
     code: 'T2',
     label: 'Ticket Sore',
-    shortDesc: '14:00 - 22:00',
+    shortDesc: '18:00 - 22:00',
     bgColor: '#38761D',
     textColor: '#FFFFFF',
     excelFillHex: '38761D',

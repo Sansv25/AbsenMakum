@@ -27,6 +27,8 @@ export async function saveShiftSettingsAction(formData: FormData) {
   if (!res2.success) return { error: res2.error };
 
   revalidatePath('/pengaturan');
+  revalidatePath('/pengaturan/pengingat-wa');
+  revalidatePath('/schedule');
   return { success: true };
 }
 

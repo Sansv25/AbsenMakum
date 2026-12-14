@@ -4,6 +4,7 @@ import { todayWITA } from '@/lib/dates';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { CANONICAL_APP_URL } from '@/lib/url';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
+import { SHIFT_TIMES_SETTING_KEY, parseGlobalShiftTimes } from '@/lib/data/shifts';
 import {
   MonthlyScheduleData,
   SCHEDULE_ROSTER_SETTING_KEY,
@@ -484,7 +485,12 @@ export async function evaluateTodayPiketReminders(
     supabase
       .from('ticketing_settings')
       .select('key, value')
-      .in('key', [scheduleKey, SHIFT_LEGEND_SETTING_KEY, SCHEDULE_ROSTER_SETTING_KEY]),
+      .in('key', [
+        scheduleKey,
+        SHIFT_LEGEND_SETTING_KEY,
+        SCHEDULE_ROSTER_SETTING_KEY,
+        SHIFT_TIMES_SETTING_KEY,
+      ]),
     supabase
       .from('holidays')
       .select('id, name')
@@ -505,6 +511,11 @@ export async function evaluateTodayPiketReminders(
 
   const legendRow = settingsRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY);
   const legend = legendRow?.value ? parseShiftLegendSetting(legendRow.value) : SHIFT_OPTIONS;
+
+  const shiftTimesRow = settingsRows?.find((r) => r.key === SHIFT_TIMES_SETTING_KEY);
+  const globalShiftTimes = parseGlobalShiftTimes(shiftTimesRow?.value);
+  const pagiScheduleLabel = `${globalShiftTimes.pagi.start} - ${globalShiftTimes.pagi.end}`;
+  const malamScheduleLabel = `${globalShiftTimes.malam.start} - ${globalShiftTimes.malam.end}`;
 
   const schedRow = settingsRows?.find((r) => r.key === scheduleKey);
   const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
@@ -616,8 +627,7 @@ export async function evaluateTodayPiketReminders(
         const alreadySentToday = Boolean(lastSentAt);
 
         const defaultScheduleTime =
-          mapped.meta?.shortDesc ||
-          (shiftType === 'pagi' ? '08:00 - 17:00' : '14:00 - 22:00');
+          shiftType === 'pagi' ? pagiScheduleLabel : malamScheduleLabel;
 
         candidates.push({
           key: dedupeKey,
