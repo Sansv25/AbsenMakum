@@ -59,6 +59,7 @@ interface AttendanceChatClientProps {
   initialMessages: AttendanceFeedMessage[];
   availableProfiles?: MentionProfile[];
   internProfiles?: MentionProfile[];
+  groupColleagues?: MentionProfile[];
   isAdmin?: boolean;
   canViewRecap?: boolean;
 }
@@ -70,6 +71,7 @@ export function AttendanceChatClient({
   initialMessages,
   availableProfiles = [],
   internProfiles = [],
+  groupColleagues = [],
   isAdmin = false,
   canViewRecap = false,
 }: AttendanceChatClientProps) {
@@ -1645,6 +1647,9 @@ export function AttendanceChatClient({
         isOpen={groupModalOpen}
         onClose={() => setGroupModalOpen(false)}
         initialDate={workDate}
+        currentUserId={currentUserId}
+        currentUserName={currentUserName}
+        colleagues={groupColleagues}
         onSuccess={() => {
           loadMessages(workDate, true, true);
         }}

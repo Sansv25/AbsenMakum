@@ -28,13 +28,16 @@ import type { GroupAttendanceSession, GroupMemberInfo } from '@/lib/types/attend
 interface ProfileItem {
   id: string;
   full_name: string | null;
-  email: string | null;
+  email?: string | null;
 }
 
 interface GroupAttendanceModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialDate?: string;
+  currentUserId?: string;
+  currentUserName?: string;
+  colleagues?: ProfileItem[];
   onSuccess?: () => void;
 }
 
@@ -42,6 +45,9 @@ export function GroupAttendanceModal({
   isOpen,
   onClose,
   initialDate,
+  currentUserId: propCurrentUserId,
+  currentUserName: propCurrentUserName,
+  colleagues: propColleagues,
   onSuccess,
 }: GroupAttendanceModalProps) {
   const [step, setStep] = useState<'form' | 'qr'>('form');
@@ -57,10 +63,14 @@ export function GroupAttendanceModal({
 
   // Daftar anggota yang dipilih
   const [availableProfiles, setAvailableProfiles] = useState<ProfileItem[]>([]);
+  const [isLoadingProfiles, setIsLoadingProfiles] = useState<boolean>(false);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [searchMember, setSearchMember] = useState<string>('');
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [currentUserName, setCurrentUserName] = useState<string>('Inisiator');
+  const [currentUserId, setCurrentUserId] = useState<string | null>(propCurrentUserId || null);
+  const [currentUserName, setCurrentUserName] = useState<string>(
+    propCurrentUserName || 'Inisiator'
+  );
 
   // Sesi QR
   const [session, setSession] = useState<GroupAttendanceSession | null>(null);
@@ -79,44 +89,72 @@ export function GroupAttendanceModal({
     setPhotoFile(null);
     setPhotoPreview(null);
     setNote('');
+    setSearchMember('');
     setSelectedUserIds([]);
     setSession(null);
     setMembers([]);
     setTimeLeft(180);
+    setProfilesError(null);
 
-    const supabase = createClient();
+    if (propCurrentUserId) {
+      setCurrentUserId(propCurrentUserId);
+    }
+    if (propCurrentUserName) {
+      setCurrentUserName(propCurrentUserName);
+    }
+
+    const initialList = Array.isArray(propColleagues)
+      ? propColleagues.filter((p) => !propCurrentUserId || p.id !== propCurrentUserId)
+      : [];
+    setAvailableProfiles(initialList);
+
+    let cancelled = false;
     async function loadInitialData() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      if (initialList.length === 0) {
+        setIsLoadingProfiles(true);
+      }
+      try {
+        const res = await fetch('/api/attendance/group/colleagues', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const json = (await res.json().catch(() => null)) as {
+          currentUserId?: string;
+          currentUserName?: string;
+          colleagues?: ProfileItem[];
+          error?: string;
+        } | null;
 
-      if (user) {
-        setCurrentUserId(user.id);
-        const { data: myProfile } = await supabase
-          .from('profiles')
-          .select('full_name')
-          .eq('id', user.id)
-          .maybeSingle();
-        if (myProfile?.full_name) {
-          setCurrentUserName(myProfile.full_name);
+        if (cancelled) return;
+
+        if (res.ok && json) {
+          if (json.currentUserId) setCurrentUserId(json.currentUserId);
+          if (json.currentUserName) setCurrentUserName(json.currentUserName);
+          if (Array.isArray(json.colleagues) && json.colleagues.length > 0) {
+            setAvailableProfiles(json.colleagues);
+            setProfilesError(null);
+          } else if (initialList.length === 0 && Array.isArray(json.colleagues)) {
+            setAvailableProfiles([]);
+          }
+        } else if (initialList.length === 0) {
+          setProfilesError(json?.error || 'Gagal memuat daftar rekan.');
         }
-
-        const { data: profiles } = await supabase
-          .from('profiles')
-          .select('id, full_name, email, roles')
-          .eq('is_approved', true)
-          .neq('id', user.id)
-          .contains('roles', ['magang'])
-          .order('full_name');
-
-        if (profiles) {
-          setAvailableProfiles(profiles);
+      } catch {
+        if (!cancelled && initialList.length === 0) {
+          setProfilesError('Koneksi bermasalah saat memuat daftar rekan.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingProfiles(false);
         }
       }
     }
 
     loadInitialData();
-  }, [isOpen, initialDate]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialDate, propCurrentUserId, propCurrentUserName, propColleagues]);
 
   // Handle pilih foto
   async function handlePhotoSelected(e: React.ChangeEvent<HTMLInputElement>) {
@@ -532,7 +570,15 @@ export function GroupAttendanceModal({
                 </div>
 
                 <div className="max-h-36 overflow-y-auto space-y-1 rounded-xl border border-slate-100 dark:border-slate-800 p-1.5 bg-slate-50/50 dark:bg-slate-900/50">
-                  {filteredProfiles.length === 0 ? (
+                  {isLoadingProfiles ? (
+                    <p className="text-center py-3 text-xs text-slate-400">
+                      Memuat daftar rekan...
+                    </p>
+                  ) : profilesError ? (
+                    <p className="text-center py-3 text-xs text-rose-500">
+                      {profilesError}
+                    </p>
+                  ) : filteredProfiles.length === 0 ? (
                     <p className="text-center py-3 text-xs text-slate-400">
                       Tidak ada rekan lain yang ditemukan.
                     </p>

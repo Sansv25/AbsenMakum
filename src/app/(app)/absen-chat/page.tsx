@@ -75,6 +75,18 @@ export default async function AbsenChatPage({ searchParams }: AbsenChatPageProps
       email: p.email || null,
     }));
 
+  const groupColleagues = (rawProfiles || [])
+    .filter((p) => {
+      if (!p.is_approved || p.id === user.id) return false;
+      const roles = Array.isArray(p.roles) ? (p.roles as string[]) : [];
+      return roles.includes('magang');
+    })
+    .map((p) => ({
+      id: p.id,
+      full_name: p.full_name || p.email || 'Petugas',
+      email: p.email || null,
+    }));
+
   const isAdmin =
     myProfile.canManageSettings || myProfile.isOwner || myProfile.isAdmin || myProfile.isMaster;
 
@@ -86,6 +98,7 @@ export default async function AbsenChatPage({ searchParams }: AbsenChatPageProps
       initialMessages={messages}
       availableProfiles={availableProfiles}
       internProfiles={internProfiles}
+      groupColleagues={groupColleagues}
       isAdmin={isAdmin}
       canViewRecap={myProfile.canAccessRekapHarian}
     />
