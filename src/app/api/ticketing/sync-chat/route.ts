@@ -139,12 +139,19 @@ function extractTicketOutcome(
   // 4b. Cek perubahan data / ubah password / email / nomor / fix billing sudah selesai diproses CS
   const isAskingDataQuestion =
     lower.includes('apakah sudah sesuai') ||
+    /apakah\s+[^?\n]{0,40}sudah\s+sesuai/i.test(lower) ||
     lower.includes('sudah sesuai?') ||
     lower.includes('menyetujui perubahan') ||
     lower.includes('konfirmasi kembali');
   const lowerWithoutBillingCycle = lower
     .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ')
     .replace(/perubahan\s+pada\s+siklus\s+tagihan/gi, ' ');
+  const isPeriodAlreadyMatched =
+    !isAskingDataQuestion &&
+    !lowerWithoutBillingCycle.includes('lakukan pembayaran terlebih dahulu') &&
+    /(?:periode\s+(?:tagihan|penggunaan|pembayaran)|status\s+pembayaran|tagihan(?:nya)?|pembayaran(?:nya)?|billing(?:nya)?)\s+(?:saat\s+ini\s+|memang\s+|juga\s+)?(?:sudah|telah)\s+sesuai\b/i.test(
+      lowerWithoutBillingCycle
+    );
   const isFixBillingResolvedPhrase =
     !isAskingDataQuestion &&
     (/(?:periode\s+penggunaan|layanan\s+iconnet|jaringan\s+iconnet|status\s+pembayaran|tagihan(?:\s+yang\s+terbit)?)[\s\S]{0,120}(?:sudah|telah)\s+(?:kami\s+|bantu\s+|berhasil\s+)?(?:di\s*)?(?:sesuaikan|aktifkan|normalkan|perbarui|update|proses)/.test(
@@ -157,7 +164,8 @@ function extractTicketOutcome(
 
   if (
     !isAskingDataQuestion &&
-    (isFixBillingResolvedPhrase ||
+    (isPeriodAlreadyMatched ||
+      isFixBillingResolvedPhrase ||
       (ticketCategory !== 'fix_billing' &&
         ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|update|sesuaikan|proses|aktifkan|normalkan)/.test(
           lowerWithoutBillingCycle
@@ -171,10 +179,11 @@ function extractTicketOutcome(
   ) {
     return {
       type: 'data_updated',
-      value:
-        ticketCategory === 'fix_billing' || isFixBillingResolvedPhrase
-          ? 'Fix Billing Selesai / Layanan Aktif'
-          : 'Perubahan Data Selesai Diproses',
+      value: isPeriodAlreadyMatched
+        ? 'Periode Tagihan Sudah Sesuai'
+        : ticketCategory === 'fix_billing' || isFixBillingResolvedPhrase
+        ? 'Fix Billing Selesai / Layanan Aktif'
+        : 'Perubahan Data Selesai Diproses',
     };
   }
 
