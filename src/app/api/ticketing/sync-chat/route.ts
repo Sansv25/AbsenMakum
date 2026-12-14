@@ -99,7 +99,7 @@ function extractTicketOutcome(
       strippedForBilling
     );
 
-  if (hasExplicitIsolationOrArrears || hasPaymentInstruction) {
+  if (ticketCategory !== 'fix_billing' && (hasExplicitIsolationOrArrears || hasPaymentInstruction)) {
     return { type: 'billing', value: 'Belum Bayar / Tagihan Tertunggak' };
   }
 
