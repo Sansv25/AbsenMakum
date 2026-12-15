@@ -21,6 +21,7 @@ import {
   getWitaDateKey,
   isNonTicketTicket,
   isOfficialTicketNumber,
+  getCustomerForwardCopyText,
   getTicketCategory,
   getTicketCategoryMeta,
   type CsWaitMessageSummary,
@@ -1774,9 +1775,19 @@ export default function TicketingDashboardPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={(e) => handleCopyTicketNumber(ticket.ticket_number!, ticket.id, e)}
+                        onClick={(e) =>
+                          handleCopyTicketNumber(
+                            getCustomerForwardCopyText(ticket.ticket_number!),
+                            ticket.id,
+                            e
+                          )
+                        }
                         className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs shrink-0"
-                        title="Salin Output"
+                        title={
+                          isOfficialTicketNumber(ticket.ticket_number)
+                            ? 'Salin Nomor Tiket'
+                            : 'Salin Pesan Siap Kirim ke User'
+                        }
                       >
                         {copiedId === ticket.id ? (
                           <>
@@ -1967,10 +1978,18 @@ export default function TicketingDashboardPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleCopyTicketNumber(ticket.ticket_number!, ticket.id, e);
+                              handleCopyTicketNumber(
+                                getCustomerForwardCopyText(ticket.ticket_number!),
+                                ticket.id,
+                                e
+                              );
                             }}
                             className="p-0.5 hover:bg-sky-100 dark:hover:bg-sky-900 rounded shrink-0 transition"
-                            title="Salin Output"
+                            title={
+                              isOfficialTicketNumber(ticket.ticket_number)
+                                ? 'Salin Nomor Tiket'
+                                : 'Salin Pesan Siap Kirim ke User'
+                            }
                           >
                             {copiedId === ticket.id ? (
                               <Check className="h-3 w-3 text-emerald-600" />

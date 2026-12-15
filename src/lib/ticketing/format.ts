@@ -294,3 +294,58 @@ export function getTicketCategoryMeta(category: TicketCategory): {
       };
   }
 }
+
+export function getCustomerForwardCopyText(ticketNumber?: string | null): string {
+  const raw = String(ticketNumber || '').trim();
+  if (!raw) return '';
+  if (isOfficialTicketNumber(raw)) return raw;
+
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('perbaikan sistem') ||
+    lower.includes('restart') ||
+    lower.includes('5-10 menit') ||
+    lower.includes('5 hingga 10 menit')
+  ) {
+    return 'Saat ini sudah kami bantu lakukan restart dari sistem. Kakak dapat menunggu 5 hingga 10 menit ke depan. Apabila dalam kurun waktu 5 hingga 10 menit ke depan masih mengalami kendala, dapat menghubungi kami kembali.';
+  }
+
+  if (
+    lower.includes('belum bayar') ||
+    lower.includes('tertunggak') ||
+    lower.includes('isolir')
+  ) {
+    return 'Saat ini layanan ICONNET Kakak sedang dalam masa isolir atau nonaktif sementara karena masih ada tagihan yang belum terbayar. Mohon dapat melakukan pembayaran tagihan terlebih dahulu agar layanan dapat aktif kembali.';
+  }
+
+  if (lower.includes('gangguan massal') || lower.includes('pemeliharaan')) {
+    return 'Saat ini di area Kakak sedang terjadi gangguan massal atau pemeliharaan jaringan dan sedang dalam penanganan tim terkait. Mohon kesediaannya untuk menunggu proses normalisasi layanan.';
+  }
+
+  if (
+    lower.includes('ganti password') ||
+    lower.includes('ganti pw') ||
+    lower.includes('ganti wifi')
+  ) {
+    return 'Perubahan nama WiFi dan kata sandi sudah berhasil diproses. Silakan lupakan jaringan WiFi lama pada perangkat Kakak lalu sambungkan kembali menggunakan nama WiFi dan kata sandi yang baru.';
+  }
+
+  if (lower.includes('perubahan data selesai')) {
+    return 'Perubahan data layanan ICONNET Kakak sudah berhasil diproses.';
+  }
+
+  if (lower.includes('periode tagihan sudah sesuai')) {
+    return 'Setelah dilakukan pengecekan, periode penggunaan tagihan ICONNET Kakak saat ini sudah sesuai.';
+  }
+
+  if (lower.includes('fix billing selesai') || lower.includes('layanan aktif')) {
+    return 'Sinkronisasi status pembayaran dan periode penggunaan layanan ICONNET Kakak sudah selesai diproses, dan layanan saat ini dalam keadaan aktif.';
+  }
+
+  if (lower.includes('tidak dapat ditindaklanjuti')) {
+    return 'Mohon maaf, pengajuan ini belum dapat ditindaklanjuti sesuai ketentuan yang berlaku. Silakan cek rincian penjelasan pada riwayat percakapan.';
+  }
+
+  return raw;
+}

@@ -5,7 +5,16 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import type { Ticket, TicketStatus, TicketImage, Message, BotStatusResponse } from '@/lib/ticketing/types';
-import { formatDateWITA, getStatusLabel, getStatusBadgeClass, getModeLabel, getTicketRunnerStatus, getCsWaitStatus } from '@/lib/ticketing/format';
+import {
+  formatDateWITA,
+  getStatusLabel,
+  getStatusBadgeClass,
+  getModeLabel,
+  getTicketRunnerStatus,
+  getCsWaitStatus,
+  getCustomerForwardCopyText,
+  isOfficialTicketNumber,
+} from '@/lib/ticketing/format';
 import { compressImage, formatFileSize } from '@/lib/ticketing/compressImage';
 import { buildFirstMessage } from '@/lib/ticketing/buildFirstMessage';
 import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
@@ -1125,7 +1134,7 @@ function TicketDetailContent() {
             <button
               onClick={() => {
                 if (ticket.ticket_number) {
-                  navigator.clipboard.writeText(ticket.ticket_number);
+                  navigator.clipboard.writeText(getCustomerForwardCopyText(ticket.ticket_number));
                   setCopiedTicketNo(true);
                   setTimeout(() => setCopiedTicketNo(false), 3000);
                 }
@@ -1138,7 +1147,10 @@ function TicketDetailContent() {
                 </>
               ) : (
                 <>
-                  <Copy className="w-4 h-4" /> Salin Nomor Tiket
+                  <Copy className="w-4 h-4" />{' '}
+                  {isOfficialTicketNumber(ticket.ticket_number)
+                    ? 'Salin Nomor Tiket'
+                    : 'Salin Pesan'}
                 </>
               )}
             </button>
