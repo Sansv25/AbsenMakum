@@ -4,6 +4,12 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { getDailyAttendanceRecap } from '@/lib/data/daily-attendance-recap';
 import { todayWITA, formatIndonesia } from '@/lib/dates';
 import type { Attendance, Attachment, Holiday } from '@/lib/supabase/types';
+import {
+  claimScheduledLock,
+  markScheduledLockSent,
+  releaseScheduledLock,
+  type ScheduledLockClaim,
+} from '@/lib/data/recap-lock';
 
 export interface EmailRecapSettings {
   id: string;
@@ -425,9 +431,34 @@ export function getDateRangeForRecap(periodType: 'mingguan' | 'bulanan'): {
 export async function sendRecapEmailNow(
   periodType: 'mingguan' | 'bulanan',
   overrideRecipients?: string[],
-  customSupabaseClient?: SupabaseClient | null
-): Promise<{ success: boolean; message?: string; error?: string }> {
+  customSupabaseClient?: SupabaseClient | null,
+  options?: { isScheduledAuto?: boolean; scheduleDateKey?: string }
+): Promise<{ success: boolean; message?: string; error?: string; alreadySent?: boolean }> {
   const supabase = customSupabaseClient || (await createClient());
+  const isScheduledAuto = Boolean(options?.isScheduledAuto);
+  const scheduleDateKey = options?.scheduleDateKey || todayWITA();
+
+  let lockClaim: ScheduledLockClaim | null = null;
+  if (isScheduledAuto) {
+    lockClaim = await claimScheduledLock(
+      supabase,
+      `recap_lock_${periodType}_${scheduleDateKey}`,
+      { ttlMs: 180_000, workDate: scheduleDateKey }
+    );
+    if (!lockClaim.acquired) {
+      return {
+        success: true,
+        alreadySent: true,
+        message:
+          lockClaim.reason === 'already_sent'
+            ? `Rekapan ${periodType} tanggal ${scheduleDateKey} sudah terkirim hari ini.`
+            : `Pengiriman rekapan ${periodType} sedang diproses oleh proses terjadwal lain.`,
+      };
+    }
+  }
+
+  let sentSuccessfully = false;
+  try {
   const settings = await getEmailRecapSettings(supabase);
 
   const recipients = overrideRecipients && overrideRecipients.length > 0
@@ -625,6 +656,13 @@ export async function sendRecapEmailNow(
 
     // Update status sukses
     const successMsg = `Berhasil dikirim ke ${recipients.length} email (${recipients.join(', ')})`;
+    sentSuccessfully = true;
+    if (lockClaim?.acquired) {
+      await markScheduledLockSent(supabase, lockClaim, {
+        workDate: scheduleDateKey,
+        summary: successMsg,
+      });
+    }
     await supabase
       .from('email_recap_settings')
       .update({
@@ -640,6 +678,11 @@ export async function sendRecapEmailNow(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Koneksi ke Brevo API gagal.';
     return { success: false, error: msg };
+  }
+  } finally {
+    if (!sentSuccessfully && lockClaim?.acquired) {
+      await releaseScheduledLock(supabase, lockClaim);
+    }
   }
 }
 
@@ -699,7 +742,8 @@ export async function sendDailyRecapEmailNow(
 
   const settings = await getEmailRecapSettings(supabase);
 
-  // Deduplikasi & anti-race-condition lock khusus pengiriman terjadwal otomatis
+  // Deduplikasi & kunci atomik Postgres khusus pengiriman terjadwal otomatis
+  let lockClaim: ScheduledLockClaim | null = null;
   if (isScheduledAuto && !isTest) {
     if (settings.dailyAutoLastSentDate === workDate) {
       return {
@@ -709,39 +753,25 @@ export async function sendDailyRecapEmailNow(
       };
     }
 
-    if (settings.dailyLastAttemptAt) {
-      const elapsedMs = Date.now() - new Date(settings.dailyLastAttemptAt).getTime();
-      if (!Number.isNaN(elapsedMs) && elapsedMs >= 0 && elapsedMs < 90000) {
-        return {
-          success: true,
-          alreadySent: true,
-          message: 'Pengiriman rekapan harian sedang diproses oleh proses terjadwal lain.',
-        };
-      }
-    }
-
-    // Ambil kunci sementara 90 detik sebelum memanggil Brevo
-    try {
-      const { data: bData } = await supabase
-        .from('ticketing_settings')
-        .select('value')
-        .eq('key', 'daily_recap_email_settings')
-        .maybeSingle();
-
-      const curVal = (bData?.value && typeof bData.value === 'object' ? bData.value : {}) as Record<string, unknown>;
-      await supabase.from('ticketing_settings').upsert({
-        key: 'daily_recap_email_settings',
-        value: {
-          ...curVal,
-          dailyLastAttemptAt: new Date().toISOString(),
-        },
-        updated_at: new Date().toISOString(),
-      });
-    } catch {
-      // Abaikan jika gagal update lock sementara
+    lockClaim = await claimScheduledLock(
+      supabase,
+      `recap_lock_daily_email_${workDate}`,
+      { ttlMs: 180_000, workDate }
+    );
+    if (!lockClaim.acquired) {
+      return {
+        success: true,
+        alreadySent: true,
+        message:
+          lockClaim.reason === 'already_sent'
+            ? `Rekapan absen harian tanggal ${workDate} sudah pernah terkirim otomatis hari ini.`
+            : 'Pengiriman rekapan harian sedang diproses oleh proses terjadwal lain.',
+      };
     }
   }
 
+  let sentSuccessfully = false;
+  try {
   // Prioritaskan daftar email magang khusus, fallback ke settings.recipients, lalu DEFAULT_FALLBACK_RECIPIENTS
   const recipients =
     Array.isArray(overrideRecipients) && overrideRecipients.length > 0
@@ -972,6 +1002,13 @@ export async function sendDailyRecapEmailNow(
 
     const successMsg = `Rekap harian berhasil dikirim ke ${recipients.length} email (${recipients.join(', ')})`;
     const sentAtIso = new Date().toISOString();
+    sentSuccessfully = true;
+    if (lockClaim?.acquired) {
+      await markScheduledLockSent(supabase, lockClaim, {
+        workDate,
+        summary: successMsg,
+      });
+    }
     // Hanya catat dailyAutoLastSentDate jika ini pengiriman nyata/terjadwal (bukan tombol Uji Coba/Tes)
     const nextAutoSentDate = isTest ? (settings.dailyAutoLastSentDate || null) : workDate;
 
@@ -1021,6 +1058,11 @@ export async function sendDailyRecapEmailNow(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Koneksi ke Brevo API gagal.';
     return { success: false, error: msg };
+  }
+  } finally {
+    if (!sentSuccessfully && lockClaim?.acquired) {
+      await releaseScheduledLock(supabase, lockClaim);
+    }
   }
 }
 

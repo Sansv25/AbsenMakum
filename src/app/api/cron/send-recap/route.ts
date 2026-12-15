@@ -156,12 +156,18 @@ export async function GET(req: Request) {
     }
 
     if (triggerWeekly) {
-      const res = await sendRecapEmailNow('mingguan', undefined, supabase);
+      const res = await sendRecapEmailNow('mingguan', undefined, supabase, {
+        isScheduledAuto: forceType !== 'mingguan',
+        scheduleDateKey: todayWitaStr,
+      });
       results.push({ type: 'mingguan', ...res });
     }
 
     if (triggerMonthly) {
-      const res = await sendRecapEmailNow('bulanan', undefined, supabase);
+      const res = await sendRecapEmailNow('bulanan', undefined, supabase, {
+        isScheduledAuto: forceType !== 'bulanan',
+        scheduleDateKey: todayWitaStr,
+      });
       results.push({ type: 'bulanan', ...res });
     }
 

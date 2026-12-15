@@ -8,6 +8,12 @@ import { createSignedDailyRecapPdfUrl } from '@/lib/public-recap-link';
 import { toWhatsAppNumber } from '@/lib/phone';
 import { formatIndonesia, todayWITA } from '@/lib/dates';
 import { pickSafePublicBaseUrl } from '@/lib/url';
+import {
+  claimScheduledLock,
+  markScheduledLockSent,
+  releaseScheduledLock,
+  type ScheduledLockClaim,
+} from '@/lib/data/recap-lock';
 
 /**
  * Normalisasi input target WhatsApp Fonnte:
@@ -194,7 +200,8 @@ export async function sendDailyRecapWaNow(
 
   const settings = await getEmailRecapSettings(supabase);
 
-  // Deduplikasi & lock khusus pengiriman terjadwal otomatis
+  // Deduplikasi & kunci atomik Postgres khusus pengiriman terjadwal otomatis WA
+  let lockClaim: ScheduledLockClaim | null = null;
   if (isScheduledAuto && !isTest) {
     if (settings.dailyWaAutoLastSentDate === workDate) {
       return {
@@ -204,38 +211,25 @@ export async function sendDailyRecapWaNow(
       };
     }
 
-    if (settings.dailyWaLastAttemptAt) {
-      const elapsedMs = Date.now() - new Date(settings.dailyWaLastAttemptAt).getTime();
-      if (!Number.isNaN(elapsedMs) && elapsedMs >= 0 && elapsedMs < 90000) {
-        return {
-          success: true,
-          alreadySent: true,
-          message: 'Pengiriman rekapan WA harian sedang diproses oleh proses terjadwal lain.',
-        };
-      }
-    }
-
-    try {
-      const { data: bData } = await supabase
-        .from('ticketing_settings')
-        .select('value')
-        .eq('key', 'daily_recap_email_settings')
-        .maybeSingle();
-
-      const curVal = (bData?.value && typeof bData.value === 'object' ? bData.value : {}) as Record<string, unknown>;
-      await supabase.from('ticketing_settings').upsert({
-        key: 'daily_recap_email_settings',
-        value: {
-          ...curVal,
-          dailyWaLastAttemptAt: new Date().toISOString(),
-        },
-        updated_at: new Date().toISOString(),
-      });
-    } catch {
-      // Abaikan jika gagal update lock sementara
+    lockClaim = await claimScheduledLock(
+      supabase,
+      `recap_lock_daily_wa_${workDate}`,
+      { ttlMs: 180_000, workDate }
+    );
+    if (!lockClaim.acquired) {
+      return {
+        success: true,
+        alreadySent: true,
+        message:
+          lockClaim.reason === 'already_sent'
+            ? `Rekapan WA harian tanggal ${workDate} sudah terkirim otomatis hari ini.`
+            : 'Pengiriman rekapan WA harian sedang diproses oleh proses terjadwal lain.',
+      };
     }
   }
 
+  let sentSuccessfully = false;
+  try {
   const rawTargets =
     Array.isArray(overrideTargets) && overrideTargets.length > 0
       ? overrideTargets
@@ -337,6 +331,13 @@ export async function sendDailyRecapWaNow(
 
   const successMsg = `Rekap WA harian terkirim ke ${sentCount}/${targets.length} tujuan (${targets.join(', ')})${pdfFailedNote}`;
   const sentAtIso = new Date().toISOString();
+  sentSuccessfully = true;
+  if (lockClaim?.acquired) {
+    await markScheduledLockSent(supabase, lockClaim, {
+      workDate,
+      summary: successMsg,
+    });
+  }
   const nextAutoSentDate = isTest ? (settings.dailyWaAutoLastSentDate || null) : workDate;
 
   try {
@@ -368,4 +369,9 @@ export async function sendDailyRecapWaNow(
     failedCount,
     message: successMsg,
   };
+  } finally {
+    if (!sentSuccessfully && lockClaim?.acquired) {
+      await releaseScheduledLock(supabase, lockClaim);
+    }
+  }
 }
