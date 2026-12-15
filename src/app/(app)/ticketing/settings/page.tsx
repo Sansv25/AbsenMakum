@@ -72,10 +72,12 @@ export default function TicketingSettingsPage() {
   const [autoQueueEnabled, setAutoQueueEnabled] = useState(true);
   const [aiEnabled, setAiEnabled] = useState(true);
   const [monitoringEnabled, setMonitoringEnabled] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState('');
   const [nvidiaApiKey, setNvidiaApiKey] = useState('');
   const [slashCommands, setSlashCommands] = useState<SlashCommandItem[]>(DEFAULT_SLASH_COMMANDS);
   const [savingSlash, setSavingSlash] = useState(false);
   const [slashSavedOk, setSlashSavedOk] = useState(false);
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedEnv, setCopiedEnv] = useState(false);
 
@@ -128,6 +130,9 @@ export default function TicketingSettingsPage() {
               setAiEnabled(Boolean(s.value));
             } else if (s.key === 'ai_monitoring_enabled') {
               setMonitoringEnabled(Boolean(s.value));
+            } else if (s.key === 'gemini_api_key') {
+              const val = typeof s.value === 'string' ? s.value : JSON.stringify(s.value).replace(/^"|"$/g, '');
+              setGeminiApiKey(val);
             } else if (s.key === 'nvidia_nim_api_key') {
               const val = typeof s.value === 'string' ? s.value : JSON.stringify(s.value).replace(/^"|"$/g, '');
               setNvidiaApiKey(val);
@@ -178,6 +183,7 @@ export default function TicketingSettingsPage() {
         { key: 'auto_queue_enabled', value: autoQueueEnabled, updated_at: new Date().toISOString() },
         { key: 'ai_auto_enabled', value: aiEnabled, updated_at: new Date().toISOString() },
         { key: 'ai_monitoring_enabled', value: monitoringEnabled, updated_at: new Date().toISOString() },
+        { key: 'gemini_api_key', value: geminiApiKey.trim(), updated_at: new Date().toISOString() },
         { key: 'nvidia_nim_api_key', value: nvidiaApiKey.trim(), updated_at: new Date().toISOString() },
       ];
 
@@ -238,9 +244,10 @@ export default function TicketingSettingsPage() {
 
   const getEnvFileContent = () => {
     return [
-      '# Konfigurasi Koneksi Supabase & AI Nemotron (Auto-Generated)',
+      '# Konfigurasi Koneksi Supabase & AI Gemini / Nemotron (Auto-Generated)',
       'NEXT_PUBLIC_SUPABASE_URL=https://osaliefiqfydqibwfafl.supabase.co',
       'NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable__9cQZi4_08SGPlkjwxj2Kg_HPOkWMw-',
+      `GEMINI_API_KEY=${geminiApiKey.trim()}`,
       `NVIDIA_NIM_API_KEY=${nvidiaApiKey.trim()}`,
     ].join('\n') + '\n';
   };
@@ -665,7 +672,7 @@ export default function TicketingSettingsPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Key className="w-4 h-4 text-amber-500" />
-                Kunci AI Nemotron & Sinkronisasi Bot Otomatis
+                Kunci AI Utama (Gemini) &amp; Backup (NVIDIA Nemotron)
               </h2>
               <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 self-start sm:self-auto">
                 Auto-Sync Multi-Device Aktif
@@ -675,7 +682,34 @@ export default function TicketingSettingsPage() {
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1.5">
-                  NVIDIA NIM API Key
+                  Gemini API Key (AI Utama + Baca Warna Indikator Foto Modem)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showGeminiKey ? 'text' : 'password'}
+                    disabled={!isOwner}
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    placeholder="AQ... atau AIza..."
+                    className="w-full pl-4 pr-12 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-75 disabled:cursor-not-allowed"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKey(!showGeminiKey)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                    title={showGeminiKey ? 'Sembunyikan' : 'Tampilkan'}
+                  >
+                    {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Dipakai sebagai AI utama (<code>gemini-flash-latest</code>) sekaligus membaca warna lampu indikator modem dari foto tiket yang diunggah.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1.5">
+                  NVIDIA NIM API Key (AI Backup Otomatis)
                 </label>
                 <div className="relative">
                   <input
@@ -696,7 +730,7 @@ export default function TicketingSettingsPage() {
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Kunci API dari NVIDIA NIM (model <code>nvidia/nemotron-3.5-lightning-30b-a3b</code>) untuk membalas chat CS secara cerdas.
+                  Otomatis dipakai sebagai cadangan (<code>nvidia/nemotron-3.5-lightning-30b-a3b</code>) jika kunci Gemini penuh/error/kosong.
                 </p>
               </div>
 
