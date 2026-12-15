@@ -27,6 +27,7 @@ import {
   getSingleFormExportData,
 } from '@/app/(app)/absen/[date]/[shift]/actions';
 import { blobToBase64, generateSingleFormPdf } from '@/lib/pdf';
+import { buildPiketDriveSubFolder } from '@/lib/shifts';
 import { ImageLightbox } from '@/components/ui/image-lightbox';
 import type { AttendanceDetail, AttachmentWithUrl } from '@/lib/data/attendance';
 import type { ScheduleSlotAccess } from '@/lib/schedule/attendance-lock';
@@ -246,11 +247,10 @@ export function AttendanceFormClient({
       if (backupToDrive) {
         setExportMsg('Mengunggah ke Google Drive...');
         const fileBase64 = await blobToBase64(blob);
-        const officerFolder = (res.data.author_name || 'Petugas')
-          .trim()
-          .replace(/[\\/:*?"<>|]+/g, ' ')
-          .replace(/\s+/g, ' ');
-        const subFolderName = `Absen Piket/${res.data.work_date.slice(0, 7)}/${officerFolder}`;
+        const subFolderName = buildPiketDriveSubFolder(
+          res.data.work_date,
+          res.data.author_name || 'Petugas'
+        );
 
         const uploadRes = await fetch('/api/backup/google-drive', {
           method: 'POST',

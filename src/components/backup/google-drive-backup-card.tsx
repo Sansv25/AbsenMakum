@@ -21,6 +21,7 @@ import {
 import { showAlert, showToast } from '@/lib/swal';
 import { todayWITA } from '@/lib/dates';
 import { blobToBase64, generateSingleFormPdf } from '@/lib/pdf';
+import { buildPiketDriveSubFolder } from '@/lib/shifts';
 
 interface DriveSettingsState {
   webhookUrl: string;
@@ -216,10 +217,7 @@ export function GoogleDriveBackupCard() {
           { skipDownload: true }
         );
         const fileBase64 = await blobToBase64(blob);
-        const officerFolder = officerName
-          .replace(/[\\/:*?"<>|]+/g, ' ')
-          .replace(/\s+/g, ' ');
-        const subFolderName = `Absen Piket/${String(item.work_date).slice(0, 7)}/${officerFolder}`;
+        const subFolderName = buildPiketDriveSubFolder(String(item.work_date), officerName);
 
         const uploadRes = await fetch('/api/backup/google-drive', {
           method: 'POST',
@@ -411,7 +409,7 @@ export function GoogleDriveBackupCard() {
                 className="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
               />
               <span>
-                <strong>Backup Otomatis Harian (Piket per Shift):</strong> Tiap malam (22:15 WITA), simpan 1 PDF per petugas untuk setiap shift piket hari ini ke folder <code>Absen Piket/YYYY-MM/Nama Petugas</code>.
+                <strong>Backup Otomatis Harian (Piket per Shift):</strong> Tiap malam (22:15 WITA), simpan 1 PDF per petugas untuk setiap shift piket hari ini ke folder <code>Absen Piket/YYYY-MM/YYYY-MM-DD/Nama Petugas</code>.
               </span>
             </label>
             <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -424,7 +422,7 @@ export function GoogleDriveBackupCard() {
                 className="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
               />
               <span>
-                <strong>Backup Otomatis Mingguan (Arsip Piket per Shift):</strong> Tiap hari Senin pagi, pastikan seluruh shift piket 7 hari sebelumnya tersimpan per petugas di folder <code>Absen Piket/YYYY-MM/Nama Petugas</code>.
+                <strong>Backup Otomatis Mingguan (Arsip Piket per Shift):</strong> Tiap hari Senin pagi, pastikan seluruh shift piket 7 hari sebelumnya tersimpan per petugas di folder <code>Absen Piket/YYYY-MM/YYYY-MM-DD/Nama Petugas</code>.
               </span>
             </label>
           </div>

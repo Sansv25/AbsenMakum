@@ -33,3 +33,22 @@ export function shiftLabel(shift: ShiftType): string {
 export function shiftNumber(shift: ShiftType): number {
   return shift === 'pagi' ? 1 : 2;
 }
+
+/**
+ * Menyusun path subfolder Google Drive untuk backup PDF piket per shift:
+ * `Absen Piket/YYYY-MM/YYYY-MM-DD/Nama Petugas`
+ */
+export function buildPiketDriveSubFolder(
+  workDate: string,
+  officerName?: string | null
+): string {
+  const cleanDate = String(workDate || '').trim().slice(0, 10) || 'tanpa-tanggal';
+  const monthFolder = cleanDate.slice(0, 7);
+  const officerFolder =
+    String(officerName || 'Petugas Piket')
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Petugas Piket';
+  return `Absen Piket/${monthFolder}/${cleanDate}/${officerFolder}`;
+}

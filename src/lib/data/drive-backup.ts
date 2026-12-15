@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import type { PdfAttendanceItem } from '@/lib/pdf';
 import type { AppRole, ShiftType } from '@/lib/supabase/types';
+import { buildPiketDriveSubFolder } from '@/lib/shifts';
 
 export const GOOGLE_DRIVE_BACKUP_SETTINGS_KEY = 'google_drive_backup_settings';
 
@@ -756,11 +757,7 @@ export async function backupPiketPerShiftToDrive(
       .trim()
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '');
-    const officerFolder = officerName
-      .trim()
-      .replace(/[\\/:*?"<>|]+/g, ' ')
-      .replace(/\s+/g, ' ');
-    const monthFolder = item.work_date.slice(0, 7);
+    const subFolderName = buildPiketDriveSubFolder(item.work_date, officerName);
     const filename = `absen-piket_${item.work_date}_shift-${shiftNum}_${String(item.job_type || 'marketer')}${safeSlug ? `_${safeSlug}` : ''}.pdf`;
 
     const photos: Array<{ label: string; url: string }> = [];
@@ -778,7 +775,7 @@ export async function backupPiketPerShiftToDrive(
       {
         action: 'create_photo_pdf',
         filename,
-        subFolderName: `Absen Piket/${monthFolder}/${officerFolder}`,
+        subFolderName,
         docTitle: `DOKUMENTASI PIKET — ${officerName.toUpperCase()}`,
         subtitle: `${item.work_date} • ${shiftText} • ${jobText}`,
         summaryLines: [
