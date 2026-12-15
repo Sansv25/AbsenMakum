@@ -50,7 +50,7 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
   if (!profile.canAccessPiket) {
     redirect('/absen-chat');
   }
-  const { isMaster, fullName, email } = profile;
+  const { isMaster, isOwner, fullName, email } = profile;
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) {
     return null;
@@ -375,6 +375,7 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
         workDate={date}
         shiftType={shiftType}
         isMaster={isMaster}
+        isOwner={isOwner}
         today={today}
         scheduleAccess={currentSlotAccess}
       />

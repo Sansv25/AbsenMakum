@@ -24,30 +24,12 @@ export async function GET() {
     }
 
     const profile = await getCurrentUserProfile();
-    const canViewStatus =
-      profile.isMaster ||
-      profile.isOwner ||
-      profile.canAccessPiket ||
-      profile.canAccessRekapHarian;
-
-    if (!canViewStatus) {
-      return NextResponse.json({ error: 'Akses ditolak' }, { status: 403 });
+    if (!profile.isOwner) {
+      return NextResponse.json({ error: 'Akses ditolak. Khusus Owner.' }, { status: 403 });
     }
 
     const settings = await getGoogleDriveBackupSettings(supabase);
     const configured = Boolean(settings.webhookUrl && settings.webhookUrl.trim());
-
-    if (!profile.isMaster && !profile.isOwner) {
-      return NextResponse.json({
-        configured,
-        rootFolderName: settings.rootFolderName,
-        lastBackupAt: settings.lastBackupAt,
-        lastBackupFileName: settings.lastBackupFileName,
-        lastBackupFileUrl: settings.lastBackupFileUrl,
-        lastBackupFolderUrl: settings.lastBackupFolderUrl,
-        lastBackupStatus: settings.lastBackupStatus,
-      });
-    }
 
     return NextResponse.json({
       configured,
@@ -77,18 +59,17 @@ export async function POST(req: Request) {
     }
 
     const profile = await getCurrentUserProfile();
+    if (!profile.isOwner) {
+      return NextResponse.json(
+        { error: 'Hanya Owner yang dapat mengakses atau menjalankan backup Google Drive.' },
+        { status: 403 }
+      );
+    }
+
     const contentType = req.headers.get('content-type') || '';
 
     // 1. Multipart upload PDF dari halaman /export
     if (contentType.includes('multipart/form-data')) {
-      if (
-        !profile.isMaster &&
-        !profile.isOwner &&
-        !profile.canAccessPiket &&
-        !profile.canAccessRekapHarian
-      ) {
-        return NextResponse.json({ error: 'Akses upload Drive ditolak' }, { status: 403 });
-      }
 
       const form = await req.formData();
       const fileEntry = form.get('file');
@@ -140,14 +121,6 @@ export async function POST(req: Request) {
 
     // Upload base64 PDF langsung dari browser (/export) agar Worker tidak perlu encode binary
     if (action === 'upload_base64') {
-      if (
-        !profile.isMaster &&
-        !profile.isOwner &&
-        !profile.canAccessPiket &&
-        !profile.canAccessRekapHarian
-      ) {
-        return NextResponse.json({ error: 'Akses upload Drive ditolak' }, { status: 403 });
-      }
       const fileBase64 = String(body.fileBase64 || '').trim();
       const filename = String(body.filename || '').trim() || `Backup_Absensi_${Date.now()}.pdf`;
       const subFolderName = String(body.subFolderName || '').trim();
@@ -172,14 +145,6 @@ export async function POST(req: Request) {
         folderUrl: uploadRes.folderUrl,
         message: `File ${uploadRes.fileName || filename} berhasil di-backup ke Google Drive!`,
       });
-    }
-
-    // Action konfigurasi & trigger server hanya untuk Admin/Owner/Master
-    if (!profile.isMaster && !profile.isOwner) {
-      return NextResponse.json(
-        { error: 'Hanya Owner/Admin yang dapat mengatur atau menjalankan backup Drive.' },
-        { status: 403 }
-      );
     }
 
     if (action === 'save_settings') {

@@ -30,6 +30,7 @@ export default async function ExportPage() {
       <ExportView
         defaultStartDate={defaultStartDate}
         defaultEndDate={defaultEndDate}
+        isOwner={profile.isOwner}
       />
     </div>
   );

@@ -30,6 +30,7 @@ interface NotaTableModalProps {
   attendances: PdfAttendanceItem[];
   startDate: string;
   endDate: string;
+  isOwner?: boolean;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -206,6 +207,7 @@ export function NotaTableModal({
   attendances,
   startDate,
   endDate,
+  isOwner = false,
   onClose,
   onSuccess,
 }: NotaTableModalProps) {
@@ -1029,25 +1031,27 @@ export function NotaTableModal({
                 </>
               )}
             </button>
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => handleGeneratePdf(true)}
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm min-h-[42px] cursor-pointer"
-              title="Download PDF sekaligus upload otomatis ke folder Google Drive via Google Apps Script"
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Proses...</span>
-                </>
-              ) : (
-                <>
-                  <CloudUpload className="h-4 w-4" />
-                  <span>Download + Backup Drive</span>
-                </>
-              )}
-            </button>
+            {isOwner && (
+              <button
+                type="button"
+                disabled={generating}
+                onClick={() => handleGeneratePdf(true)}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm min-h-[42px] cursor-pointer"
+                title="Download PDF sekaligus upload otomatis ke folder Google Drive via Google Apps Script"
+              >
+                {generating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Proses...</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="h-4 w-4" />
+                    <span>Download + Backup Drive</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>

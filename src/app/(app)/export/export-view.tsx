@@ -6,11 +6,13 @@ import { FileDown } from 'lucide-react';
 interface ExportViewProps {
   defaultStartDate: string;
   defaultEndDate: string;
+  isOwner?: boolean;
 }
 
 export function ExportView({
   defaultStartDate,
   defaultEndDate,
+  isOwner = false,
 }: ExportViewProps) {
   return (
     <div className="space-y-6">
@@ -32,6 +34,7 @@ export function ExportView({
         <ExportForm
           defaultStartDate={defaultStartDate}
           defaultEndDate={defaultEndDate}
+          isOwner={isOwner}
         />
       </div>
     </div>

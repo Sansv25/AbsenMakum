@@ -10,9 +10,10 @@ import { FileDown, Loader2, AlertCircle, CheckCircle, Clock, CloudUpload } from 
 interface ExportFormProps {
   defaultStartDate: string;
   defaultEndDate: string;
+  isOwner?: boolean;
 }
 
-export function ExportForm({ defaultStartDate, defaultEndDate }: ExportFormProps) {
+export function ExportForm({ defaultStartDate, defaultEndDate, isOwner = false }: ExportFormProps) {
   const [startDate, setStartDate] = useState(defaultStartDate);
   const [endDate, setEndDate] = useState(defaultEndDate);
   const [filterMode, setFilterMode] = useState<'complete_only' | 'all_with_photos'>('complete_only');
@@ -195,20 +196,22 @@ export function ExportForm({ defaultStartDate, defaultEndDate }: ExportFormProps
         )}
       </button>
 
-      <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 flex items-center justify-between gap-3 text-xs">
-        <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
-          <CloudUpload className="h-4 w-4 shrink-0" />
-          <span>
-            PDF dokumentasi foto absen juga bisa langsung di-backup ke <strong>Google Drive</strong> (via Google Apps Script).
+      {isOwner && (
+        <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 flex items-center justify-between gap-3 text-xs">
+          <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+            <CloudUpload className="h-4 w-4 shrink-0" />
+            <span>
+              PDF dokumentasi foto absen juga bisa langsung di-backup ke <strong>Google Drive</strong> (via Google Apps Script).
+            </span>
           </span>
-        </span>
-        <Link
-          href="/pengaturan/monitoring#drive-backup"
-          className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline whitespace-nowrap"
-        >
-          Atur Drive &rarr;
-        </Link>
-      </div>
+          <Link
+            href="/pengaturan/monitoring#drive-backup"
+            className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline whitespace-nowrap"
+          >
+            Atur Drive &rarr;
+          </Link>
+        </div>
+      )}
     </form>
 
     <NotaTableModal
@@ -216,6 +219,7 @@ export function ExportForm({ defaultStartDate, defaultEndDate }: ExportFormProps
       attendances={fetchedItems}
       startDate={startDate}
       endDate={endDate}
+      isOwner={isOwner}
       onClose={() => setNotaModalOpen(false)}
       onSuccess={() => {
         setSuccess(true);

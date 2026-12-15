@@ -40,6 +40,7 @@ interface AttendanceFormClientProps {
   workDate: string;
   shiftType: ShiftType;
   isMaster: boolean;
+  isOwner?: boolean;
   today: string;
   scheduleAccess?: ScheduleSlotAccess;
 }
@@ -51,6 +52,7 @@ export function AttendanceFormClient({
   workDate,
   shiftType,
   isMaster,
+  isOwner = false,
   today,
   scheduleAccess,
 }: AttendanceFormClientProps) {
@@ -540,16 +542,18 @@ export function AttendanceFormClient({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => handleExportForm(true)}
-            disabled={isExporting}
-            className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
-            title="Simpan PDF khusus shift & petugas ini langsung ke folder Google Drive"
-          >
-            <CloudUpload className="h-4 w-4" />
-            <span>Backup ke Drive</span>
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => handleExportForm(true)}
+              disabled={isExporting}
+              className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
+              title="Simpan PDF khusus shift & petugas ini langsung ke folder Google Drive"
+            >
+              <CloudUpload className="h-4 w-4" />
+              <span>Backup ke Drive</span>
+            </button>
+          )}
         </div>
       </div>
 
