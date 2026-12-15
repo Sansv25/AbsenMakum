@@ -137,23 +137,36 @@ function extractTicketOutcome(
   }
 
   // 4b. Cek perubahan data / ubah password / email / nomor / fix billing sudah selesai diproses CS
-  const isAskingDataQuestion =
-    lower.includes('apakah sudah sesuai') ||
-    /apakah\s+[^?\n]{0,40}sudah\s+sesuai/i.test(lower) ||
-    lower.includes('sudah sesuai?') ||
-    lower.includes('menyetujui perubahan') ||
-    lower.includes('konfirmasi kembali');
-  const lowerWithoutBillingCycle = lower
+  // Abaikan baris/bubble konfirmasi ulang ("Apakah sudah sesuai?") agar tidak memblokir bubble berikutnya saat pesan digabung
+  const lowerWithoutPrompts = String(text || '')
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      const l = line.toLowerCase();
+      return (
+        l &&
+        !l.includes('apakah sudah sesuai') &&
+        !/apakah\s+[^?\n]{0,40}sudah\s+sesuai/i.test(l) &&
+        !l.includes('sudah sesuai?') &&
+        !l.includes('menyetujui perubahan') &&
+        !l.includes('setuju dengan perubahan') &&
+        !l.includes('konfirmasi kembali') &&
+        !l.includes('kami bantu konfirmasi')
+      );
+    })
+    .join('\n')
+    .toLowerCase();
+  const lowerWithoutBillingCycle = lowerWithoutPrompts
     .replace(/siklus\s+tagihan[\s\S]{0,260}?(?:tanggal\s+6|akhir\s+bulan|setiap\s+bulan)/gi, ' ')
     .replace(/perubahan\s+pada\s+siklus\s+tagihan/gi, ' ');
   const isPeriodAlreadyMatched =
-    !isAskingDataQuestion &&
+    lowerWithoutPrompts.length > 0 &&
     !lowerWithoutBillingCycle.includes('lakukan pembayaran terlebih dahulu') &&
     /(?:periode\s+(?:tagihan|penggunaan|pembayaran)|status\s+pembayaran|tagihan(?:nya)?|pembayaran(?:nya)?|billing(?:nya)?)\s+(?:saat\s+ini\s+|memang\s+|juga\s+)?(?:sudah|telah)\s+sesuai\b/i.test(
       lowerWithoutBillingCycle
     );
   const isFixBillingResolvedPhrase =
-    !isAskingDataQuestion &&
+    lowerWithoutPrompts.length > 0 &&
     (/(?:periode\s+penggunaan|layanan\s+iconnet|jaringan\s+iconnet|status\s+pembayaran|tagihan(?:\s+yang\s+terbit)?)[\s\S]{0,120}(?:sudah|telah)\s+(?:kami\s+|bantu\s+|berhasil\s+)?(?:di\s*)?(?:sesuaikan|aktifkan|normalkan|perbarui|update|proses)/.test(
       lowerWithoutBillingCycle
     ) ||
@@ -162,20 +175,38 @@ function extractTicketOutcome(
       ) ||
       /\b(?:saat\s+ini\s+)?dalam\s+keadaan\s+aktif\b/.test(lowerWithoutBillingCycle));
 
+  const hasDataActionVerb =
+    /(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|update|sesuaikan|proses|aktifkan|normalkan|lakukan\s+(?:perubahan|pergantian|penggantian|pembaruan|pengubahan)|pergantian|penggantian|perubahan|pembaruan)/.test(
+      lowerWithoutBillingCycle
+    ) ||
+    /(?:perubahan|pergantian|penggantian)\s+(?:untuk\s+)?(?:nama\s*wifi|ssid|password|kata\s*sandi|email|e-mail|nomor|data)[\s\S]{0,60}?(?:sudah|telah|berhasil|selesai)/.test(
+      lowerWithoutBillingCycle
+    );
+  const hasDataTargetNoun =
+    /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan|layanan|jaringan)/.test(
+      lowerWithoutBillingCycle
+    );
+  const hasPassiveDataVerb =
+    /(?:password\s*(?:wifi)?|kata\s*sandi(?:\s*wifi)?|nama\s*wifi|ssid|email|nomor|data|perubahan|pergantian)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|terubah|proses|lakukan|dilakukan|selesai)/.test(
+      lowerWithoutBillingCycle
+    );
+  const hasWifiReconnectInstruction =
+    ticketCategory === 'ubah_data' &&
+    /(?:lupakan\s+jaringan|forget\s+network|sambungkan\s+(?:ulang|kembali)|menghubungkan\s+kembali)[\s\S]{0,120}?(?:nama\s*wifi|password|kata\s*sandi|ssid|baru)/.test(
+      lowerWithoutBillingCycle
+    );
+  const isWifiOrPasswordChange =
+    ticketCategory === 'ubah_data' &&
+    /(?:password|kata\s*sandi|nama\s*wifi|ssid)/.test(lowerWithoutBillingCycle);
+
   if (
-    !isAskingDataQuestion &&
+    lowerWithoutPrompts.length > 0 &&
     (isPeriodAlreadyMatched ||
       isFixBillingResolvedPhrase ||
       (ticketCategory !== 'fix_billing' &&
-        ((/(?:sudah|telah)\s+(?:kami\s+|bantu\s+|kami\s+bantu\s+|berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|update|sesuaikan|proses|aktifkan|normalkan)/.test(
-          lowerWithoutBillingCycle
-        ) &&
-          /(?:password|kata\s*sandi|wifi|ssid|email|e-mail|nomor|no\.?\s*(?:hp|telp|wa|telepon)|data|billing|tagihan|layanan)/.test(
-            lowerWithoutBillingCycle
-          )) ||
-          /(?:password\s*(?:wifi)?|nama\s*wifi|ssid|email|nomor|data)\s+(?:sudah|telah)\s+(?:berhasil\s+)?(?:di\s*)?(?:ubah|perbarui|ganti|terubah|proses)/.test(
-            lowerWithoutBillingCycle
-          ))))
+        ((hasDataActionVerb && hasDataTargetNoun) ||
+          hasPassiveDataVerb ||
+          hasWifiReconnectInstruction)))
   ) {
     return {
       type: 'data_updated',
@@ -183,6 +214,8 @@ function extractTicketOutcome(
         ? 'Periode Tagihan Sudah Sesuai'
         : ticketCategory === 'fix_billing' || isFixBillingResolvedPhrase
         ? 'Fix Billing Selesai / Layanan Aktif'
+        : isWifiOrPasswordChange
+        ? 'Berhasil Ganti Password / WiFi'
         : 'Perubahan Data Selesai Diproses',
     };
   }
