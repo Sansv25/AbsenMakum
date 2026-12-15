@@ -511,44 +511,62 @@ export function GoogleDriveBackupCard() {
           </div>
 
           {/* Info Status Backup Terakhir */}
-          {(settings.lastBackupAt || settings.lastBackupFolderUrl) && (
-            <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/50 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                  {settings.lastBackupStatus || 'Siap'}
-                </span>
-                {settings.lastBackupAt && (
-                  <span className="ml-2 text-slate-500">
-                    ({new Date(settings.lastBackupAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA)
-                  </span>
-                )}
+          {(settings.lastBackupAt || settings.lastBackupFolderUrl) && (() => {
+            const isFailed = Boolean(settings.lastBackupStatus?.startsWith('Gagal'));
+            return (
+              <div
+                className={`p-3 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                  isFailed
+                    ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200'
+                    : 'bg-emerald-50/50 dark:bg-emerald-950/25 border-emerald-200/70 dark:border-emerald-900/50 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {isFailed && <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />}
+                  <div>
+                    <span
+                      className={`font-semibold ${
+                        isFailed
+                          ? 'text-rose-800 dark:text-rose-300'
+                          : 'text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {settings.lastBackupStatus || 'Siap'}
+                    </span>
+                    {settings.lastBackupAt && (
+                      <span className="ml-2 text-slate-500 dark:text-slate-400">
+                        ({new Date(settings.lastBackupAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {settings.lastBackupFileUrl && (
+                    <a
+                      href={settings.lastBackupFileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+                    >
+                      <span>Buka File</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                  {settings.lastBackupFolderUrl && (
+                    <a
+                      href={settings.lastBackupFolderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-blue-700 dark:text-blue-300 hover:underline"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      <span>Buka Folder Drive</span>
+                    </a>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                {settings.lastBackupFileUrl && (
-                  <a
-                    href={settings.lastBackupFileUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
-                  >
-                    <span>Buka File</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-                {settings.lastBackupFolderUrl && (
-                  <a
-                    href={settings.lastBackupFolderUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-bold text-blue-700 dark:text-blue-300 hover:underline"
-                  >
-                    <FolderOpen className="h-3 w-3" />
-                    <span>Buka Folder Drive</span>
-                  </a>
-                )}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Panduan & Kode Apps Script Siap Pakai */}
           <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">

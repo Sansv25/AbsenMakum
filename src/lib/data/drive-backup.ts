@@ -658,7 +658,13 @@ export async function backupPiketPerShiftToDrive(
   endDate: string,
   filterMode: 'complete_only' | 'all_with_photos' = 'all_with_photos',
   customClient?: SupabaseClient | null,
-  options?: { isScheduledAuto?: boolean; autoKind?: 'daily' | 'weekly'; autoKey?: string; skipAuthCheck?: boolean }
+  options?: {
+    isScheduledAuto?: boolean;
+    autoKind?: 'daily' | 'weekly';
+    autoKey?: string;
+    skipAuthCheck?: boolean;
+    markEmptyDayDone?: boolean;
+  }
 ): Promise<{
   success: boolean;
   message?: string;
@@ -714,6 +720,23 @@ export async function backupPiketPerShiftToDrive(
   }
 
   if (items.length === 0) {
+    if (
+      options?.markEmptyDayDone &&
+      options.isScheduledAuto &&
+      options.autoKind === 'daily' &&
+      options.autoKey
+    ) {
+      await saveGoogleDriveBackupSettings(
+        { autoDailyLastBackupDate: options.autoKey },
+        supabase
+      );
+      return {
+        success: true,
+        uploadedCount: 0,
+        alreadyBackedUp: true,
+        message: `Tidak ada foto piket pada ${startDate} s/d ${endDate}; dilewati otomatis.`,
+      };
+    }
     return {
       success: false,
       error: `Tidak ada foto piket (${filterMode === 'complete_only' ? 'shift lengkap' : 'semua foto'}) pada ${startDate} s/d ${endDate}.`,

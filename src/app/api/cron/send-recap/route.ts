@@ -201,12 +201,38 @@ export async function GET(req: Request) {
       if (driveSettings.webhookUrl) {
         const currentMinutes = currentHour * 60 + wita.getMinutes();
 
-        if (
-          driveSettings.autoBackupDailyEnabled &&
-          driveSettings.autoDailyLastBackupDate !== todayWitaStr
-        ) {
-          // Jalankan backup per shift piket hari ini pada malam hari (>= 22:15 WITA setelah shift 1 & 2 selesai)
-          if (currentMinutes >= 22 * 60 + 15) {
+        if (driveSettings.autoBackupDailyEnabled) {
+          const yesterdayWitaStr = new Date(
+            Date.UTC(yyyy, wita.getMonth(), wita.getDate() - 1)
+          )
+            .toISOString()
+            .slice(0, 10);
+
+          if (
+            !driveSettings.autoDailyLastBackupDate ||
+            driveSettings.autoDailyLastBackupDate < yesterdayWitaStr
+          ) {
+            // Catch-up otomatis jika backup piket kemarin gagal atau terlewat
+            triggeredDriveBackup = true;
+            const driveCatchupRes = await backupPiketPerShiftToDrive(
+              yesterdayWitaStr,
+              yesterdayWitaStr,
+              'all_with_photos',
+              supabase,
+              {
+                isScheduledAuto: true,
+                autoKind: 'daily',
+                autoKey: yesterdayWitaStr,
+                skipAuthCheck: true,
+                markEmptyDayDone: true,
+              }
+            );
+            results.push({ type: 'drive_backup_piket_catchup', ...driveCatchupRes });
+          } else if (
+            driveSettings.autoDailyLastBackupDate !== todayWitaStr &&
+            currentMinutes >= 22 * 60 + 15
+          ) {
+            // Jalankan backup per shift piket hari ini pada malam hari (>= 22:15 WITA setelah shift 1 & 2 selesai)
             triggeredDriveBackup = true;
             const driveDailyRes = await backupPiketPerShiftToDrive(
               todayWitaStr,
