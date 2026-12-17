@@ -59,7 +59,17 @@ export async function POST(
       );
     }
 
-    const result = await notifyWaGroupTicketOutcome(supabase, ticket);
+    let escalationReason: string | null = null;
+    try {
+      const body = (await request.json().catch(() => null)) as { reason?: unknown } | null;
+      if (body && typeof body.reason === 'string' && body.reason.trim()) {
+        escalationReason = body.reason.trim().slice(0, 300);
+      }
+    } catch {}
+
+    const result = await notifyWaGroupTicketOutcome(supabase, ticket, {
+      escalationReason,
+    });
     return NextResponse.json({ ok: true, ...result });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Gagal mengirim balasan WA';

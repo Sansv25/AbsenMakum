@@ -87,6 +87,7 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('ℹ️ Tiket') ||
     trimmed.startsWith('⚠️ Format formulir') ||
     trimmed.startsWith('⚠️ *Peringatan:') ||
+    trimmed.startsWith('⚠️ *Butuh Tindakan Admin') ||
     trimmed.startsWith('⚠️ Tidak ada formulir') ||
     trimmed.startsWith('Halo *')
   );
@@ -891,7 +892,8 @@ export async function notifyWaGroupTicketOutcome(
     name?: string | null;
     status?: string | null;
     ticket_number?: string | null;
-  }
+  },
+  options?: { escalationReason?: string | null }
 ): Promise<{ notified: boolean; reason?: string; detail?: string }> {
   const ticketId = String(ticket?.id || '').trim();
   if (!ticketId) {
@@ -900,11 +902,14 @@ export async function notifyWaGroupTicketOutcome(
 
   const trimmedNumber = String(ticket.ticket_number || '').trim();
   const status = String(ticket.status || '').trim();
+  const escalationReason = String(options?.escalationReason || '').trim();
+  const isEscalationAlert = status === 'needs_admin' && escalationReason.length > 0;
   const isTerminalOrOutcome =
     status === 'ticket_issued' ||
     status === 'closed' ||
     status === 'failed' ||
-    trimmedNumber.length > 0;
+    trimmedNumber.length > 0 ||
+    isEscalationAlert;
 
   if (!isTerminalOrOutcome) {
     return { notified: false, reason: 'not_ready_for_reply' };
@@ -927,7 +932,9 @@ export async function notifyWaGroupTicketOutcome(
     return { notified: false, reason: 'not_from_wa_group' };
   }
 
-  const notifySignature = `${status}|${trimmedNumber}`;
+  const notifySignature = isEscalationAlert
+    ? `needs_admin|${simpleTextHash(escalationReason)}`
+    : `${status}|${trimmedNumber}`;
   if (sourceVal.lastNotifiedKey === notifySignature) {
     return { notified: false, reason: 'already_notified' };
   }
@@ -951,7 +958,17 @@ export async function notifyWaGroupTicketOutcome(
     const customerInfoText = trimmedNumber && !isOfficial ? getCustomerForwardCopyText(trimmedNumber) : '';
 
     let messageLines: string[];
-    if (isOfficial) {
+    if (isEscalationAlert) {
+      messageLines = [
+        '⚠️ *Butuh Tindakan Admin (Auto Tiket Dihentikan)*',
+        '',
+        `• Pelanggan: *${custName}*`,
+        `• ID Pelanggan: \`${custId}\``,
+        `• Alasan: ${escalationReason}`,
+        '',
+        'Bot berhenti agar tidak mengarang data. Silakan buka */ticketing* untuk balas atau perbaiki data secara manual.',
+      ];
+    } else if (isOfficial) {
       messageLines = [
         '✅ *Tiket Terbit / Selesai*',
         '',
