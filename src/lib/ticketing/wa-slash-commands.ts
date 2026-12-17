@@ -46,6 +46,10 @@ const COMMAND_ALIASES: Record<string, string> = {
   cari: 'cek',
   tiket: 'cek',
 
+  batal: 'batal',
+  cancel: 'batal',
+  hapus: 'batal',
+
   formulir: 'formulir',
   form: 'formulir',
   template: 'formulir',
@@ -101,42 +105,30 @@ export function parseWaSlashCommand(rawMessage: string): ParsedSlashCommand | nu
 
 function buildHelpText(): string {
   return [
-    '🤖 *DAFTAR PERINTAH BOT WA ICONNET*',
-    '_Cukup ketik perintah di grup (bisa pakai `/` atau `.`) tanpa perlu buka web:_',
+    '🤖 *PERINTAH BOT WA* _(pakai `/` atau `.`)_',
     '',
-    '🔎 *Cek Status & Hasil Tiket:*',
-    '• `/cek <ID/Nama>` — Cek status & nomor tiket pelanggan',
-    '• `/hasil` — Daftar tiket selesai & nomor tiket hari ini',
-    '• `/antrean` — Lihat tiket yang sedang dikerjakan & menunggu',
-    '• `/bot` — Cek apakah bot piket sedang aktif/online',
-    '• `/rekap` — Statistik ringkas tiket hari ini',
-    '• `/butuhadmin` — Daftar tiket yang perlu pengecekan petugas',
+    '🔎 *Cek & Kelola Tiket:*',
+    '• `/cek <ID/Nama>` — Status & no. tiket pelanggan',
+    '• `/hasil` — Daftar tiket selesai hari ini',
+    '• `/antrean` — Antrean & tiket sedang diproses',
+    '• `/batal <ID>` — Batalkan formulir di antrean',
+    '• `/bot` • `/rekap` • `/butuhadmin`',
     '',
-    '📝 *Template Formulir (Siap Salin):*',
-    '• `/formulir` — Panduan & daftar template formulir',
-    '• `/formgangguan` — Template laporan *Gangguan*',
-    '• `/formpw` — Template *Ganti Password / Nama WiFi* (8–12 karakter)',
-    '• `/formfdb` — Template *Fix Billing (FDB)*',
-    '',
-    '🗓️ *Info Piket & Konfirmasi:*',
-    '• `/piket` — Jadwal petugas piket hari ini (WITA)',
-    '• `/lanjut` — Tetap proses bila pelanggan punya riwayat < 7 hari',
+    '📝 *Template & Piket:*',
+    '• `/formulir` • `/formgangguan` • `/formpw` • `/formfdb`',
+    '• `/piket` — Jadwal piket hari ini',
+    '• `/lanjut` — Tetap proses bila < 7 hari',
   ].join('\n');
 }
 
 function buildFormulirMenuText(): string {
   return [
-    '📋 *PANDUAN & TEMPLATE FORMULIR AUTO-TIKET*',
+    '📋 *TEMPLATE FORMULIR*',
+    '• `/formgangguan` — Gangguan (LOS / putus / lemot)',
+    '• `/formpw` — Ganti Password / WiFi *(8–12 karakter)*',
+    '• `/formfdb` — Fix Billing (LUNAS)',
     '',
-    'Pilih format sesuai kebutuhan (ketik perintah di bawah untuk menyalin template):',
-    '1️⃣ `/formgangguan` — Laporan gangguan jaringan (LOS / putus / lemot)',
-    '2️⃣ `/formpw` — Ganti Password / Nama WiFi *(password wajib 8–12 karakter)*',
-    '3️⃣ `/formfdb` — Fix Billing / sinkronisasi pembayaran LUNAS',
-    '',
-    '💡 *Tips Penggunaan:*',
-    '• Kirim formulir sebagai *pesan teks* (tanpa gambar jika masih Fonnte Free).',
-    '• Format bebas/tidak rapi yang berisi ID Pelanggan & keluhan tetap otomatis diteruskan mentah ke CS `@iconnet.here` (tambahkan `#raw` jika ingin memaksa teks mentah).',
-    '• Jika pelanggan punya tiket < 7 hari terakhir, balas `/lanjut` untuk tetap memproses.',
+    '_Kirim teks saja (atau tambah `#raw` untuk format bebas). Balas `/lanjut` jika diminta konfirmasi < 7 hari._',
   ].join('\n');
 }
 
@@ -204,12 +196,12 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
   ] = await Promise.all([
     supabase
       .from('bot_workers')
-      .select('bot_id, ig_user_id, ig_username, user_email, hostname, active_ticket_id, status, last_heartbeat')
+      .select('bot_id, ig_user_id, ig_username, active_ticket_id, status, last_heartbeat')
       .order('last_heartbeat', { ascending: false }),
     supabase
       .from('ticketing_settings')
       .select('key, value, updated_at')
-      .in('key', ['bot_runner_heartbeat', 'auto_queue_enabled', 'ai_monitoring_enabled']),
+      .eq('key', 'bot_runner_heartbeat'),
     supabase
       .from('tickets')
       .select('id, name, customer_id, status, runner_id')
@@ -225,11 +217,6 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
   }>;
   const ticketById = new Map(activeTickets.map((t) => [t.id, t]));
 
-  const autoQueueRow = settingsRows?.find((r) => r.key === 'auto_queue_enabled');
-  const monitoringRow = settingsRows?.find((r) => r.key === 'ai_monitoring_enabled');
-  const autoQueueOn = autoQueueRow ? autoQueueRow.value !== false : true;
-  const monitoringOn = monitoringRow ? Boolean(monitoringRow.value) : false;
-
   const queuedCount = activeTickets.filter((t) => t.status === 'queued').length;
   const inConvCount = activeTickets.filter((t) => t.status === 'in_conversation').length;
   const needsAdminCount = activeTickets.filter((t) => t.status === 'needs_admin').length;
@@ -238,46 +225,38 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
     ? (workerRows as Array<{
         bot_id: string;
         ig_username?: string | null;
-        hostname?: string | null;
         active_ticket_id?: string | null;
         status?: string | null;
         last_heartbeat: string;
       }>).map((w) => {
         const diffMs = nowMs - new Date(w.last_heartbeat).getTime();
-        const secondsAgo = Math.max(0, Math.floor(diffMs / 1000));
         const isOnline = w.status === 'online' && diffMs < 45_000;
-        return { ...w, secondsAgo, isOnline };
+        return { ...w, isOnline };
       })
     : [];
 
   const onlineWorkers = workers.filter((w) => w.isOnline);
-  const offlineWorkers = workers.filter((w) => !w.isOnline);
 
-  const lines: string[] = [
-    '🤖 *STATUS BOT AUTO-TIKET ICONNET*',
-    `• Bot Aktif: *${onlineWorkers.length}* online` +
-      (workers.length > 0 ? ` (dari ${workers.length} akun terdaftar)` : ''),
-    `• Auto Antrean: *${autoQueueOn ? 'AKTIF' : 'NONAKTIF'}* | Mode Monitoring: *${monitoringOn ? 'ON' : 'OFF'}*`,
-    `• Tiket: *${inConvCount}* dikerjakan • *${queuedCount}* antrean • *${needsAdminCount}* butuh admin`,
-  ];
+  const lines: string[] = [];
 
   if (onlineWorkers.length > 0) {
-    lines.push('', '*Bot yang Sedang Online:*');
+    lines.push(
+      `🟢 *${onlineWorkers.length} Bot Aktif* • Antrean: *${queuedCount}* • Dikerjakan: *${inConvCount}*` +
+        (needsAdminCount > 0 ? ` • Butuh Admin: *${needsAdminCount}*` : '')
+    );
     onlineWorkers.forEach((w, idx) => {
       const igLabel = w.ig_username ? `@${w.ig_username}` : w.bot_id;
-      const hostLabel = w.hostname ? ` (${w.hostname})` : '';
       const workingTicket = w.active_ticket_id ? ticketById.get(w.active_ticket_id) : null;
       const taskLabel = workingTicket
         ? `Garap: *${workingTicket.name}* (\`${workingTicket.customer_id}\`)`
-        : 'Standby / Siap antrean';
-      lines.push(`${idx + 1}. 🟢 *${igLabel}*${hostLabel} — ${taskLabel} _(${w.secondsAgo}d lalu)_`);
+        : 'Standby';
+      lines.push(`${idx + 1}. *${igLabel}* — ${taskLabel}`);
     });
   } else {
     // Fallback heartbeat lama jika bot_workers belum terisi
     const hbRow = settingsRows?.find((r) => r.key === 'bot_runner_heartbeat');
     const hbVal = (hbRow?.value && typeof hbRow.value === 'object' ? hbRow.value : null) as {
       online?: boolean;
-      hostname?: string;
       ig_username?: string;
       timestamp?: string;
     } | null;
@@ -286,24 +265,14 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
       : null;
     if (hbVal?.online && hbAge !== null && hbAge < 45) {
       lines.push(
-        '',
-        `🟢 1 Bot Legacy Online: *${hbVal.ig_username ? `@${hbVal.ig_username}` : 'Bot Piket'}* (${hbVal.hostname || 'PC Lokal'}) _(${hbAge}d lalu)_`
+        `🟢 *1 Bot Aktif* (${hbVal.ig_username ? `@${hbVal.ig_username}` : 'Bot Piket'}) • Antrean: *${queuedCount}*`
       );
     } else {
       lines.push(
-        '',
-        '🔴 *Belum ada bot piket yang aktif saat ini.*',
-        '_Formulir yang dikirim tetap tersimpan di antrean. Mohon menunggu hingga bot piket aktif ya 🙏_'
+        `🔴 *Bot Sedang Offline*${queuedCount > 0 ? ` • Antrean: *${queuedCount}*` : ''}`,
+        'Tiket masuk tetap tersimpan di antrean. Mohon menunggu hingga bot piket aktif ya 🙏'
       );
     }
-  }
-
-  if (offlineWorkers.length > 0 && onlineWorkers.length > 0) {
-    const offList = offlineWorkers
-      .slice(0, 4)
-      .map((w) => (w.ig_username ? `@${w.ig_username}` : w.bot_id))
-      .join(', ');
-    lines.push('', `⚪ Offline (${offlineWorkers.length}): ${offList}`);
   }
 
   return lines.join('\n');
@@ -565,6 +534,66 @@ async function handlePiketTodayCommand(
   return lines.join('\n');
 }
 
+async function handleBatalAntreanCommand(supabase: SupabaseClient, query: string): Promise<string> {
+  const cleanId = query.replace(/\D+/g, '').trim();
+  if (!cleanId) {
+    return 'ℹ️ Format: `/batal <ID Pelanggan>` (contoh: `/batal 151000941218`)';
+  }
+
+  const { data: candidates } = await supabase
+    .from('tickets')
+    .select('id, name, customer_id, status')
+    .eq('customer_id', cleanId)
+    .in('status', ['queued', 'in_conversation', 'needs_admin'])
+    .order('created_at', { ascending: false })
+    .limit(3);
+
+  const list = (candidates || []) as Array<{
+    id: string;
+    name?: string | null;
+    customer_id?: string | null;
+    status: TicketStatus;
+  }>;
+
+  const queuedTicket = list.find((t) => t.status === 'queued');
+  if (!queuedTicket) {
+    if (list.length > 0) {
+      return `ℹ️ Tiket \`${cleanId}\` sudah berstatus *${getStatusLabel(list[0].status)}* dan tidak bisa dibatalkan lewat WA.`;
+    }
+    return `🔎 Tidak ada tiket di *Antrean* untuk ID \`${cleanId}\`.`;
+  }
+
+  const { error: delErr } = await supabase
+    .from('tickets')
+    .delete()
+    .eq('id', queuedTicket.id)
+    .eq('status', 'queued');
+
+  if (delErr) {
+    return `❌ Gagal membatalkan tiket \`${cleanId}\`: ${delErr.message}`;
+  }
+
+  try {
+    const { data: queueSetting } = await supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', 'queue_order')
+      .maybeSingle();
+    if (Array.isArray(queueSetting?.value)) {
+      const nextOrder = (queueSetting.value as string[]).filter((id) => id !== queuedTicket.id);
+      await supabase.from('ticketing_settings').upsert({
+        key: 'queue_order',
+        value: nextOrder,
+        updated_at: new Date().toISOString(),
+      });
+    }
+  } catch {
+    // Abaikan jika gagal sinkronkan queue_order
+  }
+
+  return `🗑️ *Dibatalkan:* ${queuedTicket.name || '-'} (\`${cleanId}\`) dihapus dari antrean.`;
+}
+
 export async function tryHandleWaSlashCommand(params: {
   supabase: SupabaseClient;
   fonnteToken: string;
@@ -619,6 +648,9 @@ export async function tryHandleWaSlashCommand(params: {
       break;
     case 'cek':
       responseText = await handleCekTiketCommand(params.supabase, parsed.args);
+      break;
+    case 'batal':
+      responseText = await handleBatalAntreanCommand(params.supabase, parsed.args);
       break;
     case 'piket':
       responseText = await handlePiketTodayCommand(params.supabase, params.settings);

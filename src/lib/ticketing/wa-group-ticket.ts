@@ -84,15 +84,21 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('⏳ *Tiket') ||
     trimmed.startsWith('⏳ *Diterima') ||
     trimmed.startsWith('⏳ *Sedang') ||
+    trimmed.startsWith('⏳ *Diproses') ||
     trimmed.startsWith('🔴 *') ||
+    trimmed.startsWith('🟢 *') ||
     trimmed.startsWith('⏸️ *Tiket') ||
     trimmed.startsWith('✅ *Tiket') ||
-    trimmed.startsWith('❌ *Tiket') ||
-    trimmed.startsWith('❌ *Tidak Bisa') ||
+    trimmed.startsWith('✅ *Selesai') ||
+    trimmed.startsWith('❌ *') ||
+    trimmed.startsWith('🗑️ *Dibatalkan') ||
     trimmed.startsWith('📝 *Update') ||
     trimmed.startsWith('ℹ️ Tiket') ||
+    trimmed.startsWith('ℹ️ Sudah ada') ||
+    trimmed.startsWith('ℹ️ Format:') ||
     trimmed.startsWith('⚠️ Format formulir') ||
     trimmed.startsWith('⚠️ *Peringatan:') ||
+    trimmed.startsWith('⚠️ *Pernah dibuat') ||
     trimmed.startsWith('⚠️ *Butuh Tindakan Admin') ||
     trimmed.startsWith('⚠️ *Perlu Pengecekan') ||
     trimmed.startsWith('⚠️ *DAFTAR TIKET') ||
@@ -589,7 +595,7 @@ export async function processWaGroupTicketWebhook(params: {
 
     if (parsedResult.kind === 'incomplete') {
       if (params.fonnteToken) {
-        const reply = `⚠️ Format formulir belum lengkap. Bagian yang belum terbaca: *${parsedResult.missingFields.join(', ')}*.\n\nPastikan pesan memuat minimal *ID Pelanggan*, *Nama Pelanggan*, dan *Keluhan* agar bisa masuk antrean Auto Tiket.`;
+        const reply = `⚠️ *Data belum lengkap:* ${parsedResult.missingFields.join(', ')} belum terbaca.`;
         const sendRes = await sendFonnteWhatsApp({
           token: params.fonnteToken,
           target: params.groupJid,
@@ -610,11 +616,7 @@ export async function processWaGroupTicketWebhook(params: {
 
     if (parsedResult.kind === 'invalid_data') {
       if (params.fonnteToken) {
-        const identityLine =
-          parsedResult.customerName || parsedResult.customerId
-            ? `• Pelanggan: *${parsedResult.customerName || '-'}*${parsedResult.customerId ? ` (\`${parsedResult.customerId}\`)` : ''}\n`
-            : '';
-        const reply = `❌ *Tidak Bisa Diproses (Tiket Tidak Dimasukkan)*\n\n${identityLine}• Alasan: ${parsedResult.reason}\n\nSilakan ubah password sesuai ketentuan (8–12 karakter, maksimal 12 karakter) lalu kirim ulang formulirnya.`;
+        const reply = `❌ *Tidak Bisa Diproses* — ${parsedResult.reason}\nSilakan perbaiki lalu kirim ulang formulirnya.`;
         const sendRes = await sendFonnteWhatsApp({
           token: params.fonnteToken,
           target: params.groupJid,
@@ -679,7 +681,7 @@ export async function processWaGroupTicketWebhook(params: {
         const sendRes = await sendFonnteWhatsApp({
           token: params.fonnteToken,
           target: params.groupJid,
-          message: `ℹ️ Tiket untuk *${activeExisting.name || payload.name}* (ID: \`${payload.customer_id}\`) sudah ada di antrean/proses (*${statusLabel}*). Tidak dibuat ganda.`,
+          message: `ℹ️ Sudah ada di antrean/proses (*${statusLabel}*), tidak dibuat ganda.`,
           inboxid: params.inboxId,
         });
         return {
@@ -738,17 +740,11 @@ export async function processWaGroupTicketWebhook(params: {
         const latest = recentWithin7Days[0];
         const latestDate = latest.created_at ? formatWitaShort(latest.created_at) : '-';
         const latestStatus = getReadableTicketStatus(latest.status);
-        const ticketNoLine = latest.ticket_number ? `\n• No. Tiket: \`${latest.ticket_number}\`` : '';
+        const ticketInfo = latest.ticket_number ? `, Output: \`${latest.ticket_number}\`` : '';
 
         const warningMsg = [
-          '⚠️ *Peringatan: ID Pelanggan Sudah Pernah Dibuat (< 7 Hari)*',
-          '',
-          `• Pelanggan: *${payload.name}*`,
-          `• ID Pelanggan: \`${payload.customer_id}\``,
-          `• Terakhir Dibuat: *${latestDate}* (${latestStatus})${ticketNoLine}`,
-          '',
-          'Tiket *belum* dimasukkan ke antrean.',
-          `Jika tetap ingin dibuatkan tiket baru, balas: *lanjut* atau *lanjut ${payload.customer_id}*`,
+          `⚠️ *Pernah dibuat ${latestDate}* (${latestStatus}${ticketInfo}).`,
+          'Balas *lanjut* jika tetap ingin dibuatkan tiket baru.',
         ].join('\n');
 
         const sendRes = await sendFonnteWhatsApp({
@@ -927,9 +923,7 @@ export async function processWaGroupTicketWebhook(params: {
             'Formulir sudah masuk ke daftar antrean. Mohon menunggu hingga giliran diproses ya 🙏',
           ].join('\n')
         : [
-            '⏳ *Sedang Dikerjakan (Auto Tiket)*',
-            '',
-            `Formulir sudah masuk antrean dan segera diproses (${botStatus.onlineCount} bot aktif).${hasImageAttached ? '\n📎 Foto lampiran ikut tersimpan.' : ''}`,
+            `⏳ *Sedang diproses Auto Tiket...*${hasImageAttached ? ' (📎 foto tersimpan)' : ''}`,
           ].join('\n');
 
       const sendRes = await sendFonnteWhatsApp({
@@ -1086,51 +1080,37 @@ export async function notifyWaGroupTicketOutcome(
 
     let messageLines: string[];
     if (isEscalationAlert) {
+      const compactReason =
+        escalationReason.length > 140
+          ? `${escalationReason.slice(0, 137)}...`
+          : escalationReason;
       messageLines = [
-        '⚠️ *Perlu Pengecekan Petugas / Admin*',
-        '',
-        `• Pelanggan: *${custName}*`,
-        `• ID Pelanggan: \`${custId}\``,
-        `• Catatan: ${escalationReason}`,
-        '',
-        'Auto-balas dijeda sementara agar tidak terjadi kesalahan data. *Mohon menunggu* tindak lanjut dari petugas piket ya 🙏',
+        `⚠️ *Perlu Pengecekan Petugas* — *${custName}* (\`${custId}\`)`,
+        compactReason,
+        'Mohon menunggu tindak lanjut dari petugas piket ya 🙏',
       ];
     } else if (isOfficial) {
       messageLines = [
-        '✅ *Tiket Terbit / Selesai*',
-        '',
-        `• Pelanggan: *${custName}*`,
-        `• ID Pelanggan: \`${custId}\``,
-        `• No. Tiket: *${trimmedNumber}*`,
+        `✅ *Tiket Terbit:* *${trimmedNumber}*`,
+        `${custName} (\`${custId}\`)`,
       ];
     } else if (status === 'closed' || status === 'ticket_issued') {
+      const summaryLabel = trimmedNumber || 'Selesai / Ditutup';
       messageLines = [
-        '✅ *Tiket Selesai / Ditutup*',
-        '',
-        `• Pelanggan: *${custName}*`,
-        `• ID Pelanggan: \`${custId}\``,
-        trimmedNumber
-          ? `• Output / Keterangan: *${trimmedNumber}*`
-          : '• Status: *Selesai / Ditutup*',
-        ...(customerInfoText && customerInfoText !== trimmedNumber ? ['', `_${customerInfoText}_`] : []),
+        `✅ *Selesai:* *${summaryLabel}*`,
+        `${custName} (\`${custId}\`)`,
+        ...(customerInfoText && customerInfoText !== trimmedNumber ? [`_${customerInfoText}_`] : []),
       ];
     } else if (status === 'failed') {
       messageLines = [
-        '❌ *Tiket Gagal / Dibatalkan*',
-        '',
-        `• Pelanggan: *${custName}*`,
-        `• ID Pelanggan: \`${custId}\``,
-        ...(trimmedNumber ? [`• Keterangan: ${trimmedNumber}`] : []),
+        `❌ *Tiket Gagal* — ${custName} (\`${custId}\`)`,
+        ...(trimmedNumber ? [trimmedNumber] : []),
       ];
     } else {
       messageLines = [
-        '📝 *Update Tiket*',
-        '',
-        `• Pelanggan: *${custName}*`,
-        `• ID Pelanggan: \`${custId}\``,
-        `• Output / No. Tiket: *${trimmedNumber}*`,
-        `• Status: ${getReadableTicketStatus(status)}`,
-        ...(customerInfoText && customerInfoText !== trimmedNumber ? ['', `_${customerInfoText}_`] : []),
+        `📝 *Update (${getReadableTicketStatus(status)}):* *${trimmedNumber}*`,
+        `${custName} (\`${custId}\`)`,
+        ...(customerInfoText && customerInfoText !== trimmedNumber ? [`_${customerInfoText}_`] : []),
       ];
     }
 
