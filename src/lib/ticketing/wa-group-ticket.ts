@@ -14,6 +14,7 @@ import { claimScheduledLock, releaseScheduledLock } from '@/lib/data/recap-lock'
 export type WaGroupParseResult =
   | { kind: 'ignored'; reason: string }
   | { kind: 'incomplete'; missingFields: string[] }
+  | { kind: 'invalid_data'; reason: string; customerName?: string; customerId?: string }
   | {
       kind: 'valid';
       category: TicketCategory;
@@ -83,6 +84,7 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('⏳ *Tiket') ||
     trimmed.startsWith('✅ *Tiket') ||
     trimmed.startsWith('❌ *Tiket') ||
+    trimmed.startsWith('❌ *Tidak Bisa') ||
     trimmed.startsWith('📝 *Update') ||
     trimmed.startsWith('ℹ️ Tiket') ||
     trimmed.startsWith('⚠️ Format formulir') ||
@@ -211,12 +213,14 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     /(?:(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru)\s*[:=-]\s*([^\n]+)/i
   );
   const userNewMatch = normalizedText.match(/(?:username|ssid|nama\s*wi-?fi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
-  const passNewMatch = normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
+  const passNewMatch =
+    normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i) ||
+    normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)\s*baru\s+([^\s\n]+)/i);
 
   const newEmail = emailNewMatch?.[1]?.trim() || '';
   const newPhone = phoneNewMatch?.[1]?.trim() || '';
-  const newUsername = userNewMatch?.[1]?.trim() || '';
-  const newPassword = passNewMatch?.[1]?.trim() || '';
+  const newUsername = (userNewMatch?.[1] || '').replace(/\s*(?:#lanjut|#gas|#paksa|#raw|#mentah)\b/gi, '').trim();
+  const newPassword = (passNewMatch?.[1] || '').replace(/\s*(?:#lanjut|#gas|#paksa|#raw|#mentah)\b/gi, '').trim();
 
   const hasBillingData = Boolean(
     parsedBilling.invoice_number ||
@@ -238,6 +242,25 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     category = 'fix_billing';
   } else if (hasUbahData) {
     category = 'ubah_data';
+  }
+
+  if (category === 'ubah_data' && newPassword) {
+    if (newPassword.length > 12) {
+      return {
+        kind: 'invalid_data',
+        customerName: cleanName || undefined,
+        customerId: cleanCustomerId || undefined,
+        reason: `Password WiFi baru (\`${newPassword}\`) terdiri dari *${newPassword.length} karakter*. Aturan ICONNET hanya menerima kata sandi *maksimal 12 karakter* (8–12 karakter).`,
+      };
+    }
+    if (newPassword.length < 8) {
+      return {
+        kind: 'invalid_data',
+        customerName: cleanName || undefined,
+        customerId: cleanCustomerId || undefined,
+        reason: `Password WiFi baru (\`${newPassword}\`) hanya *${newPassword.length} karakter*. Aturan ICONNET mewajibkan kata sandi *minimal 8 karakter & maksimal 12 karakter*.`,
+      };
+    }
   }
 
   let complaint = cleanComplaintText(parsed.complaint || '');
@@ -545,6 +568,31 @@ export async function processWaGroupTicketWebhook(params: {
         };
       }
       return { ok: true, group: true, handled: false, reason: 'incomplete_form' };
+    }
+
+    if (parsedResult.kind === 'invalid_data') {
+      if (params.fonnteToken) {
+        const identityLine =
+          parsedResult.customerName || parsedResult.customerId
+            ? `• Pelanggan: *${parsedResult.customerName || '-'}*${parsedResult.customerId ? ` (\`${parsedResult.customerId}\`)` : ''}\n`
+            : '';
+        const reply = `❌ *Tidak Bisa Diproses (Tiket Tidak Dimasukkan)*\n\n${identityLine}• Alasan: ${parsedResult.reason}\n\nSilakan ubah password sesuai ketentuan (8–12 karakter, maksimal 12 karakter) lalu kirim ulang formulirnya.`;
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: reply,
+          inboxid: params.inboxId,
+        });
+        return {
+          ok: true,
+          group: true,
+          handled: false,
+          reason: 'invalid_password_length',
+          replied: sendRes.ok,
+          detail: sendRes.detail,
+        };
+      }
+      return { ok: true, group: true, handled: false, reason: 'invalid_password_length' };
     }
 
     payload = parsedResult.payload;

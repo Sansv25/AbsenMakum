@@ -436,6 +436,11 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
         if (!hasChangeDetail) {
           errors.change_fields =
             'Isi minimal salah satu data baru (Username/Password, Email baru, No. Telepon baru, atau Catatan perubahan).';
+        } else if (changeOptions.includes('password') && formData.new_password.trim()) {
+          const pwLen = formData.new_password.trim().length;
+          if (pwLen > 12 || pwLen < 8) {
+            errors.change_fields = `Password WiFi baru (${pwLen} karakter) tidak sesuai aturan ICONNET: wajib minimal 8 karakter dan maksimal 12 karakter.`;
+          }
         }
       }
 
