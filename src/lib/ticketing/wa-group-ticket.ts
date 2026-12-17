@@ -126,6 +126,15 @@ function hasInlineBypassFlag(rawMessage: string): boolean {
   return /(?:^|\s)(?:#lanjut|#gas|#paksa|tetap\s+buat)\b/i.test(rawMessage);
 }
 
+function stripInlineControlTags(rawMessage: string): string {
+  return rawMessage
+    .split('\n')
+    .map((line) => line.replace(/\s*(?:#lanjut|#gas|#paksa|#raw|#mentah)\b/gi, '').trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function formatWitaShort(isoStr: string): string {
   try {
     const dt = new Date(isoStr);
@@ -163,21 +172,34 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
   const parsedBilling = parseBillingBlock(normalizedText);
 
   const hasExplicitFormLabels =
-    /(?:^|\n)\s*(?:id\s*pelanggan|customer\s*id|id\s*pln|no(?:mor)?\s*meter|nama\s*pelanggan|kantor\s*perwakilan|keluhan|kendala)\b/i.test(
+    /(?:^|\n)\s*(?:id\s*pelanggan|customer\s*id|id\s*pln|no(?:mor)?\s*meter|nama\s*pelanggan|kantor\s*perwakilan|keluhan|kendala|deskripsi\s*keluhan)\b/i.test(
       normalizedText
     );
-  const cleanCustomerId = (parsed.customer_id || '').replace(/\s+/g, '').trim();
+  const rawParsedId = (parsed.customer_id || '').replace(/\s+/g, '').trim();
+  const parsedIdDigitsMatch = rawParsedId.match(/\d{8,16}/);
+  const fallbackBodyDigitsMatch = normalizedText.match(/(?:^|[^+\d])((?!08|628)\d{10,14})(?:[^\d]|$)/);
+
+  const cleanCustomerId = /^\d{8,16}$/.test(rawParsedId)
+    ? rawParsedId
+    : parsedIdDigitsMatch?.[0] || fallbackBodyDigitsMatch?.[1] || '';
+  const hadDirtyCustomerId = Boolean(rawParsedId && !/^\d{8,16}$/.test(rawParsedId));
   const hasDigitCustomerId = /^\d{8,16}$/.test(cleanCustomerId);
+
+  const fallbackNameMatch = normalizedText.match(/(?:^|\n)\s*nama[^:\n]*[:=-]\s*([^\n]+)/i);
+  const cleanName = parsed.name.trim() || fallbackNameMatch?.[1]?.trim() || '';
+
+  const hasSubstantialBody = normalizedText.replace(cleanCustomerId, '').trim().length >= 4;
   const hasIdentitySignals = Boolean(
-    parsed.name.trim() ||
+    cleanName ||
       parsed.pln_id.trim() ||
       parsed.phone.trim() ||
       parsed.address.trim() ||
       parsed.regional.trim() ||
-      parsed.office.trim()
+      parsed.office.trim() ||
+      hasSubstantialBody
   );
 
-  // Bukan formulir jika tidak ada label formulir dan tidak punya kombinasi ID Pelanggan + data identitas
+  // Bukan formulir jika tidak ada label formulir dan tidak punya kombinasi ID Pelanggan + keterangan
   if (!hasExplicitFormLabels && !(hasDigitCustomerId && hasIdentitySignals)) {
     return { kind: 'ignored', reason: 'not_a_form' };
   }
@@ -249,9 +271,45 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     complaint = lines.join('\n');
   }
 
+  const unparsedKvLines = (parsed.complaint || '')
+    .split('\n')
+    .filter((l) => /^[A-Za-z0-9/.\s]{2,35}\s*[:=]\s*\S+/.test(l.trim())).length;
+  const hasTemplateNoise =
+    /(?:halo\s+kak|untuk\s+sementara\s+bisa\s+mengisi|tim\s+pelayanan\s+aduan|lampirkan\s+foto\s+perangkat|myicon\+|deskripsi\s+keluhan|#raw\b|#mentah\b)/i.test(
+      normalizedText
+    );
+  const rawFallbackText = stripInlineControlTags(trimmed);
+  const isMessyRaw =
+    category === 'gangguan' &&
+    Boolean(
+      hadDirtyCustomerId ||
+        hasTemplateNoise ||
+        unparsedKvLines >= 1 ||
+        (hasDigitCustomerId && (!parsed.name.trim() || !complaint))
+    );
+
+  if (isMessyRaw && hasDigitCustomerId && rawFallbackText) {
+    return {
+      kind: 'valid',
+      category: 'gangguan',
+      payload: {
+        customer_id: cleanCustomerId,
+        pln_id: parsed.pln_id.trim(),
+        phone: parsed.phone.trim(),
+        alt_phone: parsed.alt_phone.trim(),
+        name: cleanName || 'Pelanggan WA',
+        address: parsed.address.trim(),
+        email: parsed.email.trim(),
+        regional: parsed.regional.trim(),
+        office: parsed.office.trim(),
+        complaint: `[RAW_WA_TEXT]\n${rawFallbackText}`,
+      },
+    };
+  }
+
   const missingFields: string[] = [];
   if (!cleanCustomerId) missingFields.push('ID Pelanggan');
-  if (!parsed.name.trim()) missingFields.push('Nama Pelanggan');
+  if (!cleanName) missingFields.push('Nama Pelanggan');
   if (!complaint) missingFields.push('Keluhan / Keterangan');
 
   if (missingFields.length > 0) {
@@ -266,7 +324,7 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
       pln_id: parsed.pln_id.trim(),
       phone: parsed.phone.trim(),
       alt_phone: parsed.alt_phone.trim(),
-      name: parsed.name.trim(),
+      name: cleanName,
       address: parsed.address.trim(),
       email: parsed.email.trim(),
       regional: parsed.regional.trim(),
@@ -774,10 +832,12 @@ export async function processWaGroupTicketWebhook(params: {
           : category === 'ubah_data'
           ? 'Ubah Data'
           : 'Gangguan';
+      const isRawPassthrough = payload.complaint.startsWith('[RAW_WA_TEXT]');
       const firstComplaintLine =
         payload.complaint
+          .replace(/^\[RAW_WA_TEXT\]\s*\n?/i, '')
           .split('\n')
-          .find((l) => !l.startsWith('[KATEGORI'))
+          .find((l) => l.trim() && !l.startsWith('[KATEGORI'))
           ?.trim() || payload.complaint;
       const shortComplaint =
         firstComplaintLine.length > 140
@@ -790,7 +850,9 @@ export async function processWaGroupTicketWebhook(params: {
         `• Pelanggan: *${payload.name}*`,
         `• ID Pelanggan: \`${payload.customer_id}\``,
         `• Kategori: ${categoryLabel}`,
-        `• Keluhan: ${shortComplaint}`,
+        ...(isRawPassthrough
+          ? ['• Format: Teks mentah langsung diteruskan ke CS `@iconnet.here`']
+          : [`• Keluhan: ${shortComplaint}`]),
         ...(hasImageAttached ? ['• Foto Lampiran: Tersimpan ke tiket'] : []),
         '',
         'Formulir sudah masuk ke antrean *Auto Tiket* dan sedang dikerjakan oleh bot.',
