@@ -82,6 +82,8 @@ function isBotOwnReply(rawMessage: string): boolean {
   const trimmed = rawMessage.trim();
   return (
     trimmed.startsWith('⏳ *Tiket') ||
+    trimmed.startsWith('⏳ *Diterima') ||
+    trimmed.startsWith('⏳ *Sedang') ||
     trimmed.startsWith('🔴 *') ||
     trimmed.startsWith('⏸️ *Tiket') ||
     trimmed.startsWith('✅ *Tiket') ||
@@ -911,50 +913,24 @@ export async function processWaGroupTicketWebhook(params: {
     let replyOk = false;
     let replyDetail = '';
     if (params.fonnteToken) {
-      const categoryLabel =
-        category === 'fix_billing'
-          ? 'Fix Billing'
-          : category === 'ubah_data'
-          ? 'Ubah Data'
-          : 'Gangguan';
-      const isRawPassthrough = payload.complaint.startsWith('[RAW_WA_TEXT]');
-      const firstComplaintLine =
-        payload.complaint
-          .replace(/^\[RAW_WA_TEXT\]\s*\n?/i, '')
-          .split('\n')
-          .find((l) => l.trim() && !l.startsWith('[KATEGORI'))
-          ?.trim() || payload.complaint;
-      const shortComplaint =
-        firstComplaintLine.length > 140
-          ? `${firstComplaintLine.slice(0, 137)}...`
-          : firstComplaintLine;
-
       const botStatus = await getActiveBotAvailability(params.supabase);
-      const replyHeader = !botStatus.hasBotOnline
-        ? '⏳ *Tiket Diterima (Bot Sedang Offline)*'
+      const replyMessage = !botStatus.hasBotOnline
+        ? [
+            '⏳ *Diterima (Bot Offline)*',
+            '',
+            'Saat ini belum ada bot piket yang aktif, sehingga formulir masuk ke daftar antrean terlebih dahulu. Mohon menunggu, laporan akan segera diproses saat bot piket aktif ya 🙏',
+          ].join('\n')
         : !botStatus.autoQueueEnabled
-        ? '⏳ *Tiket Masuk Antrean*'
-        : '⏳ *Tiket Sedang Dikerjakan (Auto Tiket)*';
-      const replyFooter = !botStatus.hasBotOnline
-        ? 'Saat ini belum ada bot piket yang aktif, sehingga formulir masuk ke daftar antrean terlebih dahulu. *Mohon menunggu*, laporan akan segera diproses saat bot piket aktif ya 🙏'
-        : !botStatus.autoQueueEnabled
-        ? 'Formulir sudah disimpan ke daftar antrean. *Mohon menunggu* hingga giliran diproses oleh petugas piket ya 🙏'
-        : `Formulir sudah masuk ke antrean *Auto Tiket* dan segera diproses (${botStatus.onlineCount} bot aktif).`;
-
-      const replyMessage = [
-        replyHeader,
-        '',
-        `• Pelanggan: *${payload.name}*`,
-        `• ID Pelanggan: \`${payload.customer_id}\``,
-        `• Kategori: ${categoryLabel}`,
-        `• Status Bot: ${botStatus.hasBotOnline ? `🟢 *${botStatus.onlineCount} Bot Aktif*` : '🔴 *Sedang Offline*'}`,
-        ...(isRawPassthrough
-          ? ['• Format: Teks mentah langsung diteruskan ke CS `@iconnet.here`']
-          : [`• Keluhan: ${shortComplaint}`]),
-        ...(hasImageAttached ? ['• Foto Lampiran: Tersimpan ke tiket'] : []),
-        '',
-        replyFooter,
-      ].join('\n');
+        ? [
+            '⏳ *Diterima (Antrean)*',
+            '',
+            'Formulir sudah masuk ke daftar antrean. Mohon menunggu hingga giliran diproses ya 🙏',
+          ].join('\n')
+        : [
+            '⏳ *Sedang Dikerjakan (Auto Tiket)*',
+            '',
+            `Formulir sudah masuk antrean dan segera diproses (${botStatus.onlineCount} bot aktif).${hasImageAttached ? '\n📎 Foto lampiran ikut tersimpan.' : ''}`,
+          ].join('\n');
 
       const sendRes = await sendFonnteWhatsApp({
         token: params.fonnteToken,
