@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
 
 export async function POST(
   _request: NextRequest,
@@ -14,16 +15,22 @@ export async function POST(
 
     const supabase = await createClient();
 
-    const { error: updateError } = await supabase
+    const { data: updatedTicket, error: updateError } = await supabase
       .from('tickets')
       .update({
         status: 'closed',
         updated_at: new Date().toISOString(),
       })
-      .eq('id', ticketId);
+      .eq('id', ticketId)
+      .select('id, customer_id, name, status, ticket_number')
+      .maybeSingle();
 
     if (updateError) {
       throw new Error(updateError.message);
+    }
+
+    if (updatedTicket) {
+      await notifyWaGroupTicketOutcome(supabase, updatedTicket).catch(() => null);
     }
 
     return NextResponse.json({

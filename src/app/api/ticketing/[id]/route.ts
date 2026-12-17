@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { getWaGroupTicketSourceKey, notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
 
 export async function PATCH(
   request: NextRequest,
@@ -90,6 +91,10 @@ export async function PATCH(
       throw new Error(updateError.message);
     }
 
+    if (updatedTicket && ('status' in body || 'ticket_number' in body)) {
+      await notifyWaGroupTicketOutcome(supabase, updatedTicket).catch(() => null);
+    }
+
     return NextResponse.json({
       success: true,
       message: 'Data tiket berhasil diperbarui!',
@@ -141,6 +146,10 @@ export async function DELETE(
             updated_at: new Date().toISOString(),
           });
       }
+      await supabase
+        .from('ticketing_settings')
+        .delete()
+        .eq('key', getWaGroupTicketSourceKey(ticketId));
     } catch {}
 
     return NextResponse.json({

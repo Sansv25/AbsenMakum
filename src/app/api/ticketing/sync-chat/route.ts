@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
 
 function detectTicketCategory(complaint?: string | null): 'gangguan' | 'ubah_data' | 'fix_billing' {
   const raw = String(complaint || '').trim();
@@ -315,10 +316,16 @@ export async function POST(request: NextRequest) {
         updateData.status = 'closed';
       }
 
-      await supabase
+      const { data: updatedTicket } = await supabase
         .from('tickets')
         .update(updateData)
-        .eq('id', activeTicket.id);
+        .eq('id', activeTicket.id)
+        .select('id, customer_id, name, status, ticket_number')
+        .maybeSingle();
+
+      if (updatedTicket) {
+        await notifyWaGroupTicketOutcome(supabase, updatedTicket).catch(() => null);
+      }
 
       return NextResponse.json({
         success: true,

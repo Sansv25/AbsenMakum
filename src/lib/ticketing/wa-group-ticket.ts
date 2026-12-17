@@ -4,7 +4,11 @@ import { parseBillingBlock } from '@/lib/ticketing/parseBillingBlock';
 import type { TicketCategory } from '@/lib/ticketing/types';
 import { saveEvidenceFileToNeon, sanitizeEvidencePath, toStoredMediaPath } from '@/lib/media/evidence-store';
 import { toWhatsAppNumber } from '@/lib/phone';
-import { sendFonnteWhatsApp } from '@/lib/data/piket-reminder';
+import {
+  getPiketWaReminderSettings,
+  sendFonnteWhatsApp,
+} from '@/lib/data/piket-reminder';
+import { getCustomerForwardCopyText, isOfficialTicketNumber } from '@/lib/ticketing/format';
 import { claimScheduledLock, releaseScheduledLock } from '@/lib/data/recap-lock';
 
 export type WaGroupParseResult =
@@ -77,12 +81,30 @@ function isBotOwnReply(rawMessage: string): boolean {
   const trimmed = rawMessage.trim();
   return (
     trimmed.startsWith('⏳ *Tiket') ||
+    trimmed.startsWith('✅ *Tiket') ||
+    trimmed.startsWith('❌ *Tiket') ||
+    trimmed.startsWith('📝 *Update') ||
     trimmed.startsWith('ℹ️ Tiket') ||
     trimmed.startsWith('⚠️ Format formulir') ||
     trimmed.startsWith('⚠️ *Peringatan:') ||
     trimmed.startsWith('⚠️ Tidak ada formulir') ||
     trimmed.startsWith('Halo *')
   );
+}
+
+export function getWaGroupTicketSourceKey(ticketId: string): string {
+  return `wa_group_ticket_source_${ticketId}`;
+}
+
+export interface WaGroupTicketSourceRecord {
+  ticketId: string;
+  groupJid: string;
+  inboxId?: string | null;
+  customerId?: string | null;
+  name?: string | null;
+  lastNotifiedKey?: string | null;
+  lastNotifiedAt?: string | null;
+  createdAt?: string;
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -703,6 +725,25 @@ export async function processWaGroupTicketWebhook(params: {
       creator_name: creatorLabel,
     });
 
+    // Simpan asal grup WA agar saat tiket selesai / ditutup / diedit manual tetap dibalas ke grup ini
+    try {
+      await params.supabase.from('ticketing_settings').upsert({
+        key: getWaGroupTicketSourceKey(createdTicketId),
+        value: {
+          ticketId: createdTicketId,
+          groupJid: params.groupJid,
+          inboxId: params.inboxId || null,
+          customerId: payload.customer_id,
+          name: payload.name,
+          lastNotifiedKey: null,
+          createdAt: new Date().toISOString(),
+        } satisfies WaGroupTicketSourceRecord,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      // Abaikan jika gagal simpan metadata sumber grup WA
+    }
+
     // Masukkan ke queue_order di ticketing_settings
     try {
       const { data: currentQueue } = await params.supabase
@@ -777,5 +818,146 @@ export async function processWaGroupTicketWebhook(params: {
     // Lepas lock agar formulir serupa tetap bisa dikirim lagi nanti jika tiket sebelumnya sudah selesai,
     // karena duplikasi aktif sudah dicegah oleh pengecekan status tickets IN ('queued','in_conversation','needs_admin').
     await releaseScheduledLock(params.supabase, lockClaim);
+  }
+}
+
+export async function notifyWaGroupTicketOutcome(
+  supabase: SupabaseClient,
+  ticket: {
+    id: string;
+    customer_id?: string | null;
+    name?: string | null;
+    status?: string | null;
+    ticket_number?: string | null;
+  }
+): Promise<{ notified: boolean; reason?: string; detail?: string }> {
+  const ticketId = String(ticket?.id || '').trim();
+  if (!ticketId) {
+    return { notified: false, reason: 'missing_ticket_id' };
+  }
+
+  const trimmedNumber = String(ticket.ticket_number || '').trim();
+  const status = String(ticket.status || '').trim();
+  const isTerminalOrOutcome =
+    status === 'ticket_issued' ||
+    status === 'closed' ||
+    status === 'failed' ||
+    trimmedNumber.length > 0;
+
+  if (!isTerminalOrOutcome) {
+    return { notified: false, reason: 'not_ready_for_reply' };
+  }
+
+  const sourceKey = getWaGroupTicketSourceKey(ticketId);
+  const { data: sourceRow } = await supabase
+    .from('ticketing_settings')
+    .select('value')
+    .eq('key', sourceKey)
+    .maybeSingle();
+
+  const sourceVal = (
+    sourceRow?.value && typeof sourceRow.value === 'object' && !Array.isArray(sourceRow.value)
+      ? sourceRow.value
+      : null
+  ) as WaGroupTicketSourceRecord | null;
+
+  if (!sourceVal?.groupJid) {
+    return { notified: false, reason: 'not_from_wa_group' };
+  }
+
+  const notifySignature = `${status}|${trimmedNumber}`;
+  if (sourceVal.lastNotifiedKey === notifySignature) {
+    return { notified: false, reason: 'already_notified' };
+  }
+
+  const lockKey = `wa_group_notify_lock_${ticketId}_${simpleTextHash(notifySignature)}`;
+  const lockClaim = await claimScheduledLock(supabase, lockKey, { ttlMs: 60_000 });
+  if (!lockClaim.acquired) {
+    return { notified: false, reason: 'notify_in_progress' };
+  }
+
+  try {
+    const waSettings = await getPiketWaReminderSettings(supabase);
+    const fonnteToken = (waSettings.fonnteToken || process.env.FONNTE_TOKEN || '').trim();
+    if (!fonnteToken) {
+      return { notified: false, reason: 'missing_fonnte_token' };
+    }
+
+    const custName = String(ticket.name || sourceVal.name || '-').trim();
+    const custId = String(ticket.customer_id || sourceVal.customerId || '-').trim();
+    const isOfficial = isOfficialTicketNumber(trimmedNumber);
+    const customerInfoText = trimmedNumber && !isOfficial ? getCustomerForwardCopyText(trimmedNumber) : '';
+
+    let messageLines: string[];
+    if (isOfficial) {
+      messageLines = [
+        '✅ *Tiket Terbit / Selesai*',
+        '',
+        `• Pelanggan: *${custName}*`,
+        `• ID Pelanggan: \`${custId}\``,
+        `• No. Tiket: *${trimmedNumber}*`,
+      ];
+    } else if (status === 'closed' || status === 'ticket_issued') {
+      messageLines = [
+        '✅ *Tiket Selesai / Ditutup*',
+        '',
+        `• Pelanggan: *${custName}*`,
+        `• ID Pelanggan: \`${custId}\``,
+        trimmedNumber
+          ? `• Output / Keterangan: *${trimmedNumber}*`
+          : '• Status: *Selesai / Ditutup*',
+        ...(customerInfoText && customerInfoText !== trimmedNumber ? ['', `_${customerInfoText}_`] : []),
+      ];
+    } else if (status === 'failed') {
+      messageLines = [
+        '❌ *Tiket Gagal / Dibatalkan*',
+        '',
+        `• Pelanggan: *${custName}*`,
+        `• ID Pelanggan: \`${custId}\``,
+        ...(trimmedNumber ? [`• Keterangan: ${trimmedNumber}`] : []),
+      ];
+    } else {
+      messageLines = [
+        '📝 *Update Tiket*',
+        '',
+        `• Pelanggan: *${custName}*`,
+        `• ID Pelanggan: \`${custId}\``,
+        `• Output / No. Tiket: *${trimmedNumber}*`,
+        `• Status: ${getReadableTicketStatus(status)}`,
+        ...(customerInfoText && customerInfoText !== trimmedNumber ? ['', `_${customerInfoText}_`] : []),
+      ];
+    }
+
+    const sendRes = await sendFonnteWhatsApp({
+      token: fonnteToken,
+      target: sourceVal.groupJid,
+      message: messageLines.join('\n'),
+      inboxid: sourceVal.inboxId || undefined,
+    });
+
+    if (!sendRes.ok) {
+      return { notified: false, reason: 'fonnte_failed', detail: sendRes.detail };
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      await supabase.from('ticketing_settings').upsert({
+        key: sourceKey,
+        value: {
+          ...sourceVal,
+          customerId: custId,
+          name: custName,
+          lastNotifiedKey: notifySignature,
+          lastNotifiedAt: nowIso,
+        } satisfies WaGroupTicketSourceRecord,
+        updated_at: nowIso,
+      });
+    } catch {
+      // Abaikan jika gagal update metadata notifikasi
+    }
+
+    return { notified: true, detail: sendRes.detail };
+  } finally {
+    await releaseScheduledLock(supabase, lockClaim);
   }
 }
