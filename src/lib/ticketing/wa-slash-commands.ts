@@ -69,6 +69,16 @@ const COMMAND_ALIASES: Record<string, string> = {
 export function parseWaSlashCommand(rawMessage: string): ParsedSlashCommand | null {
   const trimmed = String(rawMessage || '').trim();
   if (!trimmed) return null;
+
+  // Izinkan pertanyaan singkat tanpa prefix seperti "cek bot" atau "ada bot on?"
+  if (
+    /^(?:cek\s*bot|status\s*bot|ada\s*bot(?:\s*(?:on|aktif))?|bot\s*(?:on|aktif|offline|mati|hidup))\s*\??$/i.test(
+      trimmed
+    )
+  ) {
+    return { prefix: '/', command: 'bot', args: '' };
+  }
+
   const match = trimmed.match(/^([/.])([a-z][a-z0-9_-]{1,24})(?:\s+([\s\S]+))?$/i);
   if (!match) return null;
 

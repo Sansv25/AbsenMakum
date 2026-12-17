@@ -81,6 +81,8 @@ function simpleTextHash(input: string): string {
 function isBotOwnReply(rawMessage: string): boolean {
   const trimmed = rawMessage.trim();
   return (
+    trimmed.startsWith('🔴 *Tidak Ada Bot') ||
+    trimmed.startsWith('⏸️ *Auto Antrean') ||
     trimmed.startsWith('⏳ *Tiket') ||
     trimmed.startsWith('✅ *Tiket') ||
     trimmed.startsWith('❌ *Tiket') ||
@@ -925,18 +927,31 @@ export async function processWaGroupTicketWebhook(params: {
           ? `${firstComplaintLine.slice(0, 137)}...`
           : firstComplaintLine;
 
+      const botStatus = await getActiveBotAvailability(params.supabase);
+      const replyHeader = !botStatus.hasBotOnline
+        ? '🔴 *Tidak Ada Bot Piket yang ON*'
+        : !botStatus.autoQueueEnabled
+        ? '⏸️ *Tiket Disimpan (Auto Antrean Nonaktif)*'
+        : '⏳ *Tiket Sedang Dikerjakan (Auto Tiket)*';
+      const replyFooter = !botStatus.hasBotOnline
+        ? '⚠️ *Saat ini tidak ada bot yang ON (0 bot online).* Formulir tetap disimpan di antrean, namun *belum ada bot yang memproses ke @iconnet.here*.\nSilakan nyalakan bot piket terlebih dahulu atau proses manual lewat web */ticketing*.'
+        : !botStatus.autoQueueEnabled
+        ? '⚠️ Auto Antrean sedang dimatikan di pengaturan. Formulir disimpan di antrean, silakan proses manual di */ticketing*.'
+        : `Formulir sudah masuk ke antrean *Auto Tiket* dan siap dikerjakan (${botStatus.onlineCount} bot aktif).`;
+
       const replyMessage = [
-        '⏳ *Tiket Sedang Dikerjakan (Auto Tiket)*',
+        replyHeader,
         '',
         `• Pelanggan: *${payload.name}*`,
         `• ID Pelanggan: \`${payload.customer_id}\``,
         `• Kategori: ${categoryLabel}`,
+        `• Status Bot: ${botStatus.hasBotOnline ? `🟢 *${botStatus.onlineCount} Bot Online*` : '🔴 *0 Bot Online (Semua Off)*'}`,
         ...(isRawPassthrough
           ? ['• Format: Teks mentah langsung diteruskan ke CS `@iconnet.here`']
           : [`• Keluhan: ${shortComplaint}`]),
         ...(hasImageAttached ? ['• Foto Lampiran: Tersimpan ke tiket'] : []),
         '',
-        'Formulir sudah masuk ke antrean *Auto Tiket* dan sedang dikerjakan oleh bot.',
+        replyFooter,
       ].join('\n');
 
       const sendRes = await sendFonnteWhatsApp({
@@ -962,6 +977,60 @@ export async function processWaGroupTicketWebhook(params: {
     // karena duplikasi aktif sudah dicegah oleh pengecekan status tickets IN ('queued','in_conversation','needs_admin').
     await releaseScheduledLock(params.supabase, lockClaim);
   }
+}
+
+interface ActiveBotAvailability {
+  hasBotOnline: boolean;
+  onlineCount: number;
+  autoQueueEnabled: boolean;
+}
+
+export async function getActiveBotAvailability(
+  supabase: SupabaseClient
+): Promise<ActiveBotAvailability> {
+  const nowMs = Date.now();
+  const [{ data: workerRows, error: workerErr }, { data: settingsRows }] = await Promise.all([
+    supabase
+      .from('bot_workers')
+      .select('bot_id, status, last_heartbeat')
+      .order('last_heartbeat', { ascending: false }),
+    supabase
+      .from('ticketing_settings')
+      .select('key, value, updated_at')
+      .in('key', ['bot_runner_heartbeat', 'auto_queue_enabled']),
+  ]);
+
+  const autoQueueRow = settingsRows?.find((r) => r.key === 'auto_queue_enabled');
+  const autoQueueEnabled = autoQueueRow ? autoQueueRow.value !== false : true;
+
+  if (!workerErr && Array.isArray(workerRows) && workerRows.length > 0) {
+    const onlineCount = (
+      workerRows as Array<{ status?: string | null; last_heartbeat?: string | null }>
+    ).filter((w) => {
+      if (w.status !== 'online' || !w.last_heartbeat) return false;
+      const hbMs = Date.parse(w.last_heartbeat);
+      return Number.isFinite(hbMs) && nowMs - hbMs < 45_000;
+    }).length;
+    return {
+      hasBotOnline: onlineCount > 0,
+      onlineCount,
+      autoQueueEnabled,
+    };
+  }
+
+  const hbRow = settingsRows?.find((r) => r.key === 'bot_runner_heartbeat');
+  const hbVal = (hbRow?.value && typeof hbRow.value === 'object' ? hbRow.value : null) as {
+    online?: boolean;
+    timestamp?: string;
+  } | null;
+  const hbMs = Date.parse(hbVal?.timestamp || hbRow?.updated_at || '');
+  const legacyOnline = Boolean(hbVal?.online) && Number.isFinite(hbMs) && nowMs - hbMs < 45_000;
+
+  return {
+    hasBotOnline: legacyOnline,
+    onlineCount: legacyOnline ? 1 : 0,
+    autoQueueEnabled,
+  };
 }
 
 export async function notifyWaGroupTicketOutcome(
