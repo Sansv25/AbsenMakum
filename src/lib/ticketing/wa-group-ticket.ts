@@ -79,14 +79,53 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('⏳ *Tiket') ||
     trimmed.startsWith('ℹ️ Tiket') ||
     trimmed.startsWith('⚠️ Format formulir') ||
+    trimmed.startsWith('⚠️ *Peringatan:') ||
+    trimmed.startsWith('⚠️ Tidak ada formulir') ||
     trimmed.startsWith('Halo *')
   );
+}
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const PENDING_CONFIRM_TTL_MS = 30 * 60 * 1000;
+
+export function parseWaConfirmCommand(rawMessage: string): { isConfirm: boolean; customerId?: string } {
+  const cleaned = normalizeWaFormText(String(rawMessage || ''))
+    .trim()
+    .replace(/^[#*]+/, '');
+  const m = cleaned.match(/^\/?(?:lanjut|gas|tetap\s*buat|proses)(?:\s+(\d{8,16}))?$/i);
+  if (!m) return { isConfirm: false };
+  return {
+    isConfirm: true,
+    customerId: m[1] ? m[1].trim() : undefined,
+  };
+}
+
+function hasInlineBypassFlag(rawMessage: string): boolean {
+  return /(?:^|\s)(?:#lanjut|#gas|#paksa|tetap\s+buat)\b/i.test(rawMessage);
+}
+
+function formatWitaShort(isoStr: string): string {
+  try {
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return isoStr;
+    return `${new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Makassar',
+    }).format(dt)} WITA`;
+  } catch {
+    return isoStr;
+  }
 }
 
 function cleanComplaintText(rawComplaint: string): string {
   const lines = rawComplaint
     .split('\n')
-    .map((l) => l.trim())
+    .map((l) => l.replace(/\s*(?:#lanjut|#gas|#paksa)\b/gi, '').trim())
     .filter((l) => l && !/^(?:keluhan|kendala)\s*[:=-]?$/i.test(l));
   return lines.join('\n').trim();
 }
@@ -271,9 +310,25 @@ function getReadableTicketStatus(status: string | null | undefined): string {
       return 'Sedang Dikerjakan Bot';
     case 'needs_admin':
       return 'Butuh Tindakan Admin';
+    case 'ticket_issued':
+      return 'Tiket Terbit';
+    case 'closed':
+      return 'Selesai / Ditutup';
+    case 'failed':
+      return 'Gagal';
     default:
       return status || 'Aktif';
   }
+}
+
+interface PendingWaGroupFormRecord {
+  customerId: string;
+  category: TicketCategory;
+  payload: Extract<WaGroupParseResult, { kind: 'valid' }>['payload'];
+  mediaUrl?: string;
+  participantPhone?: string;
+  senderName?: string;
+  expiresAt: number;
 }
 
 export async function processWaGroupTicketWebhook(params: {
@@ -301,34 +356,120 @@ export async function processWaGroupTicketWebhook(params: {
     return { ok: true, group: true, handled: false, reason: 'self_message' };
   }
 
-  const parsedResult = parseWaGroupTicketMessage(params.message);
+  const groupHash = simpleTextHash(params.groupJid);
+  const lastPendingKey = `wa_group_last_pending_${groupHash}`;
+  const getPendingKey = (custId: string) => `wa_group_pending_${groupHash}_${custId}`;
 
-  if (parsedResult.kind === 'ignored') {
-    return { ok: true, group: true, handled: false, reason: parsedResult.reason };
-  }
+  // Cek apakah pesan adalah konfirmasi lanjut dari peringatan < 7 hari ("lanjut" / "gas" / "lanjut <ID>")
+  const confirmCmd = parseWaConfirmCommand(params.message);
+  let confirmedRecord: PendingWaGroupFormRecord | null = null;
+  let forceBypass7Days = hasInlineBypassFlag(params.message);
 
-  if (parsedResult.kind === 'incomplete') {
-    if (params.fonnteToken) {
-      const reply = `⚠️ Format formulir belum lengkap. Bagian yang belum terbaca: *${parsedResult.missingFields.join(', ')}*.\n\nPastikan pesan memuat minimal *ID Pelanggan*, *Nama Pelanggan*, dan *Keluhan* agar bisa masuk antrean Auto Tiket.`;
-      const sendRes = await sendFonnteWhatsApp({
-        token: params.fonnteToken,
-        target: params.groupJid,
-        message: reply,
-        inboxid: params.inboxId,
-      });
-      return {
-        ok: true,
-        group: true,
-        handled: false,
-        reason: 'incomplete_form',
-        replied: sendRes.ok,
-        detail: sendRes.detail,
+  if (confirmCmd.isConfirm) {
+    let targetCustomerId = confirmCmd.customerId || '';
+    if (!targetCustomerId) {
+      const { data: lastRow } = await params.supabase
+        .from('ticketing_settings')
+        .select('value')
+        .eq('key', lastPendingKey)
+        .maybeSingle();
+      const lastVal = (lastRow?.value && typeof lastRow.value === 'object' ? lastRow.value : {}) as {
+        customerId?: string;
+        expiresAt?: number;
       };
+      if (lastVal.customerId && Number(lastVal.expiresAt || 0) > Date.now()) {
+        targetCustomerId = String(lastVal.customerId);
+      }
     }
-    return { ok: true, group: true, handled: false, reason: 'incomplete_form' };
+
+    if (targetCustomerId) {
+      const { data: pendingRow } = await params.supabase
+        .from('ticketing_settings')
+        .select('value')
+        .eq('key', getPendingKey(targetCustomerId))
+        .maybeSingle();
+      const pendingVal = (pendingRow?.value && typeof pendingRow.value === 'object'
+        ? pendingRow.value
+        : null) as PendingWaGroupFormRecord | null;
+
+      if (pendingVal && pendingVal.payload && Number(pendingVal.expiresAt || 0) > Date.now()) {
+        confirmedRecord = pendingVal;
+        forceBypass7Days = true;
+        await params.supabase
+          .from('ticketing_settings')
+          .delete()
+          .eq('key', getPendingKey(targetCustomerId))
+          .then(() => undefined, () => undefined);
+      }
+    }
+
+    if (!confirmedRecord) {
+      if (confirmCmd.customerId && params.fonnteToken) {
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: `⚠️ Tidak ada formulir tertunda untuk ID \`${confirmCmd.customerId}\` (atau sudah kedaluwarsa > 30 menit). Silakan kirim ulang formulirnya.`,
+          inboxid: params.inboxId,
+        });
+        return {
+          ok: true,
+          group: true,
+          handled: false,
+          reason: 'pending_confirm_not_found',
+          replied: sendRes.ok,
+          detail: sendRes.detail,
+        };
+      }
+      return { ok: true, group: true, handled: false, reason: 'not_a_form' };
+    }
   }
 
-  const { payload, category } = parsedResult;
+  let payload: Extract<WaGroupParseResult, { kind: 'valid' }>['payload'];
+  let category: TicketCategory;
+  let effectiveMediaUrl = params.mediaUrl;
+  let effectiveParticipantWa = participantWa;
+  let effectiveSenderName = params.senderName;
+
+  if (confirmedRecord) {
+    payload = confirmedRecord.payload;
+    category = confirmedRecord.category;
+    effectiveMediaUrl = confirmedRecord.mediaUrl || params.mediaUrl;
+    effectiveParticipantWa = confirmedRecord.participantPhone
+      ? toWhatsAppNumber(confirmedRecord.participantPhone.split('@')[0])
+      : participantWa;
+    effectiveSenderName = confirmedRecord.senderName || params.senderName;
+  } else {
+    const parsedResult = parseWaGroupTicketMessage(params.message);
+
+    if (parsedResult.kind === 'ignored') {
+      return { ok: true, group: true, handled: false, reason: parsedResult.reason };
+    }
+
+    if (parsedResult.kind === 'incomplete') {
+      if (params.fonnteToken) {
+        const reply = `⚠️ Format formulir belum lengkap. Bagian yang belum terbaca: *${parsedResult.missingFields.join(', ')}*.\n\nPastikan pesan memuat minimal *ID Pelanggan*, *Nama Pelanggan*, dan *Keluhan* agar bisa masuk antrean Auto Tiket.`;
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: reply,
+          inboxid: params.inboxId,
+        });
+        return {
+          ok: true,
+          group: true,
+          handled: false,
+          reason: 'incomplete_form',
+          replied: sendRes.ok,
+          detail: sendRes.detail,
+        };
+      }
+      return { ok: true, group: true, handled: false, reason: 'incomplete_form' };
+    }
+
+    payload = parsedResult.payload;
+    category = parsedResult.category;
+  }
+
   const dedupeKey = `wa_group_ticket_lock_${simpleTextHash(
     `${params.groupJid}:${payload.customer_id}:${payload.complaint.slice(0, 120)}`
   )}`;
@@ -345,20 +486,29 @@ export async function processWaGroupTicketWebhook(params: {
 
   let createdTicketId: string | null = null;
   try {
-    // Cek apakah ID Pelanggan masih punya tiket aktif di antrean / bot / butuh admin
-    const { data: activeExisting } = await params.supabase
+    // 1. Cek riwayat tiket terbaru untuk ID Pelanggan ini (aktif vs <= 7 hari terakhir)
+    const { data: recentTickets } = await params.supabase
       .from('tickets')
-      .select('id, name, status')
+      .select('id, name, status, ticket_number, created_at')
       .eq('customer_id', payload.customer_id)
-      .in('status', ['queued', 'in_conversation', 'needs_admin'])
-      .limit(1)
-      .maybeSingle();
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    const historyRows = (recentTickets || []) as Array<{
+      id: string;
+      name?: string | null;
+      status?: string | null;
+      ticket_number?: string | null;
+      created_at?: string | null;
+    }>;
+
+    const activeExisting = historyRows.find((t) =>
+      t.status === 'queued' || t.status === 'in_conversation' || t.status === 'needs_admin'
+    );
 
     if (activeExisting) {
       if (params.fonnteToken) {
-        const statusLabel = getReadableTicketStatus(
-          typeof activeExisting.status === 'string' ? activeExisting.status : null
-        );
+        const statusLabel = getReadableTicketStatus(activeExisting.status);
         const sendRes = await sendFonnteWhatsApp({
           token: params.fonnteToken,
           target: params.groupJid,
@@ -384,10 +534,86 @@ export async function processWaGroupTicketWebhook(params: {
       };
     }
 
+    // 2. Jika pernah dibuat dalam 7 hari terakhir dan belum konfirmasi lanjut -> beri peringatan dulu
+    const nowMs = Date.now();
+    const recentWithin7Days = historyRows.filter((t) => {
+      if (!t.created_at) return false;
+      const ts = Date.parse(t.created_at);
+      return Number.isFinite(ts) && nowMs - ts <= SEVEN_DAYS_MS;
+    });
+
+    if (recentWithin7Days.length > 0 && !forceBypass7Days) {
+      const expiresAt = nowMs + PENDING_CONFIRM_TTL_MS;
+      const pendingPayload: PendingWaGroupFormRecord = {
+        customerId: payload.customer_id,
+        category,
+        payload,
+        mediaUrl: effectiveMediaUrl,
+        participantPhone: params.participantPhone,
+        senderName: effectiveSenderName,
+        expiresAt,
+      };
+
+      await Promise.all([
+        params.supabase.from('ticketing_settings').upsert({
+          key: getPendingKey(payload.customer_id),
+          value: pendingPayload,
+          updated_at: new Date(nowMs).toISOString(),
+        }),
+        params.supabase.from('ticketing_settings').upsert({
+          key: lastPendingKey,
+          value: { customerId: payload.customer_id, expiresAt },
+          updated_at: new Date(nowMs).toISOString(),
+        }),
+      ]);
+
+      if (params.fonnteToken) {
+        const latest = recentWithin7Days[0];
+        const latestDate = latest.created_at ? formatWitaShort(latest.created_at) : '-';
+        const latestStatus = getReadableTicketStatus(latest.status);
+        const ticketNoLine = latest.ticket_number ? `\n• No. Tiket: \`${latest.ticket_number}\`` : '';
+
+        const warningMsg = [
+          '⚠️ *Peringatan: ID Pelanggan Sudah Pernah Dibuat (< 7 Hari)*',
+          '',
+          `• Pelanggan: *${payload.name}*`,
+          `• ID Pelanggan: \`${payload.customer_id}\``,
+          `• Terakhir Dibuat: *${latestDate}* (${latestStatus})${ticketNoLine}`,
+          '',
+          'Tiket *belum* dimasukkan ke antrean.',
+          `Jika tetap ingin dibuatkan tiket baru, balas: *lanjut* atau *lanjut ${payload.customer_id}*`,
+        ].join('\n');
+
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: warningMsg,
+          inboxid: params.inboxId,
+        });
+        return {
+          ok: true,
+          group: true,
+          handled: false,
+          reason: 'recent_ticket_within_7d_warning',
+          ticketId: String(latest.id),
+          replied: sendRes.ok,
+          detail: sendRes.detail,
+        };
+      }
+
+      return {
+        ok: true,
+        group: true,
+        handled: false,
+        reason: 'recent_ticket_within_7d_warning',
+        ticketId: String(recentWithin7Days[0].id),
+      };
+    }
+
     // Cocokkan pengirim WA dengan profil petugas jika ada
     let matchedProfileId: string | null = null;
     let matchedProfileName: string | null = null;
-    if (participantWa) {
+    if (effectiveParticipantWa) {
       const { data: profilesData } = await params.supabase
         .from('profiles')
         .select('id, full_name, email, phone');
@@ -397,7 +623,7 @@ export async function processWaGroupTicketWebhook(params: {
         email?: string | null;
         phone?: string | null;
       }>) {
-        if (toWhatsAppNumber(p.phone) === participantWa) {
+        if (toWhatsAppNumber(p.phone) === effectiveParticipantWa) {
           matchedProfileId = p.id ? String(p.id) : null;
           matchedProfileName = (p.full_name || p.email || '').trim() || null;
           break;
@@ -407,7 +633,7 @@ export async function processWaGroupTicketWebhook(params: {
 
     const creatorLabel =
       matchedProfileName ||
-      (params.senderName ? `${params.senderName} (Grup WA)` : 'Grup WA (Fonnte)');
+      (effectiveSenderName ? `${effectiveSenderName} (Grup WA)` : 'Grup WA (Fonnte)');
 
     const insertPayload: Record<string, unknown> = {
       customer_id: payload.customer_id,
@@ -458,11 +684,11 @@ export async function processWaGroupTicketWebhook(params: {
 
     // Upload lampiran gambar jika Fonnte mengirim media URL (paket berbayar)
     let hasImageAttached = false;
-    if (params.mediaUrl) {
+    if (effectiveMediaUrl) {
       hasImageAttached = await attachMediaFromUrl({
         supabase: params.supabase,
         ticketId: createdTicketId,
-        mediaUrl: params.mediaUrl,
+        mediaUrl: effectiveMediaUrl,
         uploaderUserId: matchedProfileId || '00000000-0000-0000-0000-000000000000',
       });
     }
