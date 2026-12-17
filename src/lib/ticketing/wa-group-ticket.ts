@@ -90,7 +90,16 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('⚠️ Format formulir') ||
     trimmed.startsWith('⚠️ *Peringatan:') ||
     trimmed.startsWith('⚠️ *Butuh Tindakan Admin') ||
+    trimmed.startsWith('⚠️ *DAFTAR TIKET') ||
     trimmed.startsWith('⚠️ Tidak ada formulir') ||
+    trimmed.startsWith('🤖 *') ||
+    trimmed.startsWith('📋 *') ||
+    trimmed.startsWith('📊 *') ||
+    trimmed.startsWith('🧑‍💻 *') ||
+    trimmed.startsWith('🎫 *HASIL PENCARIAN') ||
+    trimmed.startsWith('🔎 Tidak ditemukan') ||
+    trimmed.startsWith('✅ Tidak ada tiket berstatus') ||
+    trimmed.startsWith('🆔 *Info Grup') ||
     trimmed.startsWith('Halo *')
   );
 }

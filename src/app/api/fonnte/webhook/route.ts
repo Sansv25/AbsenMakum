@@ -9,6 +9,7 @@ import {
   sendFonnteWhatsApp,
 } from '@/lib/data/piket-reminder';
 import { processWaGroupTicketWebhook } from '@/lib/ticketing/wa-group-ticket';
+import { tryHandleWaSlashCommand } from '@/lib/ticketing/wa-slash-commands';
 
 export const dynamic = 'force-dynamic';
 
@@ -129,8 +130,29 @@ export async function POST(req: NextRequest) {
     const settings = await getPiketWaReminderSettings(sqlClient);
     const effectiveToken = settings.fonnteToken || (process.env.FONNTE_TOKEN || '').trim();
 
-    // Tangani pesan dari Grup WA (@g.us) untuk input otomatis ke antrean Auto Tiket
+    // Tangani pesan dari Grup WA (@g.us): cek slash command dulu, lalu formulir Auto Tiket
     if (rawSender.includes('@g.us')) {
+      const botWa = settings.senderPhone ? toWhatsAppNumber(settings.senderPhone) : '';
+      const participantWa = rawParticipant ? toWhatsAppNumber(rawParticipant.split('@')[0]) : '';
+      if (botWa && participantWa && botWa === participantWa) {
+        return NextResponse.json({ ok: true, group: true, ignored: 'self_message' });
+      }
+
+      const cmdRes = await tryHandleWaSlashCommand({
+        supabase: sqlClient,
+        fonnteToken: effectiveToken,
+        settings,
+        replyTarget: rawSender,
+        isGroup: true,
+        senderName: rawSenderName,
+        message: rawMessage,
+        inboxId,
+      });
+      if (cmdRes.matched) {
+        await recordDebugHit({ group: true, ...cmdRes });
+        return NextResponse.json({ ok: true, group: true, ...cmdRes });
+      }
+
       const groupResult = await processWaGroupTicketWebhook({
         supabase: sqlClient,
         fonnteToken: effectiveToken,
@@ -171,6 +193,21 @@ export async function POST(req: NextRequest) {
         },
         sqlClient
       );
+    }
+
+    const privateCmdRes = await tryHandleWaSlashCommand({
+      supabase: sqlClient,
+      fonnteToken: effectiveToken,
+      settings,
+      replyTarget: senderWa,
+      isGroup: false,
+      senderName: rawSenderName,
+      message: rawMessage,
+      inboxId,
+    });
+    if (privateCmdRes.matched) {
+      await recordDebugHit({ group: false, ...privateCmdRes });
+      return NextResponse.json({ ok: true, recorded: true, ...privateCmdRes });
     }
 
     if (
