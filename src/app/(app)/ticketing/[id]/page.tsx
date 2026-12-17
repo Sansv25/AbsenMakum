@@ -948,6 +948,26 @@ function TicketDetailContent() {
               <User className="w-3 h-3 text-blue-500" />
               Dibuat oleh: <strong className="font-bold text-slate-900 dark:text-white">{ticket.creator_name || 'Admin'}</strong>
             </span>
+            {(() => {
+              const outMsgs = messages.filter((m) => m.direction === 'out');
+              const aiOutCount = outMsgs.filter((m) => m.sender === 'ai').length;
+              const isHigh = aiOutCount >= 4 || outMsgs.length >= 5;
+              return (
+                <>
+                  <span className="text-slate-300 dark:text-slate-700">•</span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-semibold ${
+                      isHigh
+                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                    title="Total pesan keluar dari kita ke CS ICONNET (AI / Admin Manual)"
+                  >
+                    Chat ke CS: <strong>{outMsgs.length}x</strong> (AI: {aiOutCount}x)
+                  </span>
+                </>
+              );
+            })()}
           </div>
         </div>
 

@@ -304,27 +304,50 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     complaint = lines.join('\n');
   }
 
+  const hasExplicitRawTag = /(?:#raw|#mentah)\b/i.test(normalizedText);
   const unparsedKvLines = (parsed.complaint || '')
     .split('\n')
-    .filter((l) => /^[A-Za-z0-9/.\s]{2,35}\s*[:=]\s*\S+/.test(l.trim())).length;
+    .filter((l) => {
+      const t = l.trim();
+      if (!/^[A-Za-z0-9/.\s]{2,35}\s*[:=]\s*\S+/.test(t)) return false;
+      if (
+        /^(?:username|ssid|nama\s*wi-?fi|password|pw|kata\s*sandi|sandi|email\s*baru|(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru|keluhan|kendala|permintaan|keterangan)\b/i.test(
+          t
+        )
+      ) {
+        return false;
+      }
+      return true;
+    }).length;
   const hasTemplateNoise =
     /(?:halo\s+kak|untuk\s+sementara\s+bisa\s+mengisi|tim\s+pelayanan\s+aduan|lampirkan\s+foto\s+perangkat|myicon\+|deskripsi\s+keluhan|#raw\b|#mentah\b)/i.test(
       normalizedText
     );
   const rawFallbackText = stripInlineControlTags(trimmed);
-  const isMessyRaw =
-    category === 'gangguan' &&
+  const hasMessyUbahData =
+    category === 'ubah_data' &&
     Boolean(
-      hadDirtyCustomerId ||
+      hasExplicitRawTag ||
+        hadDirtyCustomerId ||
         hasTemplateNoise ||
         unparsedKvLines >= 1 ||
-        (hasDigitCustomerId && (!parsed.name.trim() || !complaint))
+        (hasDigitCustomerId && (!cleanName || (!newEmail && !newPhone && !newUsername && !newPassword)))
     );
+  const isMessyRaw =
+    Boolean(hasExplicitRawTag && hasDigitCustomerId) ||
+    (category === 'gangguan' &&
+      Boolean(
+        hadDirtyCustomerId ||
+          hasTemplateNoise ||
+          unparsedKvLines >= 1 ||
+          (hasDigitCustomerId && (!parsed.name.trim() || !complaint))
+      )) ||
+    hasMessyUbahData;
 
   if (isMessyRaw && hasDigitCustomerId && rawFallbackText) {
     return {
       kind: 'valid',
-      category: 'gangguan',
+      category,
       payload: {
         customer_id: cleanCustomerId,
         pln_id: parsed.pln_id.trim(),

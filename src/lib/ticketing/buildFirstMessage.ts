@@ -10,6 +10,11 @@ export function buildFirstMessage(ticket: {
   office?: string | null;
   complaint: string;
 }): string {
+  const rawComplaint = String(ticket.complaint || '').trim();
+  if (/^\[RAW_WA_TEXT\]/i.test(rawComplaint)) {
+    return rawComplaint.replace(/^\[RAW_WA_TEXT\]\s*\n?/i, '').trim();
+  }
+
   const parts: string[] = [];
 
   parts.push(`ID Pelanggan: ${ticket.customer_id || '-'}`);
