@@ -81,9 +81,9 @@ function simpleTextHash(input: string): string {
 function isBotOwnReply(rawMessage: string): boolean {
   const trimmed = rawMessage.trim();
   return (
-    trimmed.startsWith('🔴 *Tidak Ada Bot') ||
-    trimmed.startsWith('⏸️ *Auto Antrean') ||
     trimmed.startsWith('⏳ *Tiket') ||
+    trimmed.startsWith('🔴 *') ||
+    trimmed.startsWith('⏸️ *Tiket') ||
     trimmed.startsWith('✅ *Tiket') ||
     trimmed.startsWith('❌ *Tiket') ||
     trimmed.startsWith('❌ *Tidak Bisa') ||
@@ -92,10 +92,12 @@ function isBotOwnReply(rawMessage: string): boolean {
     trimmed.startsWith('⚠️ Format formulir') ||
     trimmed.startsWith('⚠️ *Peringatan:') ||
     trimmed.startsWith('⚠️ *Butuh Tindakan Admin') ||
+    trimmed.startsWith('⚠️ *Perlu Pengecekan') ||
     trimmed.startsWith('⚠️ *DAFTAR TIKET') ||
     trimmed.startsWith('⚠️ Tidak ada formulir') ||
     trimmed.startsWith('🤖 *') ||
     trimmed.startsWith('📋 *') ||
+    trimmed.startsWith('✅ *HASIL TIKET') ||
     trimmed.startsWith('📊 *') ||
     trimmed.startsWith('🧑‍💻 *') ||
     trimmed.startsWith('🎫 *HASIL PENCARIAN') ||
@@ -929,15 +931,15 @@ export async function processWaGroupTicketWebhook(params: {
 
       const botStatus = await getActiveBotAvailability(params.supabase);
       const replyHeader = !botStatus.hasBotOnline
-        ? '🔴 *Tidak Ada Bot Piket yang ON*'
+        ? '⏳ *Tiket Diterima (Bot Sedang Offline)*'
         : !botStatus.autoQueueEnabled
-        ? '⏸️ *Tiket Disimpan (Auto Antrean Nonaktif)*'
+        ? '⏳ *Tiket Masuk Antrean*'
         : '⏳ *Tiket Sedang Dikerjakan (Auto Tiket)*';
       const replyFooter = !botStatus.hasBotOnline
-        ? '⚠️ *Saat ini tidak ada bot yang ON (0 bot online).* Formulir tetap disimpan di antrean, namun *belum ada bot yang memproses ke @iconnet.here*.\nSilakan nyalakan bot piket terlebih dahulu atau proses manual lewat web */ticketing*.'
+        ? 'Saat ini belum ada bot piket yang aktif, sehingga formulir masuk ke daftar antrean terlebih dahulu. *Mohon menunggu*, laporan akan segera diproses saat bot piket aktif ya 🙏'
         : !botStatus.autoQueueEnabled
-        ? '⚠️ Auto Antrean sedang dimatikan di pengaturan. Formulir disimpan di antrean, silakan proses manual di */ticketing*.'
-        : `Formulir sudah masuk ke antrean *Auto Tiket* dan siap dikerjakan (${botStatus.onlineCount} bot aktif).`;
+        ? 'Formulir sudah disimpan ke daftar antrean. *Mohon menunggu* hingga giliran diproses oleh petugas piket ya 🙏'
+        : `Formulir sudah masuk ke antrean *Auto Tiket* dan segera diproses (${botStatus.onlineCount} bot aktif).`;
 
       const replyMessage = [
         replyHeader,
@@ -945,7 +947,7 @@ export async function processWaGroupTicketWebhook(params: {
         `• Pelanggan: *${payload.name}*`,
         `• ID Pelanggan: \`${payload.customer_id}\``,
         `• Kategori: ${categoryLabel}`,
-        `• Status Bot: ${botStatus.hasBotOnline ? `🟢 *${botStatus.onlineCount} Bot Online*` : '🔴 *0 Bot Online (Semua Off)*'}`,
+        `• Status Bot: ${botStatus.hasBotOnline ? `🟢 *${botStatus.onlineCount} Bot Aktif*` : '🔴 *Sedang Offline*'}`,
         ...(isRawPassthrough
           ? ['• Format: Teks mentah langsung diteruskan ke CS `@iconnet.here`']
           : [`• Keluhan: ${shortComplaint}`]),
@@ -1109,13 +1111,13 @@ export async function notifyWaGroupTicketOutcome(
     let messageLines: string[];
     if (isEscalationAlert) {
       messageLines = [
-        '⚠️ *Butuh Tindakan Admin (Auto Tiket Dihentikan)*',
+        '⚠️ *Perlu Pengecekan Petugas / Admin*',
         '',
         `• Pelanggan: *${custName}*`,
         `• ID Pelanggan: \`${custId}\``,
-        `• Alasan: ${escalationReason}`,
+        `• Catatan: ${escalationReason}`,
         '',
-        'Bot berhenti agar tidak mengarang data. Silakan buka */ticketing* untuk balas atau perbaiki data secara manual.',
+        'Auto-balas dijeda sementara agar tidak terjadi kesalahan data. *Mohon menunggu* tindak lanjut dari petugas piket ya 🙏',
       ];
     } else if (isOfficial) {
       messageLines = [

@@ -37,6 +37,11 @@ const COMMAND_ALIASES: Record<string, string> = {
   hariini: 'rekap',
   stats: 'rekap',
 
+  hasil: 'hasil',
+  selesai: 'hasil',
+  output: 'hasil',
+  tikethariini: 'hasil',
+
   cek: 'cek',
   cari: 'cek',
   tiket: 'cek',
@@ -97,25 +102,25 @@ export function parseWaSlashCommand(rawMessage: string): ParsedSlashCommand | nu
 function buildHelpText(): string {
   return [
     '🤖 *DAFTAR PERINTAH BOT WA ICONNET*',
-    '_Semua perintah bisa diawali `/` atau `.` (contoh: `/help` atau `.help`)_',
+    '_Cukup ketik perintah di grup (bisa pakai `/` atau `.`) tanpa perlu buka web:_',
     '',
-    '📡 *Monitoring Bot & Antrean:*',
-    '• `/bot` — Cek jumlah bot yang aktif/online & tiket yang sedang digarap',
-    '• `/antrean` — Cek daftar antrean tiket & tiket aktif saat ini',
-    '• `/butuhadmin` — Daftar tiket yang sedang menunggu tindakan Admin',
-    '• `/rekap` — Statistik tiket hari ini (Tiket Terbit, Selesai, Berjalan)',
-    '• `/cek <ID/Nama>` — Cek riwayat & status tiket pelanggan',
+    '🔎 *Cek Status & Hasil Tiket:*',
+    '• `/cek <ID/Nama>` — Cek status & nomor tiket pelanggan',
+    '• `/hasil` — Daftar tiket selesai & nomor tiket hari ini',
+    '• `/antrean` — Lihat tiket yang sedang dikerjakan & menunggu',
+    '• `/bot` — Cek apakah bot piket sedang aktif/online',
+    '• `/rekap` — Statistik ringkas tiket hari ini',
+    '• `/butuhadmin` — Daftar tiket yang perlu pengecekan petugas',
     '',
-    '📝 *Template Formulir Auto-Tiket (Siap Salin):*',
-    '• `/formulir` — Panduan & daftar seluruh template formulir',
-    '• `/formgangguan` — Template laporan *Gangguan* (LOS / no inet / slow)',
-    '• `/formpw` — Template *Ganti Password / Nama WiFi* (maks. 12 karakter)',
+    '📝 *Template Formulir (Siap Salin):*',
+    '• `/formulir` — Panduan & daftar template formulir',
+    '• `/formgangguan` — Template laporan *Gangguan*',
+    '• `/formpw` — Template *Ganti Password / Nama WiFi* (8–12 karakter)',
     '• `/formfdb` — Template *Fix Billing (FDB)*',
     '',
-    '🗓️ *Piket & Utilitas:*',
-    '• `/piket` — Jadwal piket & status absen petugas hari ini (WITA)',
-    '• `/idgrup` — Cek ID grup WA saat ini',
-    '• `/lanjut` — Konfirmasi tetap buat tiket bila pelanggan punya riwayat < 7 hari',
+    '🗓️ *Info Piket & Konfirmasi:*',
+    '• `/piket` — Jadwal petugas piket hari ini (WITA)',
+    '• `/lanjut` — Tetap proses bila pelanggan punya riwayat < 7 hari',
   ].join('\n');
 }
 
@@ -285,7 +290,11 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
         `🟢 1 Bot Legacy Online: *${hbVal.ig_username ? `@${hbVal.ig_username}` : 'Bot Piket'}* (${hbVal.hostname || 'PC Lokal'}) _(${hbAge}d lalu)_`
       );
     } else {
-      lines.push('', '🔴 *Belum ada bot piket yang online saat ini.*');
+      lines.push(
+        '',
+        '🔴 *Belum ada bot piket yang aktif saat ini.*',
+        '_Formulir yang dikirim tetap tersimpan di antrean. Mohon menunggu hingga bot piket aktif ya 🙏_'
+      );
     }
   }
 
@@ -301,7 +310,8 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
 }
 
 async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
-  const [{ data: activeRows }, { data: queueSetting }] = await Promise.all([
+  const nowMs = Date.now();
+  const [{ data: activeRows }, { data: queueSetting }, { data: workerRows }] = await Promise.all([
     supabase
       .from('tickets')
       .select('id, customer_id, name, status, runner_label, created_at')
@@ -312,7 +322,15 @@ async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
       .select('value')
       .eq('key', 'queue_order')
       .maybeSingle(),
+    supabase
+      .from('bot_workers')
+      .select('status, last_heartbeat'),
   ]);
+  const onlineBotCount = Array.isArray(workerRows)
+    ? (workerRows as Array<{ status?: string | null; last_heartbeat?: string | null }>).filter(
+        (w) => w.status === 'online' && w.last_heartbeat && nowMs - Date.parse(w.last_heartbeat) < 45_000
+      ).length
+    : 0;
 
   const rows = (activeRows || []) as Array<{
     id: string;
@@ -364,6 +382,10 @@ async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
     lines.push('', '✨ Semua antrean tiket sedang kosong.');
   }
 
+  if (onlineBotCount === 0 && queued.length > 0) {
+    lines.push('', '🔴 _Bot piket sedang offline, mohon menunggu hingga bot aktif untuk memproses antrean ya 🙏_');
+  }
+
   return lines.join('\n');
 }
 
@@ -386,12 +408,45 @@ async function handleButuhAdminCommand(supabase: SupabaseClient): Promise<string
     return '✅ Tidak ada tiket berstatus *Butuh Admin* saat ini.';
   }
 
-  const lines = [`⚠️ *DAFTAR TIKET BUTUH ADMIN (${list.length}):*`, ''];
+  const lines = [`⚠️ *DAFTAR TIKET PERLU PENGECEKAN PETUGAS (${list.length}):*`, ''];
   list.forEach((t, i) => {
     const bot = t.runner_label ? ` — ${t.runner_label}` : '';
     lines.push(`${i + 1}. *${t.name}* (\`${t.customer_id}\`)${bot}`);
   });
-  lines.push('', 'Silakan buka menu */ticketing* di web untuk menindaklanjuti.');
+  lines.push('', '_Mohon menunggu tindak lanjut dari petugas piket ya 🙏_');
+  return lines.join('\n');
+}
+
+async function handleHasilHariIniCommand(supabase: SupabaseClient): Promise<string> {
+  const todayWita = getWitaDateKey(new Date());
+  const { data } = await supabase
+    .from('tickets')
+    .select('customer_id, name, status, ticket_number, updated_at, created_at')
+    .in('status', ['ticket_issued', 'closed'])
+    .order('updated_at', { ascending: false })
+    .limit(100);
+
+  const todayDone = ((data || []) as Array<{
+    customer_id?: string | null;
+    name?: string | null;
+    status: TicketStatus;
+    ticket_number?: string | null;
+    updated_at?: string | null;
+    created_at?: string | null;
+  }>).filter((t) => getWitaDateKey(t.updated_at || t.created_at || '') === todayWita);
+
+  if (todayDone.length === 0) {
+    return `📋 *HASIL TIKET HARI INI (${todayWita} WITA)*\nBelum ada tiket yang selesai / terbit hari ini.`;
+  }
+
+  const lines = [`✅ *HASIL TIKET SELESAI HARI INI (${todayWita} WITA):*`, ''];
+  todayDone.slice(0, 15).forEach((t, i) => {
+    const out = t.ticket_number ? `*${t.ticket_number}*` : getStatusLabel(t.status);
+    lines.push(`${i + 1}. *${t.name || '-'}* (\`${t.customer_id || '-'}\`) → ${out}`);
+  });
+  if (todayDone.length > 15) {
+    lines.push('', `_...dan ${todayDone.length - 15} tiket selesai lainnya. Gunakan \`/cek <ID/Nama>\` untuk cari spesifik._`);
+  }
   return lines.join('\n');
 }
 
@@ -558,6 +613,9 @@ export async function tryHandleWaSlashCommand(params: {
       break;
     case 'rekap':
       responseText = await handleRekapHariIniCommand(params.supabase);
+      break;
+    case 'hasil':
+      responseText = await handleHasilHariIniCommand(params.supabase);
       break;
     case 'cek':
       responseText = await handleCekTiketCommand(params.supabase, parsed.args);
