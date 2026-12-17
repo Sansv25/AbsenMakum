@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  evaluateTodayPiketReminders,
   sendFonnteWhatsApp,
   type PiketWaReminderSettings,
 } from '@/lib/data/piket-reminder';
@@ -28,10 +27,6 @@ const COMMAND_ALIASES: Record<string, string> = {
   antrean: 'antrean',
   antrian: 'antrean',
   queue: 'antrean',
-
-  butuhadmin: 'butuhadmin',
-  needsadmin: 'butuhadmin',
-  admin: 'butuhadmin',
 
   rekap: 'rekap',
   hariini: 'rekap',
@@ -66,9 +61,6 @@ const COMMAND_ALIASES: Record<string, string> = {
   formfdb: 'formfdb',
   fixbill: 'formfdb',
   fdb: 'formfdb',
-
-  piket: 'piket',
-  jadwal: 'piket',
 
   idgrup: 'idgrup',
   grupid: 'idgrup',
@@ -105,30 +97,33 @@ export function parseWaSlashCommand(rawMessage: string): ParsedSlashCommand | nu
 
 function buildHelpText(): string {
   return [
-    '🤖 *PERINTAH BOT WA* _(pakai `/` atau `.`)_',
+    '🤖 *PERINTAH BOT WA*',
+    '_(bisa pakai / atau .)_',
     '',
-    '🔎 *Cek & Kelola Tiket:*',
-    '• `/cek <ID/Nama>` — Status & no. tiket pelanggan',
-    '• `/hasil` — Daftar tiket selesai hari ini',
-    '• `/antrean` — Antrean & tiket sedang diproses',
-    '• `/batal <ID>` — Batalkan formulir di antrean',
-    '• `/bot` • `/rekap` • `/butuhadmin`',
+    '🔎 *Tiket & Status*',
+    '/cek <id> • Cek tiket',
+    '/hasil • Selesai hari ini',
+    '/antrean • Cek antrean',
+    '/batal <id> • Batal antrean',
+    '/bot • Status bot',
+    '/rekap • Rekap hari ini',
     '',
-    '📝 *Template & Piket:*',
-    '• `/formulir` • `/formgangguan` • `/formpw` • `/formfdb`',
-    '• `/piket` — Jadwal piket hari ini',
-    '• `/lanjut` — Tetap proses bila < 7 hari',
+    '📝 *Template Formulir*',
+    '/formulir • Menu formulir',
+    '/formgangguan • Form gangguan',
+    '/formpw • Form ganti WiFi',
+    '/formfdb • Form Fix Billing',
   ].join('\n');
 }
 
 function buildFormulirMenuText(): string {
   return [
     '📋 *TEMPLATE FORMULIR*',
-    '• `/formgangguan` — Gangguan (LOS / putus / lemot)',
-    '• `/formpw` — Ganti Password / WiFi *(8–12 karakter)*',
-    '• `/formfdb` — Fix Billing (LUNAS)',
+    '/formgangguan • Gangguan',
+    '/formpw • Ganti WiFi/PW *(8–12)*',
+    '/formfdb • Fix Billing (LUNAS)',
     '',
-    '_Kirim teks saja (atau tambah `#raw` untuk format bebas). Balas `/lanjut` jika diminta konfirmasi < 7 hari._',
+    '_Kirim teks saja (atau tambah #raw untuk format bebas)._',
   ].join('\n');
 }
 
@@ -358,34 +353,6 @@ async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
   return lines.join('\n');
 }
 
-async function handleButuhAdminCommand(supabase: SupabaseClient): Promise<string> {
-  const { data } = await supabase
-    .from('tickets')
-    .select('id, customer_id, name, runner_label, updated_at')
-    .eq('status', 'needs_admin')
-    .order('updated_at', { ascending: false })
-    .limit(10);
-
-  const list = (data || []) as Array<{
-    customer_id?: string | null;
-    name?: string | null;
-    runner_label?: string | null;
-    updated_at?: string | null;
-  }>;
-
-  if (list.length === 0) {
-    return '✅ Tidak ada tiket berstatus *Butuh Admin* saat ini.';
-  }
-
-  const lines = [`⚠️ *DAFTAR TIKET PERLU PENGECEKAN PETUGAS (${list.length}):*`, ''];
-  list.forEach((t, i) => {
-    const bot = t.runner_label ? ` — ${t.runner_label}` : '';
-    lines.push(`${i + 1}. *${t.name}* (\`${t.customer_id}\`)${bot}`);
-  });
-  lines.push('', '_Mohon menunggu tindak lanjut dari petugas piket ya 🙏_');
-  return lines.join('\n');
-}
-
 async function handleHasilHariIniCommand(supabase: SupabaseClient): Promise<string> {
   const todayWita = getWitaDateKey(new Date());
   const { data } = await supabase
@@ -505,35 +472,6 @@ async function handleCekTiketCommand(supabase: SupabaseClient, query: string): P
   return lines.join('\n');
 }
 
-async function handlePiketTodayCommand(
-  supabase: SupabaseClient,
-  settings: PiketWaReminderSettings
-): Promise<string> {
-  const evalRes = await evaluateTodayPiketReminders(supabase, settings);
-  if (evalRes.isDayOff) {
-    return `🗓️ *JADWAL PIKET (${evalRes.dateStr} WITA)*\nHari ini tercatat libur (${evalRes.holidayName || 'Akhir Pekan'}).`;
-  }
-  if (evalRes.candidates.length === 0) {
-    return `🗓️ *JADWAL PIKET (${evalRes.dateStr} WITA)*\nBelum ada petugas terjadwal piket hari ini.`;
-  }
-
-  const lines = [`🧑‍💻 *JADWAL PIKET HARI INI (${evalRes.dateStr} WITA)*`, ''];
-  evalRes.candidates.forEach((c, i) => {
-    const icon =
-      c.attendanceStatus === 'lengkap' ? '✅' : c.attendanceStatus === 'sebagian' ? '🟡' : '⏳';
-    const st =
-      c.attendanceStatus === 'lengkap'
-        ? 'Sudah lengkap'
-        : c.attendanceStatus === 'sebagian'
-        ? 'Sudah mulai'
-        : 'Belum absen';
-    lines.push(
-      `${i + 1}. ${icon} *${c.memberName}* — ${c.jobLabelText} (${c.shiftCode}, ${c.scheduleTime}) • _${st}_`
-    );
-  });
-  return lines.join('\n');
-}
-
 async function handleBatalAntreanCommand(supabase: SupabaseClient, query: string): Promise<string> {
   const cleanId = query.replace(/\D+/g, '').trim();
   if (!cleanId) {
@@ -637,9 +575,6 @@ export async function tryHandleWaSlashCommand(params: {
     case 'antrean':
       responseText = await handleAntreanCommand(params.supabase);
       break;
-    case 'butuhadmin':
-      responseText = await handleButuhAdminCommand(params.supabase);
-      break;
     case 'rekap':
       responseText = await handleRekapHariIniCommand(params.supabase);
       break;
@@ -651,9 +586,6 @@ export async function tryHandleWaSlashCommand(params: {
       break;
     case 'batal':
       responseText = await handleBatalAntreanCommand(params.supabase, parsed.args);
-      break;
-    case 'piket':
-      responseText = await handlePiketTodayCommand(params.supabase, params.settings);
       break;
     case 'idgrup':
       responseText = params.isGroup
