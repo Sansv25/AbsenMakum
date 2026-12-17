@@ -8,6 +8,7 @@ import {
   savePiketWaReminderSettings,
   sendFonnteWhatsApp,
 } from '@/lib/data/piket-reminder';
+import { processWaGroupTicketWebhook } from '@/lib/ticketing/wa-group-ticket';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,18 +65,26 @@ export async function POST(req: NextRequest) {
     const rawSender = typeof payload.sender === 'string' ? payload.sender.trim() : '';
     const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
     const rawSenderName = typeof payload.name === 'string' ? payload.name.trim() : '';
+    const rawParticipant =
+      typeof payload.pengirim === 'string'
+        ? payload.pengirim.trim()
+        : typeof payload.participant === 'string'
+        ? payload.participant.trim()
+        : typeof payload.author === 'string'
+        ? payload.author.trim()
+        : '';
+    const rawMediaUrl =
+      typeof payload.url === 'string'
+        ? payload.url.trim()
+        : typeof payload.file === 'string'
+        ? payload.file.trim()
+        : '';
     const inboxId =
       typeof payload.inboxid === 'string' || typeof payload.inboxid === 'number'
         ? String(payload.inboxid)
         : undefined;
 
-    // Abaikan chat grup atau pengirim kosong
-    if (!rawSender || rawSender.includes('@g.us')) {
-      return NextResponse.json({ ok: true, ignored: true });
-    }
-
-    const senderWa = toWhatsAppNumber(rawSender.split('@')[0]);
-    if (!isUsableWaNumber(senderWa)) {
+    if (!rawSender) {
       return NextResponse.json({ ok: true, ignored: true });
     }
 
@@ -86,6 +95,29 @@ export async function POST(req: NextRequest) {
     }
 
     const settings = await getPiketWaReminderSettings(sqlClient);
+    const effectiveToken = settings.fonnteToken || (process.env.FONNTE_TOKEN || '').trim();
+
+    // Tangani pesan dari Grup WA (@g.us) untuk input otomatis ke antrean Auto Tiket
+    if (rawSender.includes('@g.us')) {
+      const groupResult = await processWaGroupTicketWebhook({
+        supabase: sqlClient,
+        fonnteToken: effectiveToken,
+        botSenderPhone: settings.senderPhone,
+        groupJid: rawSender,
+        participantPhone: rawParticipant,
+        senderName: rawSenderName,
+        message: rawMessage,
+        mediaUrl: rawMediaUrl,
+        inboxId,
+      });
+      return NextResponse.json(groupResult);
+    }
+
+    const senderWa = toWhatsAppNumber(rawSender.split('@')[0]);
+    if (!isUsableWaNumber(senderWa)) {
+      return NextResponse.json({ ok: true, ignored: true });
+    }
+
     const previousActivatedIso = settings.waActivatedPhones[senderWa];
     const wasActivated = Boolean(previousActivatedIso);
     const nowIso = new Date().toISOString();
@@ -108,7 +140,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const effectiveToken = settings.fonnteToken || (process.env.FONNTE_TOKEN || '').trim();
     if (
       !settings.webhookAutoReplyEnabled ||
       !effectiveToken ||

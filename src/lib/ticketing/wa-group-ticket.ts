@@ -1,0 +1,555 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { parseCustomerBlock } from '@/lib/ticketing/parseCustomerBlock';
+import { parseBillingBlock } from '@/lib/ticketing/parseBillingBlock';
+import type { TicketCategory } from '@/lib/ticketing/types';
+import { saveEvidenceFileToNeon, sanitizeEvidencePath, toStoredMediaPath } from '@/lib/media/evidence-store';
+import { toWhatsAppNumber } from '@/lib/phone';
+import { sendFonnteWhatsApp } from '@/lib/data/piket-reminder';
+import { claimScheduledLock, releaseScheduledLock } from '@/lib/data/recap-lock';
+
+export type WaGroupParseResult =
+  | { kind: 'ignored'; reason: string }
+  | { kind: 'incomplete'; missingFields: string[] }
+  | {
+      kind: 'valid';
+      category: TicketCategory;
+      payload: {
+        customer_id: string;
+        pln_id: string;
+        phone: string;
+        alt_phone: string;
+        name: string;
+        address: string;
+        email: string;
+        regional: string;
+        office: string;
+        complaint: string;
+      };
+    };
+
+function cleanWhatsAppLineMarkdown(line: string): string {
+  let cleaned = line.trim();
+  // Hapus bullet WA di awal baris ("• ID:", "- Nama:")
+  cleaned = cleaned.replace(/^[•▪▫▸►\-–—]+\s+/, '');
+  // Hapus bold/italic WA yang membungkus label ("*ID Pelanggan:*" -> "ID Pelanggan:", "*Nama Pelanggan* :" -> "Nama Pelanggan :")
+  cleaned = cleaned.replace(/^\*+([^*]+?)\*+(\s*[:=-]?)/, '$1$2');
+  cleaned = cleaned.replace(/^_+([^_]+?)_+(\s*[:=-]?)/, '$1$2');
+  // Bersihkan tanda "*" tersisa di awal/akhir nilai singkat
+  cleaned = cleaned.replace(/^([A-Za-z0-9.\s/]+?)\s*\*+\s*([:=-])\s*(.+)$/, '$1$2 $3');
+  return cleaned.trim();
+}
+
+export function normalizeWaFormText(rawText: string): string {
+  return String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(cleanWhatsAppLineMarkdown)
+    .join('\n');
+}
+
+function formatBillingDateIndonesian(dateStr: string): string {
+  if (!dateStr) return '-';
+  try {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    return new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(dt);
+  } catch {
+    return dateStr;
+  }
+}
+
+function simpleTextHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function isBotOwnReply(rawMessage: string): boolean {
+  const trimmed = rawMessage.trim();
+  return (
+    trimmed.startsWith('⏳ *Tiket') ||
+    trimmed.startsWith('ℹ️ Tiket') ||
+    trimmed.startsWith('⚠️ Format formulir') ||
+    trimmed.startsWith('Halo *')
+  );
+}
+
+function cleanComplaintText(rawComplaint: string): string {
+  const lines = rawComplaint
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^(?:keluhan|kendala)\s*[:=-]?$/i.test(l));
+  return lines.join('\n').trim();
+}
+
+export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResult {
+  const trimmed = String(rawMessage || '').trim();
+  if (!trimmed || isBotOwnReply(trimmed)) {
+    return { kind: 'ignored', reason: 'empty_or_bot_reply' };
+  }
+
+  const normalizedText = normalizeWaFormText(trimmed);
+  const parsed = parseCustomerBlock(normalizedText);
+  const parsedBilling = parseBillingBlock(normalizedText);
+
+  const hasExplicitFormLabels =
+    /(?:^|\n)\s*(?:id\s*pelanggan|customer\s*id|id\s*pln|no(?:mor)?\s*meter|nama\s*pelanggan|kantor\s*perwakilan|keluhan|kendala)\b/i.test(
+      normalizedText
+    );
+  const cleanCustomerId = (parsed.customer_id || '').replace(/\s+/g, '').trim();
+  const hasDigitCustomerId = /^\d{8,16}$/.test(cleanCustomerId);
+  const hasIdentitySignals = Boolean(
+    parsed.name.trim() ||
+      parsed.pln_id.trim() ||
+      parsed.phone.trim() ||
+      parsed.address.trim() ||
+      parsed.regional.trim() ||
+      parsed.office.trim()
+  );
+
+  // Bukan formulir jika tidak ada label formulir dan tidak punya kombinasi ID Pelanggan + data identitas
+  if (!hasExplicitFormLabels && !(hasDigitCustomerId && hasIdentitySignals)) {
+    return { kind: 'ignored', reason: 'not_a_form' };
+  }
+
+  // Ekstrak field tambahan jika user mengirim formulir Ubah Data / Fix Billing
+  const emailNewMatch = normalizedText.match(/(?:email\s*baru)\s*[:=-]\s*([^\s\n]+)/i);
+  const phoneNewMatch = normalizedText.match(
+    /(?:(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru)\s*[:=-]\s*([^\n]+)/i
+  );
+  const userNewMatch = normalizedText.match(/(?:username|ssid|nama\s*wi-?fi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
+  const passNewMatch = normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
+
+  const newEmail = emailNewMatch?.[1]?.trim() || '';
+  const newPhone = phoneNewMatch?.[1]?.trim() || '';
+  const newUsername = userNewMatch?.[1]?.trim() || '';
+  const newPassword = passNewMatch?.[1]?.trim() || '';
+
+  const hasBillingData = Boolean(
+    parsedBilling.invoice_number ||
+      parsedBilling.billing_status ||
+      parsedBilling.payment_amount ||
+      parsedBilling.last_payment_date ||
+      /\[KATEGORI:\s*FIX\s*BILLING\]|fix\s*billing|tiket\s*fdb/i.test(normalizedText)
+  );
+  const hasUbahData = Boolean(
+    newEmail ||
+      newPhone ||
+      newUsername ||
+      newPassword ||
+      /\[KATEGORI:\s*UBAH\s*DATA\]/i.test(normalizedText)
+  );
+
+  let category: TicketCategory = 'gangguan';
+  if (hasBillingData) {
+    category = 'fix_billing';
+  } else if (hasUbahData) {
+    category = 'ubah_data';
+  }
+
+  let complaint = cleanComplaintText(parsed.complaint || '');
+
+  if (category === 'ubah_data' && !/\[KATEGORI:\s*UBAH\s*DATA\]/i.test(complaint)) {
+    const changeParts: string[] = [];
+    if (newUsername || newPassword) changeParts.push('Ubah Password / Username WiFi');
+    if (newEmail) changeParts.push('Ubah Email');
+    if (newPhone) changeParts.push('Ubah No. Telepon / WA');
+    if (changeParts.length === 0) changeParts.push('Ubah Data Lainnya');
+
+    const lines = ['[KATEGORI: UBAH DATA]', `Jenis Permintaan: ${changeParts.join(', ')}`];
+    if (newUsername) lines.push(`• Username / SSID Baru: ${newUsername}`);
+    if (newPassword) lines.push(`• Password Baru: ${newPassword}`);
+    if (newEmail) lines.push(`• Email Baru: ${newEmail}`);
+    if (newPhone) lines.push(`• No. Telepon / WA Baru: ${newPhone}`);
+    if (complaint) lines.push(`Keterangan: ${complaint}`);
+    complaint = lines.join('\n');
+  } else if (category === 'fix_billing' && !/\[KATEGORI:\s*FIX\s*BILLING\]/i.test(complaint)) {
+    const lines = ['[KATEGORI: FIX BILLING]'];
+    if (parsedBilling.last_payment_date) {
+      const timeSuffix = parsedBilling.last_payment_time ? ` (${parsedBilling.last_payment_time})` : '';
+      lines.push(`• Tanggal Bayar Terakhir: ${formatBillingDateIndonesian(parsedBilling.last_payment_date)}${timeSuffix}`);
+    }
+    if (parsedBilling.billing_status) lines.push(`• Status Pembayaran: ${parsedBilling.billing_status}`);
+    if (parsedBilling.billing_month) lines.push(`• Tahun Bulan Tagihan: ${parsedBilling.billing_month}`);
+    if (parsedBilling.invoice_number) lines.push(`• No. Invoice: ${parsedBilling.invoice_number}`);
+    if (parsedBilling.payment_amount) lines.push(`• Nominal Pembayaran: ${parsedBilling.payment_amount}`);
+    if (parsedBilling.usage_period) lines.push(`• Periode Penggunaan: ${parsedBilling.usage_period}`);
+    if (parsedBilling.payment_channel) lines.push(`• Channel Pembayaran: ${parsedBilling.payment_channel}`);
+    lines.push(`Keterangan: ${complaint || 'Mohon bantu fix billing / sinkronisasi status pembayaran pelanggan.'}`);
+    complaint = lines.join('\n');
+  }
+
+  const missingFields: string[] = [];
+  if (!cleanCustomerId) missingFields.push('ID Pelanggan');
+  if (!parsed.name.trim()) missingFields.push('Nama Pelanggan');
+  if (!complaint) missingFields.push('Keluhan / Keterangan');
+
+  if (missingFields.length > 0) {
+    return { kind: 'incomplete', missingFields };
+  }
+
+  return {
+    kind: 'valid',
+    category,
+    payload: {
+      customer_id: cleanCustomerId,
+      pln_id: parsed.pln_id.trim(),
+      phone: parsed.phone.trim(),
+      alt_phone: parsed.alt_phone.trim(),
+      name: parsed.name.trim(),
+      address: parsed.address.trim(),
+      email: parsed.email.trim(),
+      regional: parsed.regional.trim(),
+      office: parsed.office.trim(),
+      complaint,
+    },
+  };
+}
+
+async function attachMediaFromUrl(params: {
+  supabase: SupabaseClient;
+  ticketId: string;
+  mediaUrl: string;
+  uploaderUserId: string;
+}): Promise<boolean> {
+  const cleanUrl = params.mediaUrl.trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return false;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(cleanUrl, { signal: controller.signal });
+    if (!res.ok) return false;
+
+    const rawContentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!rawContentType.startsWith('image/')) return false;
+
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 5 * 1024 * 1024) return false;
+
+    const ext = rawContentType === 'image/png' ? 'png' : rawContentType === 'image/webp' ? 'webp' : 'jpg';
+    const rawPath = sanitizeEvidencePath(`${params.ticketId}/${Date.now()}_wa.${ext}`);
+    if (!rawPath) return false;
+
+    const storedPath = toStoredMediaPath('ticket-images', rawPath);
+    await saveEvidenceFileToNeon({
+      path: storedPath,
+      userId: params.uploaderUserId,
+      contentType: rawContentType,
+      bytes: buf,
+    });
+
+    await params.supabase.from('ticket_images').insert({
+      ticket_id: params.ticketId,
+      storage_path: rawPath,
+      mime: rawContentType,
+      size_bytes: buf.byteLength,
+    });
+
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function getReadableTicketStatus(status: string | null | undefined): string {
+  switch (status) {
+    case 'queued':
+      return 'Menunggu di Antrean';
+    case 'in_conversation':
+      return 'Sedang Dikerjakan Bot';
+    case 'needs_admin':
+      return 'Butuh Tindakan Admin';
+    default:
+      return status || 'Aktif';
+  }
+}
+
+export async function processWaGroupTicketWebhook(params: {
+  supabase: SupabaseClient;
+  fonnteToken: string;
+  botSenderPhone?: string;
+  groupJid: string;
+  participantPhone?: string;
+  senderName?: string;
+  message: string;
+  mediaUrl?: string;
+  inboxId?: string;
+}): Promise<{
+  ok: true;
+  group: true;
+  handled: boolean;
+  reason?: string;
+  ticketId?: string;
+  replied?: boolean;
+  detail?: string;
+}> {
+  const participantWa = params.participantPhone ? toWhatsAppNumber(params.participantPhone.split('@')[0]) : '';
+  const botWa = params.botSenderPhone ? toWhatsAppNumber(params.botSenderPhone) : '';
+  if (botWa && participantWa && participantWa === botWa) {
+    return { ok: true, group: true, handled: false, reason: 'self_message' };
+  }
+
+  const parsedResult = parseWaGroupTicketMessage(params.message);
+
+  if (parsedResult.kind === 'ignored') {
+    return { ok: true, group: true, handled: false, reason: parsedResult.reason };
+  }
+
+  if (parsedResult.kind === 'incomplete') {
+    if (params.fonnteToken) {
+      const reply = `⚠️ Format formulir belum lengkap. Bagian yang belum terbaca: *${parsedResult.missingFields.join(', ')}*.\n\nPastikan pesan memuat minimal *ID Pelanggan*, *Nama Pelanggan*, dan *Keluhan* agar bisa masuk antrean Auto Tiket.`;
+      const sendRes = await sendFonnteWhatsApp({
+        token: params.fonnteToken,
+        target: params.groupJid,
+        message: reply,
+        inboxid: params.inboxId,
+      });
+      return {
+        ok: true,
+        group: true,
+        handled: false,
+        reason: 'incomplete_form',
+        replied: sendRes.ok,
+        detail: sendRes.detail,
+      };
+    }
+    return { ok: true, group: true, handled: false, reason: 'incomplete_form' };
+  }
+
+  const { payload, category } = parsedResult;
+  const dedupeKey = `wa_group_ticket_lock_${simpleTextHash(
+    `${params.groupJid}:${payload.customer_id}:${payload.complaint.slice(0, 120)}`
+  )}`;
+
+  const lockClaim = await claimScheduledLock(params.supabase, dedupeKey, { ttlMs: 120_000 });
+  if (!lockClaim.acquired) {
+    return {
+      ok: true,
+      group: true,
+      handled: false,
+      reason: 'duplicate_webhook_ignored',
+    };
+  }
+
+  let createdTicketId: string | null = null;
+  try {
+    // Cek apakah ID Pelanggan masih punya tiket aktif di antrean / bot / butuh admin
+    const { data: activeExisting } = await params.supabase
+      .from('tickets')
+      .select('id, name, status')
+      .eq('customer_id', payload.customer_id)
+      .in('status', ['queued', 'in_conversation', 'needs_admin'])
+      .limit(1)
+      .maybeSingle();
+
+    if (activeExisting) {
+      if (params.fonnteToken) {
+        const statusLabel = getReadableTicketStatus(
+          typeof activeExisting.status === 'string' ? activeExisting.status : null
+        );
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: `ℹ️ Tiket untuk *${activeExisting.name || payload.name}* (ID: \`${payload.customer_id}\`) sudah ada di antrean/proses (*${statusLabel}*). Tidak dibuat ganda.`,
+          inboxid: params.inboxId,
+        });
+        return {
+          ok: true,
+          group: true,
+          handled: false,
+          reason: 'active_ticket_exists',
+          ticketId: String(activeExisting.id),
+          replied: sendRes.ok,
+          detail: sendRes.detail,
+        };
+      }
+      return {
+        ok: true,
+        group: true,
+        handled: false,
+        reason: 'active_ticket_exists',
+        ticketId: String(activeExisting.id),
+      };
+    }
+
+    // Cocokkan pengirim WA dengan profil petugas jika ada
+    let matchedProfileId: string | null = null;
+    let matchedProfileName: string | null = null;
+    if (participantWa) {
+      const { data: profilesData } = await params.supabase
+        .from('profiles')
+        .select('id, full_name, email, phone');
+      for (const p of (profilesData || []) as Array<{
+        id?: string;
+        full_name?: string | null;
+        email?: string | null;
+        phone?: string | null;
+      }>) {
+        if (toWhatsAppNumber(p.phone) === participantWa) {
+          matchedProfileId = p.id ? String(p.id) : null;
+          matchedProfileName = (p.full_name || p.email || '').trim() || null;
+          break;
+        }
+      }
+    }
+
+    const creatorLabel =
+      matchedProfileName ||
+      (params.senderName ? `${params.senderName} (Grup WA)` : 'Grup WA (Fonnte)');
+
+    const insertPayload: Record<string, unknown> = {
+      customer_id: payload.customer_id,
+      pln_id: payload.pln_id || null,
+      phone: payload.phone || null,
+      alt_phone: payload.alt_phone || null,
+      name: payload.name,
+      address: payload.address || null,
+      email: payload.email || null,
+      regional: payload.regional || null,
+      office: payload.office || null,
+      complaint: payload.complaint,
+      status: 'queued',
+      mode: 'ai',
+      created_by: matchedProfileId,
+      creator_name: creatorLabel,
+    };
+
+    let { data: ticket, error: ticketError } = await params.supabase
+      .from('tickets')
+      .insert(insertPayload)
+      .select('*')
+      .single();
+
+    if (ticketError && ticketError.message?.includes('alt_phone')) {
+      const fallbackComplaint = payload.alt_phone
+        ? `${payload.complaint}\n\nCP Alt: ${payload.alt_phone}`
+        : payload.complaint;
+      const fallbackPayload: Record<string, unknown> = {
+        ...insertPayload,
+        complaint: fallbackComplaint,
+      };
+      delete fallbackPayload.alt_phone;
+      const retryRes = await params.supabase
+        .from('tickets')
+        .insert(fallbackPayload)
+        .select('*')
+        .single();
+      ticket = retryRes.data;
+      ticketError = retryRes.error;
+    }
+
+    if (ticketError || !ticket) {
+      throw new Error(ticketError?.message || 'Gagal menyimpan tiket ke database.');
+    }
+
+    createdTicketId = String(ticket.id);
+
+    // Upload lampiran gambar jika Fonnte mengirim media URL (paket berbayar)
+    let hasImageAttached = false;
+    if (params.mediaUrl) {
+      hasImageAttached = await attachMediaFromUrl({
+        supabase: params.supabase,
+        ticketId: createdTicketId,
+        mediaUrl: params.mediaUrl,
+        uploaderUserId: matchedProfileId || '00000000-0000-0000-0000-000000000000',
+      });
+    }
+
+    // Catat riwayat di ticket_events
+    await params.supabase.from('ticket_events').insert({
+      ticket_id: createdTicketId,
+      event_type: 'created',
+      title: 'Tiket Masuk via Grup WA',
+      description: `Tiket diterima otomatis dari Grup WA oleh ${creatorLabel} dan dimasukkan ke antrean Auto Tiket.`,
+      created_by: matchedProfileId,
+      creator_name: creatorLabel,
+    });
+
+    // Masukkan ke queue_order di ticketing_settings
+    try {
+      const { data: currentQueue } = await params.supabase
+        .from('ticketing_settings')
+        .select('value')
+        .eq('key', 'queue_order')
+        .maybeSingle();
+
+      const newOrder = Array.isArray(currentQueue?.value)
+        ? [...currentQueue.value, createdTicketId]
+        : [createdTicketId];
+
+      await params.supabase.from('ticketing_settings').upsert({
+        key: 'queue_order',
+        value: newOrder,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      // Abaikan jika gagal update urutan antrean
+    }
+
+    let replyOk = false;
+    let replyDetail = '';
+    if (params.fonnteToken) {
+      const categoryLabel =
+        category === 'fix_billing'
+          ? 'Fix Billing'
+          : category === 'ubah_data'
+          ? 'Ubah Data'
+          : 'Gangguan';
+      const firstComplaintLine =
+        payload.complaint
+          .split('\n')
+          .find((l) => !l.startsWith('[KATEGORI'))
+          ?.trim() || payload.complaint;
+      const shortComplaint =
+        firstComplaintLine.length > 140
+          ? `${firstComplaintLine.slice(0, 137)}...`
+          : firstComplaintLine;
+
+      const replyMessage = [
+        '⏳ *Tiket Sedang Dikerjakan (Auto Tiket)*',
+        '',
+        `• Pelanggan: *${payload.name}*`,
+        `• ID Pelanggan: \`${payload.customer_id}\``,
+        `• Kategori: ${categoryLabel}`,
+        `• Keluhan: ${shortComplaint}`,
+        ...(hasImageAttached ? ['• Foto Lampiran: Tersimpan ke tiket'] : []),
+        '',
+        'Formulir sudah masuk ke antrean *Auto Tiket* dan sedang dikerjakan oleh bot.',
+      ].join('\n');
+
+      const sendRes = await sendFonnteWhatsApp({
+        token: params.fonnteToken,
+        target: params.groupJid,
+        message: replyMessage,
+        inboxid: params.inboxId,
+      });
+      replyOk = sendRes.ok;
+      replyDetail = sendRes.detail;
+    }
+
+    return {
+      ok: true,
+      group: true,
+      handled: true,
+      ticketId: createdTicketId,
+      replied: replyOk,
+      detail: replyDetail,
+    };
+  } finally {
+    // Lepas lock agar formulir serupa tetap bisa dikirim lagi nanti jika tiket sebelumnya sudah selesai,
+    // karena duplikasi aktif sudah dicegah oleh pengecekan status tickets IN ('queued','in_conversation','needs_admin').
+    await releaseScheduledLock(params.supabase, lockClaim);
+  }
+}

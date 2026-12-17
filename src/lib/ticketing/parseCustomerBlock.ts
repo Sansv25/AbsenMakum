@@ -28,8 +28,8 @@ export function parseCustomerBlock(text: string): ParsedCustomerData {
   const labelMap: { key: keyof Omit<ParsedCustomerData, 'complaint'>; patterns: RegExp[] }[] = [
     { key: 'customer_id', patterns: [/^(?:id\s*pelanggan|customer\s*id|id\s*cust(?:omer)?|id(?!\s*(?:pln|meter)))\b/i] },
     { key: 'pln_id', patterns: [/^(?:id\s*pln|no(?:mor)?\s*meter(?:an)?|id\s*meter)\b/i] },
-    { key: 'alt_phone', patterns: [/^(?:cp\s*alt(?:ernatif)?|no(?:mor)?\s*(?:alt|alternatif)|(?:telepon|telp|hp|wa)\s*(?:alt|alternatif)|kontak\s*(?:alt|alternatif))\b/i] },
-    { key: 'phone', patterns: [/^(?:telepon|no(?:mor)?\s*(?:tlp|telp|hp|wa|telepon)|phone|cp(?!\s*alt))\b/i] },
+    { key: 'alt_phone', patterns: [/^(?:cp\s*alt(?:ernatif)?|no(?:mor)?\.?\s*(?:alt|alternatif)|(?:telepon|telp|hp|wa)(?:\s*\/\s*(?:telp|hp|wa))?\s*(?:alt|alternatif)|kontak\s*(?:alt|alternatif))\b/i] },
+    { key: 'phone', patterns: [/^(?:telepon|no(?:mor)?\.?\s*(?:tlp|telp|hp|wa|telepon)(?:\s*\/\s*(?:tlp|telp|hp|wa|telepon))?|phone|cp(?!\s*alt))\b/i] },
     { key: 'name', patterns: [/^(?:nama\s*pelanggan|nama\s*lengkap|nama(?!\s*(?:wifi|wi-fi|ssid|sandi|hotspot|network|jaringan|perangkat|modem|baru)))\b/i] },
     { key: 'address', patterns: [/^(?:alamat\s*instalasi|alamat\s*lengkap|alamat)\b/i] },
     { key: 'email', patterns: [/^(?:email|e-mail)\b/i] },
