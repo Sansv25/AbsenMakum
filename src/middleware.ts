@@ -30,7 +30,8 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/media') ||
     pathname.startsWith('/api/fonnte/webhook') ||
     pathname.startsWith('/api/public') ||
-    pathname.startsWith('/api/schedule/reminders/bot-vcard')
+    pathname.startsWith('/api/schedule/reminders/bot-vcard') ||
+    (pathname.startsWith('/api/ticketing/') && pathname.endsWith('/notify-wa'))
   ) {
     return NextResponse.next({ request });
   }

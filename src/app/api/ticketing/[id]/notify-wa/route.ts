@@ -38,6 +38,12 @@ export async function POST(
       );
     } else {
       supabase = await createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+      }
     }
 
     const { data: ticket, error: ticketError } = await supabase
