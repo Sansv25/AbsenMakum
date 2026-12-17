@@ -63,7 +63,14 @@ export async function POST(req: NextRequest) {
     }
 
     const rawSender = typeof payload.sender === 'string' ? payload.sender.trim() : '';
-    const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+    const rawMsgField = typeof payload.message === 'string' ? payload.message.trim() : '';
+    const rawPesanField = typeof payload.pesan === 'string' ? payload.pesan.trim() : '';
+    const rawMessage =
+      (!rawMsgField || rawMsgField.toLowerCase() === 'non-text message') &&
+      rawPesanField &&
+      rawPesanField.toLowerCase() !== 'non-text message'
+        ? rawPesanField
+        : rawMsgField;
     const rawSenderName = typeof payload.name === 'string' ? payload.name.trim() : '';
     const rawParticipant =
       typeof payload.member === 'string'
@@ -103,6 +110,7 @@ export async function POST(req: NextRequest) {
             name: rawSenderName.slice(0, 60),
             keys: Object.keys(payload).slice(0, 20),
             messagePreview: rawMessage.slice(0, 120),
+            pesanPreview: rawPesanField.slice(0, 120),
             hasMediaUrl: Boolean(rawMediaUrl),
             outcome,
           },
