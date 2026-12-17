@@ -66,7 +66,9 @@ export async function POST(req: NextRequest) {
     const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
     const rawSenderName = typeof payload.name === 'string' ? payload.name.trim() : '';
     const rawParticipant =
-      typeof payload.pengirim === 'string'
+      typeof payload.member === 'string'
+        ? payload.member.trim()
+        : typeof payload.pengirim === 'string'
         ? payload.pengirim.trim()
         : typeof payload.participant === 'string'
         ? payload.participant.trim()
@@ -84,14 +86,36 @@ export async function POST(req: NextRequest) {
         ? String(payload.inboxid)
         : undefined;
 
-    if (!rawSender) {
-      return NextResponse.json({ ok: true, ignored: true });
-    }
-
     const dbUrl = (process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || '').trim();
     const sqlClient = dbUrl ? createNeonSqlCronClient(dbUrl) : null;
     if (!sqlClient) {
       return NextResponse.json({ ok: true, skipped: 'Database cron client not configured' });
+    }
+
+    const recordDebugHit = async (outcome: Record<string, unknown>) => {
+      try {
+        await sqlClient.from('ticketing_settings').upsert({
+          key: 'fonnte_webhook_last_hit',
+          value: {
+            receivedAt: new Date().toISOString(),
+            sender: rawSender.slice(0, 80),
+            member: rawParticipant.slice(0, 40),
+            name: rawSenderName.slice(0, 60),
+            keys: Object.keys(payload).slice(0, 20),
+            messagePreview: rawMessage.slice(0, 120),
+            hasMediaUrl: Boolean(rawMediaUrl),
+            outcome,
+          },
+          updated_at: new Date().toISOString(),
+        });
+      } catch {
+        // Abaikan error log debug webhook
+      }
+    };
+
+    if (!rawSender) {
+      await recordDebugHit({ ignored: 'empty_sender' });
+      return NextResponse.json({ ok: true, ignored: true });
     }
 
     const settings = await getPiketWaReminderSettings(sqlClient);
@@ -110,6 +134,7 @@ export async function POST(req: NextRequest) {
         mediaUrl: rawMediaUrl,
         inboxId,
       });
+      await recordDebugHit(groupResult);
       return NextResponse.json(groupResult);
     }
 
