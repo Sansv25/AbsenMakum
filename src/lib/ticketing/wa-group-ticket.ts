@@ -6,6 +6,7 @@ import { saveEvidenceFileToNeon, sanitizeEvidencePath, toStoredMediaPath } from 
 import { toWhatsAppNumber } from '@/lib/phone';
 import {
   getPiketWaReminderSettings,
+  isUsableWaNumber,
   sendFonnteWhatsApp,
 } from '@/lib/data/piket-reminder';
 import { getCustomerForwardCopyText, isOfficialTicketNumber } from '@/lib/ticketing/format';
@@ -1005,6 +1006,106 @@ export async function getActiveBotAvailability(
   };
 }
 
+export interface ActiveBotOperator {
+  name: string;
+  waNumber: string | null;
+  email: string | null;
+}
+
+/** Resolve the piket operator currently running the bot for a ticket so WA group alerts can mention them. */
+export async function resolveActiveBotOperator(
+  supabase: SupabaseClient,
+  ticket: {
+    id: string;
+    runner_id?: string | null;
+    runner_ig_id?: string | null;
+  }
+): Promise<ActiveBotOperator | null> {
+  try {
+    let runnerId = ticket.runner_id || null;
+    let runnerIgId = ticket.runner_ig_id || null;
+
+    if (!runnerId && !runnerIgId && ticket.id) {
+      const { data: ticketRow } = await supabase
+        .from('tickets')
+        .select('runner_id, runner_ig_id')
+        .eq('id', ticket.id)
+        .maybeSingle();
+      const row = ticketRow as { runner_id?: string | null; runner_ig_id?: string | null } | null;
+      runnerId = row?.runner_id || null;
+      runnerIgId = row?.runner_ig_id || null;
+    }
+
+    const nowMs = Date.now();
+    const [{ data: workerRows }, { data: hbRow }, { data: profilesData }] = await Promise.all([
+      supabase
+        .from('bot_workers')
+        .select('bot_id, ig_user_id, user_email, status, last_heartbeat')
+        .order('last_heartbeat', { ascending: false }),
+      supabase
+        .from('ticketing_settings')
+        .select('value, updated_at')
+        .eq('key', 'bot_runner_heartbeat')
+        .maybeSingle(),
+      supabase.from('profiles').select('id, full_name, email, phone'),
+    ]);
+
+    const workers = Array.isArray(workerRows)
+      ? (workerRows as Array<{
+          bot_id?: string | null;
+          ig_user_id?: string | null;
+          user_email?: string | null;
+          status?: string | null;
+          last_heartbeat?: string | null;
+        }>)
+      : [];
+
+    const matchedWorker =
+      (runnerId && workers.find((w) => w.bot_id === runnerId)) ||
+      (runnerIgId && workers.find((w) => w.ig_user_id === runnerIgId)) ||
+      workers.find((w) => {
+        if (w.status !== 'online' || !w.last_heartbeat) return false;
+        const hbMs = Date.parse(w.last_heartbeat);
+        return Number.isFinite(hbMs) && nowMs - hbMs < 45_000;
+      }) ||
+      workers[0] ||
+      null;
+
+    const hbVal = (hbRow?.value && typeof hbRow.value === 'object' ? hbRow.value : null) as {
+      user_email?: string | null;
+    } | null;
+
+    const candidateEmail = (matchedWorker?.user_email || hbVal?.user_email || '').trim().toLowerCase();
+    const profiles = Array.isArray(profilesData)
+      ? (profilesData as Array<{
+          full_name?: string | null;
+          email?: string | null;
+          phone?: string | null;
+        }>)
+      : [];
+
+    const matchedProfile = candidateEmail
+      ? profiles.find((p) => (p.email || '').trim().toLowerCase() === candidateEmail)
+      : null;
+
+    const name =
+      (matchedProfile?.full_name || '').trim() ||
+      (candidateEmail ? candidateEmail.split('@')[0] : '');
+    if (!name) return null;
+
+    const waRaw = matchedProfile?.phone ? toWhatsAppNumber(matchedProfile.phone) : '';
+    const waNumber = waRaw && isUsableWaNumber(waRaw) ? waRaw : null;
+
+    return {
+      name,
+      waNumber,
+      email: candidateEmail || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function notifyWaGroupTicketOutcome(
   supabase: SupabaseClient,
   ticket: {
@@ -1013,6 +1114,8 @@ export async function notifyWaGroupTicketOutcome(
     name?: string | null;
     status?: string | null;
     ticket_number?: string | null;
+    runner_id?: string | null;
+    runner_ig_id?: string | null;
   },
   options?: { escalationReason?: string | null }
 ): Promise<{ notified: boolean; reason?: string; detail?: string }> {
@@ -1073,10 +1176,24 @@ export async function notifyWaGroupTicketOutcome(
       return { notified: false, reason: 'missing_fonnte_token' };
     }
 
-    const custName = String(ticket.name || sourceVal.name || '-').trim();
+    const rawCustName = String(ticket.name || sourceVal.name || '-').trim();
+    const custName = rawCustName.replace(/\s*[:=-]+\s*$/, '').trim() || rawCustName;
     const custId = String(ticket.customer_id || sourceVal.customerId || '-').trim();
     const isOfficial = isOfficialTicketNumber(trimmedNumber);
     const customerInfoText = trimmedNumber && !isOfficial ? getCustomerForwardCopyText(trimmedNumber) : '';
+    const needsOperatorMention = isEscalationAlert || !isOfficial || status === 'failed';
+    const activeOperator = needsOperatorMention
+      ? await resolveActiveBotOperator(supabase, {
+          id: ticketId,
+          runner_id: ticket.runner_id,
+          runner_ig_id: ticket.runner_ig_id,
+        })
+      : null;
+    const reviewLine = activeOperator
+      ? activeOperator.waNumber
+        ? `Tiket sedang ditinjau oleh *${activeOperator.name}* @${activeOperator.waNumber}`
+        : `Tiket sedang ditinjau oleh *${activeOperator.name}*`
+      : null;
 
     let messageLines: string[];
     if (isEscalationAlert) {
@@ -1087,7 +1204,7 @@ export async function notifyWaGroupTicketOutcome(
       messageLines = [
         `⚠️ *Perlu Pengecekan Petugas* — *${custName}* (\`${custId}\`)`,
         compactReason,
-        'Mohon menunggu tindak lanjut dari petugas piket ya 🙏',
+        reviewLine || 'Mohon menunggu tindak lanjut dari petugas piket ya 🙏',
       ];
     } else if (isOfficial) {
       messageLines = [
@@ -1099,17 +1216,20 @@ export async function notifyWaGroupTicketOutcome(
       messageLines = [
         `✅ *Selesai:* *${summaryLabel}*`,
         `${custName} (\`${custId}\`)`,
+        ...(reviewLine ? [reviewLine] : []),
         ...(customerInfoText && customerInfoText !== trimmedNumber ? [`_${customerInfoText}_`] : []),
       ];
     } else if (status === 'failed') {
       messageLines = [
         `❌ *Tiket Gagal* — ${custName} (\`${custId}\`)`,
         ...(trimmedNumber ? [trimmedNumber] : []),
+        ...(reviewLine ? [reviewLine] : []),
       ];
     } else {
       messageLines = [
         `📝 *Update (${getReadableTicketStatus(status)}):* *${trimmedNumber}*`,
         `${custName} (\`${custId}\`)`,
+        ...(reviewLine ? [reviewLine] : []),
         ...(customerInfoText && customerInfoText !== trimmedNumber ? [`_${customerInfoText}_`] : []),
       ];
     }
