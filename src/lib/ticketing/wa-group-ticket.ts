@@ -1106,6 +1106,24 @@ export async function resolveActiveBotOperator(
   }
 }
 
+export function shouldMentionOperatorForOutcome(
+  status: string,
+  ticketNumber: string,
+  isEscalationAlert: boolean
+): boolean {
+  if (isEscalationAlert || status === 'failed') return true;
+  if (isOfficialTicketNumber(ticketNumber)) return false;
+
+  const trimmed = String(ticketNumber || '').trim();
+  if (!trimmed) {
+    return status === 'closed' || status === 'needs_admin';
+  }
+
+  return /(?:sesi\s*diakhiri|tidak\s*dapat\s*ditindaklanjuti|butuh\s*(?:tindakan\s*)?admin|perlu\s*pengecekan)/i.test(
+    trimmed
+  );
+}
+
 export async function notifyWaGroupTicketOutcome(
   supabase: SupabaseClient,
   ticket: {
@@ -1181,7 +1199,7 @@ export async function notifyWaGroupTicketOutcome(
     const custId = String(ticket.customer_id || sourceVal.customerId || '-').trim();
     const isOfficial = isOfficialTicketNumber(trimmedNumber);
     const customerInfoText = trimmedNumber && !isOfficial ? getCustomerForwardCopyText(trimmedNumber) : '';
-    const needsOperatorMention = isEscalationAlert || !isOfficial || status === 'failed';
+    const needsOperatorMention = shouldMentionOperatorForOutcome(status, trimmedNumber, isEscalationAlert);
     const activeOperator = needsOperatorMention
       ? await resolveActiveBotOperator(supabase, {
           id: ticketId,
@@ -1190,9 +1208,7 @@ export async function notifyWaGroupTicketOutcome(
         })
       : null;
     const reviewLine = activeOperator
-      ? activeOperator.waNumber
-        ? `Tiket sedang ditinjau oleh *${activeOperator.name}* @${activeOperator.waNumber}`
-        : `Tiket sedang ditinjau oleh *${activeOperator.name}*`
+      ? `Tiket sedang ditinjau oleh *@${activeOperator.name}*`
       : null;
 
     let messageLines: string[];
