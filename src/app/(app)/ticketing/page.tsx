@@ -1853,12 +1853,13 @@ export default function TicketingDashboardPage() {
           /* ========================================================================= */
           <div className="bg-white dark:bg-slate-900 border border-gray-200/90 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-gray-100 dark:divide-slate-800/80 shadow-2xs">
             {/* Table Header (Desktop) */}
-            <div className="hidden lg:grid grid-cols-12 gap-3 px-4 py-2.5 bg-gray-50/90 dark:bg-slate-800/80 text-[10px] font-bold text-gray-400 dark:text-slate-400 uppercase tracking-wider items-center">
-              <div className="col-span-4">Pelanggan &amp; ID</div>
-              <div className="col-span-3">Keluhan</div>
-              <div className="col-span-2">Output / Resolusi</div>
-              <div className="col-span-2">Status</div>
-              <div className="col-span-1 text-right">Aksi</div>
+            <div className="hidden lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2.4fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_144px] gap-3 px-4 py-2.5 bg-gray-50/90 dark:bg-slate-800/80 text-[10px] font-bold text-gray-400 dark:text-slate-400 uppercase tracking-wider items-center">
+              <div>Pelanggan &amp; ID</div>
+              <div>Keluhan</div>
+              <div>Pengirim &amp; Waktu</div>
+              <div>Output / Resolusi</div>
+              <div>Status</div>
+              <div className="text-right">Aksi</div>
             </div>
 
             {/* List Rows */}
@@ -1870,12 +1871,18 @@ export default function TicketingDashboardPage() {
               const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
               const isForwarded = Boolean(ticket.is_forwarded_to_user);
               const categoryMeta = getTicketCategoryMeta(getTicketCategory(ticket.complaint));
+              const creatorLabel = (ticket.creator_name || 'Admin').trim();
+              const cleanComplaintPreview = (ticket.complaint || '')
+                .replace(/^\[RAW_WA_TEXT\]\s*/i, '')
+                .replace(/\[KATEGORI:[^\]]+\]\s*/gi, '')
+                .replace(/\s+/g, ' ')
+                .trim();
 
               return (
                 <div
                   key={ticket.id}
                   onClick={() => router.push(`/ticketing/${ticket.id}`)}
-                  className={`group px-3 sm:px-4 py-2 sm:py-2.5 transition-colors cursor-pointer flex flex-col lg:grid lg:grid-cols-12 gap-1.5 lg:gap-3 items-start lg:items-center ${
+                  className={`group px-3 sm:px-4 py-2.5 transition-colors cursor-pointer flex flex-col lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2.4fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1.3fr)_144px] gap-2 lg:gap-3 items-start lg:items-center ${
                     isForwarded
                       ? 'bg-emerald-50/85 dark:bg-emerald-950/30 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/45 border-l-4 border-l-emerald-500'
                       : csWait.isOver5Min
@@ -1883,8 +1890,8 @@ export default function TicketingDashboardPage() {
                       : 'hover:bg-blue-50/60 dark:hover:bg-slate-800/60'
                   }`}
                 >
-                  {/* Kolom 1: Pelanggan (Dot Status, Nama, ID, Phone) - Col 4 */}
-                  <div className="flex items-center gap-2.5 min-w-0 w-full lg:col-span-4">
+                  {/* Kolom 1: Pelanggan (Dot Status, Nama, Kategori, ID, Phone) */}
+                  <div className="flex items-center gap-2.5 min-w-0 w-full">
                     {/* Status Dot */}
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
@@ -1910,7 +1917,7 @@ export default function TicketingDashboardPage() {
                     />
 
                     {isQueued && statusFilter === 'queued' && (
-                      <span className="text-[10px] font-mono font-bold text-gray-500 bg-gray-100 dark:bg-slate-800 px-1 py-0.2 rounded">
+                      <span className="text-[10px] font-mono font-bold text-gray-500 bg-gray-100 dark:bg-slate-800 px-1 py-0.2 rounded shrink-0">
                         #{globalIndex + 1}
                       </span>
                     )}
@@ -1922,48 +1929,66 @@ export default function TicketingDashboardPage() {
                         </span>
                         {/* Status mini chip on mobile */}
                         <span
-                          className={`lg:hidden text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${getStatusBadgeClass(
+                          className={`lg:hidden text-[9px] font-bold px-1.5 py-0.2 rounded-full border shrink-0 ${getStatusBadgeClass(
                             ticket.status as TicketStatus
                           )}`}
                         >
                           {getStatusLabel(ticket.status as TicketStatus)}
                         </span>
                         <span
-                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${categoryMeta.badgeClass}`}
+                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border shrink-0 ${categoryMeta.badgeClass}`}
                         >
                           {categoryMeta.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400">
+                      <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400 flex-wrap">
                         <span className="font-mono text-gray-700 dark:text-slate-300 font-semibold">
                           {ticket.customer_id}
                         </span>
                         {ticket.phone && (
                           <>
                             <span>&bull;</span>
-                            <span className="text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[110px]">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[125px]">
                               {ticket.phone}
                             </span>
                           </>
                         )}
-                        <span className="hidden sm:inline">&bull;</span>
-                        <span className="hidden sm:inline text-gray-400">
-                          {formatDateWITA(ticket.created_at)}
+                      </div>
+                      {/* Pengirim & Waktu ringkas (khusus Mobile/Tablet) */}
+                      <div className="lg:hidden flex items-center gap-1.5 text-[10px] text-gray-400 mt-0.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1 text-gray-600 dark:text-slate-300 font-medium">
+                          <User className="h-2.5 w-2.5 text-blue-500 shrink-0" />
+                          {creatorLabel}
                         </span>
+                        <span>&bull;</span>
+                        <span>{formatDateWITA(ticket.created_at)}</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Kolom 2: Keluhan - Col 3 */}
-                  <div className="min-w-0 w-full lg:col-span-3 text-xs text-gray-600 dark:text-slate-300">
-                    <p className="line-clamp-1 text-ellipsis">
+                  {/* Kolom 2: Keluhan */}
+                  <div className="min-w-0 w-full text-xs text-gray-600 dark:text-slate-300">
+                    <p className="line-clamp-2 lg:line-clamp-1 text-ellipsis" title={cleanComplaintPreview}>
                       <span className="lg:hidden text-gray-400 font-medium">Keluhan: </span>
-                      {ticket.complaint}
+                      {cleanComplaintPreview || '-'}
                     </p>
                   </div>
 
-                  {/* Kolom 3: Output / Tiket - Col 2 */}
-                  <div className="min-w-0 w-full lg:col-span-2">
+                  {/* Kolom 3: Pengirim & Waktu (Desktop) */}
+                  <div className="hidden lg:flex flex-col min-w-0 w-full gap-0.5">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-slate-200 min-w-0">
+                      <User className="h-3 w-3 text-blue-500 shrink-0" />
+                      <span className="truncate" title={creatorLabel}>
+                        {creatorLabel}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-gray-400 truncate">
+                      {formatDateWITA(ticket.created_at)}
+                    </span>
+                  </div>
+
+                  {/* Kolom 4: Output / Resolusi */}
+                  <div className="min-w-0 w-full">
                     {hasTicketNo ? (
                       <div className="flex flex-wrap items-center gap-1">
                         <div
@@ -2017,24 +2042,21 @@ export default function TicketingDashboardPage() {
                     )}
                   </div>
 
-                  {/* Kolom 4: Status Badge (Desktop) - Col 2 */}
-                  <div className="hidden lg:flex items-center gap-1.5 col-span-2">
+                  {/* Kolom 5: Status Badge (Desktop) */}
+                  <div className="hidden lg:flex items-center min-w-0">
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getStatusBadgeClass(
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap ${getStatusBadgeClass(
                         ticket.status as TicketStatus
                       )}`}
                     >
                       {getStatusLabel(ticket.status as TicketStatus)}
                     </span>
-                    <span className="text-[10px] text-gray-400">
-                      {formatDateWITA(ticket.created_at)}
-                    </span>
                   </div>
 
-                  {/* Kolom 5: Aksi Ringkas - Col 1 */}
+                  {/* Kolom 6: Aksi Ringkas */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="flex items-center justify-end gap-1 w-full lg:col-span-1 self-end lg:self-center shrink-0"
+                    className="flex items-center justify-end gap-1 w-full lg:w-[144px] self-end lg:self-center shrink-0"
                   >
                     <button
                       type="button"
