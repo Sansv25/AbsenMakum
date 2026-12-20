@@ -15,6 +15,11 @@ import {
   getCustomerForwardCopyText,
   isOfficialTicketNumber,
 } from '@/lib/ticketing/format';
+import {
+  canMarkTicketForwarded,
+  isRequeueOrReleaseLockedByRunner,
+  isTicketDeleteLocked,
+} from '@/lib/ticketing/guardrails';
 import { compressImage, formatFileSize } from '@/lib/ticketing/compressImage';
 import { buildFirstMessage } from '@/lib/ticketing/buildFirstMessage';
 import { TicketEditModal } from '@/components/ticketing/ticket-edit-modal';
@@ -812,6 +817,9 @@ function TicketDetailContent() {
 
   const firstMessageText = buildFirstMessage(ticket);
   const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
+  const deleteLocked = isTicketDeleteLocked(ticket.status);
+  const runnerActionLocked = isRequeueOrReleaseLockedByRunner(ticket, runnerStatus);
+  const forwardAllowed = canMarkTicketForwarded(ticket, !Boolean(ticket.is_forwarded_to_user));
   const csWait = getCsWaitStatus(ticket, messages, nowMs);
   const cleanPhone = ticket.phone ? ticket.phone.replace(/[^0-9]/g, '') : '';
   const waUrl = cleanPhone
@@ -1009,14 +1017,16 @@ function TicketDetailContent() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={handleToggleForwardUser}
-            disabled={togglingForward}
-            className={`px-3.5 py-2 rounded-2xl text-xs font-bold border transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50 ${
+            disabled={togglingForward || !forwardAllowed}
+            className={`px-3.5 py-2 rounded-2xl text-xs font-bold border transition flex items-center gap-1.5 shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed ${
               ticket.is_forwarded_to_user
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
                 : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-400 dark:hover:bg-emerald-950/40'
             }`}
             title={
-              ticket.is_forwarded_to_user
+              !forwardAllowed
+                ? 'Menunggu nomor tiket terbit atau status Selesai sebelum ditandai Sudah Forward User'
+                : ticket.is_forwarded_to_user
                 ? 'Batalkan tanda Sudah Forward ke User'
                 : 'Tandai tiket sudah di-forward ke user (hijaukan div tiket)'
             }
@@ -1033,9 +1043,13 @@ function TicketDetailContent() {
           {ticket.status !== 'queued' && (
             <button
               onClick={handleRequeueTicket}
-              disabled={requeuingTicket}
-              className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-amber-400 dark:border-amber-700 bg-amber-500/10 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
-              title="Reset status tiket dan masukkan kembali ke antrean bot agar dikirim ulang ke Instagram"
+              disabled={requeuingTicket || runnerActionLocked}
+              className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-amber-400 dark:border-amber-700 bg-amber-500/10 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+              title={
+                runnerActionLocked
+                  ? 'Terkunci: bot pemegang tiket masih online dan sedang memproses percakapan IG'
+                  : 'Reset status tiket dan masukkan kembali ke antrean bot agar dikirim ulang ke Instagram'
+              }
             >
               <RotateCcw className={`w-3.5 h-3.5 ${requeuingTicket ? 'animate-spin' : ''}`} />
               <span>{requeuingTicket ? 'Mengantrekan...' : 'Antrekan Ulang Tiket'}</span>
@@ -1045,9 +1059,13 @@ function TicketDetailContent() {
           {(ticket.status === 'in_conversation' || ticket.status === 'needs_admin') && (
             <button
               onClick={handleReleaseTicket}
-              disabled={releasingTicket}
-              className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
-              title="Lepas dari bot saat ini dan kembalikan tiket ke antrean agar bisa diproses bot lain"
+              disabled={releasingTicket || runnerActionLocked}
+              className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+              title={
+                runnerActionLocked
+                  ? 'Terkunci: bot pemegang tiket masih online dan sedang memproses percakapan IG'
+                  : 'Lepas dari bot saat ini dan kembalikan tiket ke antrean agar bisa diproses bot lain'
+              }
             >
               <RefreshCw className={`w-3.5 h-3.5 ${releasingTicket ? 'animate-spin' : ''}`} />
               <span>{releasingTicket ? 'Melepas...' : 'Lepas dari Bot'}</span>
@@ -1064,9 +1082,19 @@ function TicketDetailContent() {
           </button>
 
           <button
-            onClick={() => setIsDeleteModalOpen(true)}
-            className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition flex items-center gap-1.5 shadow-2xs"
-            title={ticket.status === 'queued' ? 'Hapus tiket dari antrean' : 'Hapus tiket ini'}
+            onClick={() => {
+              if (deleteLocked) return;
+              setIsDeleteModalOpen(true);
+            }}
+            disabled={deleteLocked}
+            className="px-3.5 py-2 rounded-2xl text-xs font-bold border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition flex items-center gap-1.5 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+            title={
+              deleteLocked
+                ? 'Terkunci: tiket sedang diproses bot/CS dan tidak dapat dihapus'
+                : ticket.status === 'queued'
+                ? 'Hapus tiket dari antrean'
+                : 'Hapus tiket ini'
+            }
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{ticket.status === 'queued' ? 'Hapus Antrean' : 'Hapus Tiket'}</span>

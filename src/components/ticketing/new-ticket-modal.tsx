@@ -5,6 +5,10 @@ import { createClient } from '@/lib/supabase/client';
 import { parseCustomerBlock } from '@/lib/ticketing/parseCustomerBlock';
 import { parseBillingBlock } from '@/lib/ticketing/parseBillingBlock';
 import { ticketInputSchema, ticketBaseIdentitySchema } from '@/lib/ticketing/validation';
+import {
+  classifyExistingCustomerTickets,
+  validateWifiPasswordLength,
+} from '@/lib/ticketing/guardrails';
 import { TicketImageUploader } from '@/components/ticketing/ticket-image-uploader';
 import type { CompressedImageResult } from '@/lib/ticketing/compressImage';
 import type { Ticket, TicketCategory, TicketStatus } from '@/lib/ticketing/types';
@@ -437,9 +441,9 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
           errors.change_fields =
             'Isi minimal salah satu data baru (Username/Password, Email baru, No. Telepon baru, atau Catatan perubahan).';
         } else if (changeOptions.includes('password') && formData.new_password.trim()) {
-          const pwLen = formData.new_password.trim().length;
-          if (pwLen > 12 || pwLen < 8) {
-            errors.change_fields = `Password WiFi baru (${pwLen} karakter) tidak sesuai aturan ICONNET: wajib minimal 8 karakter dan maksimal 12 karakter.`;
+          const pwCheck = validateWifiPasswordLength(formData.new_password);
+          if (!pwCheck.valid && pwCheck.error) {
+            errors.change_fields = pwCheck.error;
           }
         }
       }
@@ -478,63 +482,97 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
       if (checkError) {
         console.error('Error checking duplicate customer_id:', checkError);
       } else if (existingTickets && existingTickets.length > 0) {
-        const ticketsHtml = existingTickets
-          .map((t) => {
-            const stLabel = getStatusLabel(t.status as TicketStatus);
-            const dateFormatted = formatDateWITA(t.created_at);
-            const num = t.ticket_number
-              ? `<div style="margin-top: 4px; font-size: 11px; font-family: monospace; color: #10b981; font-weight: 700;">No. Tiket: ${t.ticket_number}</div>`
-              : '';
-            return `
-              <div style="background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; text-align: left;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px;">
-                  <span style="font-weight: 700; font-size: 12px;">${t.name}</span>
-                  <span style="font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 9999px; background: rgba(59, 130, 246, 0.15); color: #2563eb;">${stLabel}</span>
+        const { activeBlocking, recentWithin7Days } = classifyExistingCustomerTickets(existingTickets);
+        const renderTicketCards = (rows: typeof existingTickets) =>
+          rows
+            .map((t) => {
+              const stLabel = getStatusLabel(t.status as TicketStatus);
+              const dateFormatted = formatDateWITA(t.created_at);
+              const num = t.ticket_number
+                ? `<div style="margin-top: 4px; font-size: 11px; font-family: monospace; color: #10b981; font-weight: 700;">No. Tiket: ${t.ticket_number}</div>`
+                : '';
+              return `
+                <div style="background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; text-align: left;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px;">
+                    <span style="font-weight: 700; font-size: 12px;">${t.name}</span>
+                    <span style="font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 9999px; background: rgba(59, 130, 246, 0.15); color: #2563eb;">${stLabel}</span>
+                  </div>
+                  <div style="font-size: 11px; opacity: 0.8;">
+                    Dibuat: <b>${dateFormatted}</b>
+                  </div>
+                  ${num}
                 </div>
-                <div style="font-size: 11px; opacity: 0.8;">
-                  Dibuat: <b>${dateFormatted}</b>
+              `;
+            })
+            .join('');
+
+        if (activeBlocking.length > 0) {
+          await customSwal.fire({
+            title: 'Tiket Pelanggan Masih Aktif!',
+            html: `
+              <div style="text-align: left; font-size: 12px; line-height: 1.5;">
+                <p style="margin-bottom: 10px;">
+                  Pelanggan dengan ID <b style="color: #dc2626; font-family: monospace;">${cleanCustId}</b> masih memiliki tiket aktif yang sedang antre atau ditangani bot/admin:
+                </p>
+                <div style="max-height: 180px; overflow-y: auto; margin-bottom: 12px;">
+                  ${renderTicketCards(activeBlocking)}
                 </div>
-                ${num}
+                <p style="font-weight: 600; color: #dc2626; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.2);">
+                  Tidak dapat membuat tiket baru sebelum tiket aktif tersebut selesai agar tidak terjadi spam chat ke CS ICONNET.
+                </p>
               </div>
-            `;
-          })
-          .join('');
-
-        const confirmProceed = await customSwal.fire({
-          title: 'ID Pelanggan Sudah Pernah Dibuat!',
-          html: `
-            <div style="text-align: left; font-size: 12px; line-height: 1.5;">
-              <p style="margin-bottom: 10px;">
-                Pelanggan dengan ID <b style="color: #2563eb; font-family: monospace;">${cleanCustId}</b> ditemukan sudah memiliki riwayat tiket di sistem:
-              </p>
-              <div style="max-height: 180px; overflow-y: auto; margin-bottom: 12px;">
-                ${ticketsHtml}
-              </div>
-              <p style="font-weight: 600; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.2);">
-                Apakah Anda yakin ingin tetap membuat tiket baru untuk ID Pelanggan ini?
-              </p>
-            </div>
-          `,
-          icon: 'warning',
-          showCancelButton: true,
-          confirmButtonText: 'Ya, Tetap Lanjut Buat Tiket',
-          cancelButtonText: 'Batal / Periksa Dulu',
-          reverseButtons: true,
-          focusCancel: true,
-          buttonsStyling: false,
-          customClass: {
-            popup: 'rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 font-sans p-6 text-left',
-            title: 'text-base font-bold text-gray-900 dark:text-slate-100 mb-2',
-            htmlContainer: 'text-xs text-gray-600 dark:text-slate-300 leading-relaxed',
-            confirmButton:
-              'px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 shadow-sm mx-1.5 transition-colors',
-            cancelButton:
-              'px-4 py-2.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-slate-300 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 mx-1.5 transition-colors',
-          },
-        });
-
-        if (!confirmProceed.isConfirmed) {
+            `,
+            icon: 'error',
+            confirmButtonText: 'Mengerti, Tutup',
+            buttonsStyling: false,
+            customClass: {
+              popup: 'rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 font-sans p-6 text-left',
+              title: 'text-base font-bold text-rose-600 dark:text-rose-400 mb-2',
+              htmlContainer: 'text-xs text-gray-600 dark:text-slate-300 leading-relaxed',
+              confirmButton:
+                'px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 shadow-sm mx-1.5 transition-colors',
+            },
+          });
           return;
+        }
+
+        if (recentWithin7Days.length > 0) {
+          const confirmProceed = await customSwal.fire({
+            title: 'Tiket Pernah Dibuat (< 7 Hari)',
+            html: `
+              <div style="text-align: left; font-size: 12px; line-height: 1.5;">
+                <p style="margin-bottom: 10px;">
+                  Pelanggan dengan ID <b style="color: #2563eb; font-family: monospace;">${cleanCustId}</b> sudah pernah dibuatkan tiket dalam 7 hari terakhir:
+                </p>
+                <div style="max-height: 180px; overflow-y: auto; margin-bottom: 12px;">
+                  ${renderTicketCards(recentWithin7Days)}
+                </div>
+                <p style="font-weight: 600; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.2);">
+                  Apakah Anda yakin ingin tetap membuat tiket baru untuk ID Pelanggan ini?
+                </p>
+              </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, Tetap Lanjut Buat Tiket',
+            cancelButtonText: 'Batal / Periksa Dulu',
+            reverseButtons: true,
+            focusCancel: true,
+            buttonsStyling: false,
+            customClass: {
+              popup: 'rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 font-sans p-6 text-left',
+              title: 'text-base font-bold text-gray-900 dark:text-slate-100 mb-2',
+              htmlContainer: 'text-xs text-gray-600 dark:text-slate-300 leading-relaxed',
+              confirmButton:
+                'px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 shadow-sm mx-1.5 transition-colors',
+              cancelButton:
+                'px-4 py-2.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-slate-300 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 mx-1.5 transition-colors',
+            },
+          });
+
+          if (!confirmProceed.isConfirmed) {
+            return;
+          }
         }
       }
 

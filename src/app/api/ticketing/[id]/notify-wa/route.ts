@@ -48,7 +48,7 @@ export async function POST(
 
     const { data: ticket, error: ticketError } = await supabase
       .from('tickets')
-      .select('id, customer_id, name, status, ticket_number')
+      .select('id, customer_id, name, status, ticket_number, runner_id, runner_ig_id, is_forwarded_to_user')
       .eq('id', ticketId)
       .maybeSingle();
 

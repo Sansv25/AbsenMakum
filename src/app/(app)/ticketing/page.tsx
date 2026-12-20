@@ -26,6 +26,11 @@ import {
   getTicketCategoryMeta,
   type CsWaitMessageSummary,
 } from '@/lib/ticketing/format';
+import {
+  canMarkTicketForwarded,
+  isRequeueOrReleaseLockedByRunner,
+  isTicketDeleteLocked,
+} from '@/lib/ticketing/guardrails';
 import { TicketStatsCards } from '@/components/ticketing/ticket-stats-cards';
 import { TicketControlSwitches } from '@/components/ticketing/ticket-control-switches';
 import { TicketAiApprovalList } from '@/components/ticketing/ticket-ai-approval-banner';
@@ -1428,6 +1433,9 @@ export default function TicketingDashboardPage() {
             const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
             const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
             const isForwarded = Boolean(ticket.is_forwarded_to_user);
+            const deleteLocked = isTicketDeleteLocked(ticket.status);
+            const requeueLocked = isRequeueOrReleaseLockedByRunner(ticket, runnerStatus);
+            const forwardAllowed = canMarkTicketForwarded(ticket, !isForwarded);
             const categoryMeta = getTicketCategoryMeta(getTicketCategory(ticket.complaint));
 
             return (
@@ -1562,14 +1570,16 @@ export default function TicketingDashboardPage() {
                       <button
                         type="button"
                         onClick={(e) => handleToggleForwardToUser(ticket, e)}
-                        disabled={forwardingId === ticket.id}
-                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[36px] ${
+                        disabled={forwardingId === ticket.id || !forwardAllowed}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed min-h-[36px] ${
                           isForwarded
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
                             : 'bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 border-slate-300 dark:border-slate-700 hover:border-emerald-400'
                         }`}
                         title={
-                          isForwarded
+                          !forwardAllowed
+                            ? 'Menunggu nomor tiket terbit atau status Selesai sebelum ditandai forward'
+                            : isForwarded
                             ? 'Batalkan tanda hijau (belum forward user)'
                             : 'Tandai sudah di-forward ke user dan hijaukan kartu tiket'
                         }
@@ -1585,9 +1595,13 @@ export default function TicketingDashboardPage() {
                             e.stopPropagation();
                             handleRequeueTicket(ticket);
                           }}
-                          disabled={requeuingId === ticket.id}
-                          className="p-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 transition shadow-2xs disabled:opacity-50 min-h-[36px]"
-                          title="Antrekan Ulang (Kirim Ulang Tiket ke Bot)"
+                          disabled={requeuingId === ticket.id || requeueLocked}
+                          className="p-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 transition shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed min-h-[36px]"
+                          title={
+                            requeueLocked
+                              ? 'Terkunci: bot pemegang tiket masih online dan sedang memproses percakapan IG'
+                              : 'Antrekan Ulang (Kirim Ulang Tiket ke Bot)'
+                          }
                         >
                           <RotateCcw className={`h-4 w-4 ${requeuingId === ticket.id ? 'animate-spin' : ''}`} />
                         </button>
@@ -1611,10 +1625,18 @@ export default function TicketingDashboardPage() {
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          if (deleteLocked) return;
                           setDeletingTicket(ticket);
                         }}
-                        className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition shadow-2xs min-h-[36px]"
-                        title={ticket.status === 'queued' ? 'Hapus dari Antrean' : 'Hapus Tiket'}
+                        disabled={deleteLocked}
+                        className="p-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition shadow-2xs min-h-[36px] disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={
+                          deleteLocked
+                            ? 'Terkunci: tiket sedang diproses bot/CS dan tidak dapat dihapus'
+                            : ticket.status === 'queued'
+                            ? 'Hapus dari Antrean'
+                            : 'Hapus Tiket'
+                        }
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -1870,6 +1892,9 @@ export default function TicketingDashboardPage() {
               const runnerStatus = getTicketRunnerStatus(ticket, botStatus);
               const csWait = getCsWaitStatus(ticket, activeMessagesMap[ticket.id] || [], nowMs);
               const isForwarded = Boolean(ticket.is_forwarded_to_user);
+              const deleteLocked = isTicketDeleteLocked(ticket.status);
+              const requeueLocked = isRequeueOrReleaseLockedByRunner(ticket, runnerStatus);
+              const forwardAllowed = canMarkTicketForwarded(ticket, !isForwarded);
               const categoryMeta = getTicketCategoryMeta(getTicketCategory(ticket.complaint));
               const creatorLabel = (ticket.creator_name || 'Admin').trim();
               const cleanComplaintPreview = (ticket.complaint || '')
@@ -2061,13 +2086,19 @@ export default function TicketingDashboardPage() {
                     <button
                       type="button"
                       onClick={(e) => handleToggleForwardToUser(ticket, e)}
-                      disabled={forwardingId === ticket.id}
-                      className={`p-1 rounded-md transition disabled:opacity-50 ${
+                      disabled={forwardingId === ticket.id || !forwardAllowed}
+                      className={`p-1 rounded-md transition disabled:opacity-40 disabled:cursor-not-allowed ${
                         isForwarded
                           ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                           : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
                       }`}
-                      title={isForwarded ? 'Sudah Forward ke User (klik untuk batal)' : 'Tandai Sudah Forward ke User'}
+                      title={
+                        !forwardAllowed
+                          ? 'Menunggu nomor tiket terbit atau status Selesai sebelum ditandai forward'
+                          : isForwarded
+                          ? 'Sudah Forward ke User (klik untuk batal)'
+                          : 'Tandai Sudah Forward ke User'
+                      }
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                     </button>
@@ -2075,9 +2106,13 @@ export default function TicketingDashboardPage() {
                       <button
                         type="button"
                         onClick={() => handleRequeueTicket(ticket)}
-                        disabled={requeuingId === ticket.id}
-                        className="p-1 rounded-md text-amber-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-slate-800 transition disabled:opacity-50"
-                        title="Antrekan Ulang (Kirim Ulang Tiket ke Bot)"
+                        disabled={requeuingId === ticket.id || requeueLocked}
+                        className="p-1 rounded-md text-amber-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={
+                          requeueLocked
+                            ? 'Terkunci: bot pemegang tiket masih online dan sedang memproses percakapan IG'
+                            : 'Antrekan Ulang (Kirim Ulang Tiket ke Bot)'
+                        }
                       >
                         <RotateCcw className={`h-3.5 w-3.5 ${requeuingId === ticket.id ? 'animate-spin' : ''}`} />
                       </button>
@@ -2094,9 +2129,17 @@ export default function TicketingDashboardPage() {
 
                     <button
                       type="button"
-                      onClick={() => setDeletingTicket(ticket)}
-                      className="p-1 rounded-md text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-800 transition"
-                      title="Hapus Tiket"
+                      onClick={() => {
+                        if (deleteLocked) return;
+                        setDeletingTicket(ticket);
+                      }}
+                      disabled={deleteLocked}
+                      className="p-1 rounded-md text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-800 transition disabled:opacity-35 disabled:cursor-not-allowed"
+                      title={
+                        deleteLocked
+                          ? 'Terkunci: tiket sedang diproses bot/CS dan tidak dapat dihapus'
+                          : 'Hapus Tiket'
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getWaGroupTicketSourceKey, notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
+import { canMarkTicketForwarded, isTicketDeleteLocked } from '@/lib/ticketing/guardrails';
 
 export async function PATCH(
   request: NextRequest,
@@ -45,6 +46,35 @@ export async function PATCH(
 
     if ('is_forwarded_to_user' in body) {
       const forwarded = Boolean(body.is_forwarded_to_user);
+      if (forwarded) {
+        const { data: existingTicket } = await supabase
+          .from('tickets')
+          .select('status, ticket_number, is_forwarded_to_user')
+          .eq('id', ticketId)
+          .maybeSingle();
+
+        const candidate = {
+          status:
+            typeof updatePayload.status === 'string'
+              ? updatePayload.status
+              : existingTicket?.status ?? null,
+          ticket_number:
+            'ticket_number' in updatePayload
+              ? (updatePayload.ticket_number as string | null)
+              : existingTicket?.ticket_number ?? null,
+          is_forwarded_to_user: existingTicket?.is_forwarded_to_user ?? false,
+        };
+
+        if (!canMarkTicketForwarded(candidate, true)) {
+          return NextResponse.json(
+            {
+              error:
+                'Tiket belum memiliki nomor tiket/hasil atau belum berstatus Selesai, sehingga belum dapat ditandai Sudah Forward User.',
+            },
+            { status: 400 }
+          );
+        }
+      }
       updatePayload.is_forwarded_to_user = forwarded;
       updatePayload.forwarded_at = forwarded
         ? (typeof body.forwarded_at === 'string' && body.forwarded_at ? body.forwarded_at : new Date().toISOString())
@@ -92,7 +122,14 @@ export async function PATCH(
     }
 
     if (updatedTicket && ('status' in body || 'ticket_number' in body)) {
-      await notifyWaGroupTicketOutcome(supabase, updatedTicket).catch(() => null);
+      const notifyRes = await notifyWaGroupTicketOutcome(supabase, updatedTicket).catch(() => null);
+      if (notifyRes?.forwardedToUser) {
+        updatedTicket = {
+          ...updatedTicket,
+          is_forwarded_to_user: true,
+          forwarded_at: notifyRes.forwardedAt ?? new Date().toISOString(),
+        };
+      }
     }
 
     return NextResponse.json({
@@ -117,6 +154,22 @@ export async function DELETE(
     }
 
     const supabase = await createClient();
+
+    const { data: existingTicket } = await supabase
+      .from('tickets')
+      .select('id, status')
+      .eq('id', ticketId)
+      .maybeSingle();
+
+    if (existingTicket && isTicketDeleteLocked(existingTicket.status)) {
+      return NextResponse.json(
+        {
+          error:
+            'Tiket sedang diproses bot/CS dan tidak dapat dihapus agar percakapan IG tidak terputus.',
+        },
+        { status: 409 }
+      );
+    }
 
     // 1. Hapus tiket (cascade akan menghapus ticket_messages dan ticket_images)
     const { error: deleteError } = await supabase

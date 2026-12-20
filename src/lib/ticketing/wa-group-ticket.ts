@@ -10,6 +10,7 @@ import {
   sendFonnteWhatsApp,
 } from '@/lib/data/piket-reminder';
 import { getCustomerForwardCopyText, isOfficialTicketNumber } from '@/lib/ticketing/format';
+import { shouldAutoMarkForwardedOnWaSuccess } from '@/lib/ticketing/guardrails';
 import { claimScheduledLock, releaseScheduledLock } from '@/lib/data/recap-lock';
 
 export type WaGroupParseResult =
@@ -1134,9 +1135,16 @@ export async function notifyWaGroupTicketOutcome(
     ticket_number?: string | null;
     runner_id?: string | null;
     runner_ig_id?: string | null;
+    is_forwarded_to_user?: boolean | null;
   },
   options?: { escalationReason?: string | null }
-): Promise<{ notified: boolean; reason?: string; detail?: string }> {
+): Promise<{
+  notified: boolean;
+  forwardedToUser?: boolean;
+  forwardedAt?: string | null;
+  reason?: string;
+  detail?: string;
+}> {
   const ticketId = String(ticket?.id || '').trim();
   if (!ticketId) {
     return { notified: false, reason: 'missing_ticket_id' };
@@ -1262,6 +1270,30 @@ export async function notifyWaGroupTicketOutcome(
     }
 
     const nowIso = new Date().toISOString();
+    let forwardedToUser = false;
+    let forwardedAt: string | null = null;
+
+    if (shouldAutoMarkForwardedOnWaSuccess({ status, ticket_number: trimmedNumber }, isEscalationAlert)) {
+      try {
+        if (!ticket.is_forwarded_to_user) {
+          const { error: fwdErr } = await supabase
+            .from('tickets')
+            .update({
+              is_forwarded_to_user: true,
+              forwarded_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq('id', ticketId);
+          if (!fwdErr) {
+            forwardedToUser = true;
+            forwardedAt = nowIso;
+          }
+        }
+      } catch {
+        // Jangan gagalkan status WA terkirim bila update forward gagal
+      }
+    }
+
     try {
       await supabase.from('ticketing_settings').upsert({
         key: sourceKey,
@@ -1278,7 +1310,11 @@ export async function notifyWaGroupTicketOutcome(
       // Abaikan jika gagal update metadata notifikasi
     }
 
-    return { notified: true, detail: sendRes.detail };
+    return {
+      notified: true,
+      ...(forwardedToUser ? { forwardedToUser: true, forwardedAt } : {}),
+      detail: sendRes.detail,
+    };
   } finally {
     await releaseScheduledLock(supabase, lockClaim);
   }

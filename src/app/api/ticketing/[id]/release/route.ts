@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { isAssignedBotOnline } from '@/lib/ticketing/guardrails';
 
 export async function POST(
   _request: NextRequest,
@@ -14,6 +15,29 @@ export async function POST(
 
     if (!user) {
       return NextResponse.json({ error: 'Tidak terautentikasi.' }, { status: 401 });
+    }
+
+    const { data: existingTicket } = await supabase
+      .from('tickets')
+      .select('id, status, runner_id, runner_ig_id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!existingTicket) {
+      return NextResponse.json({ error: 'Tiket tidak ditemukan.' }, { status: 404 });
+    }
+
+    if (
+      existingTicket.status === 'in_conversation' &&
+      (await isAssignedBotOnline(supabase, existingTicket))
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'Bot pemegang tiket masih online dan sedang memproses percakapan IG. Tidak dapat melepas tiket saat bot aktif.',
+        },
+        { status: 409 }
+      );
     }
 
     const now = new Date().toISOString();

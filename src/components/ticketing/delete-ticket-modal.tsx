@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { broadcastTicketChange } from '@/lib/ticketing/realtime';
 import type { Ticket } from '@/lib/ticketing/types';
+import { isTicketDeleteLocked } from '@/lib/ticketing/guardrails';
 import { Trash2, AlertTriangle, Loader2 } from 'lucide-react';
 
 interface DeleteTicketModalProps {
@@ -24,7 +25,13 @@ export function DeleteTicketModal({
 
   if (!isOpen || !ticket) return null;
 
+  const deleteLocked = isTicketDeleteLocked(ticket.status);
+
   const handleDelete = async () => {
+    if (deleteLocked) {
+      setErrorMsg('Tiket sedang diproses bot/CS dan tidak dapat dihapus agar percakapan IG tidak terputus.');
+      return;
+    }
     setDeleting(true);
     setErrorMsg(null);
 
@@ -116,8 +123,8 @@ export function DeleteTicketModal({
           <button
             type="button"
             onClick={handleDelete}
-            disabled={deleting}
-            className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 disabled:opacity-50"
+            disabled={deleting || deleteLocked}
+            className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {deleting ? (
               <>
