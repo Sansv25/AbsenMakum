@@ -724,66 +724,74 @@ export async function sendFonnteWhatsApp(params: {
     return { ok: false, detail: 'Token Fonnte belum diatur.' };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
-
-  try {
-    const body = new URLSearchParams();
-    body.set('target', params.target);
-    body.set('message', params.message);
-    body.set('countryCode', '62');
-    if (params.delay) {
-      body.set('delay', params.delay);
-    }
-    if (params.inboxid) {
-      body.set('inboxid', params.inboxid);
-    }
-    if (params.fileUrl) {
-      body.set('url', params.fileUrl);
-    }
-    if (params.filename) {
-      body.set('filename', params.filename);
-    }
-
-    const res = await fetch('https://api.fonnte.com/send', {
-      method: 'POST',
-      headers: {
-        Authorization: token,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: body.toString(),
-      signal: controller.signal,
-    });
-
-    const json = (await res.json().catch(() => null)) as
-      | { status?: boolean; reason?: string; detail?: string; id?: Array<string | number> }
-      | null;
-
-    const messageId =
-      Array.isArray(json?.id) && json.id.length > 0 ? String(json.id[0]) : undefined;
-
-    if (!res.ok || json?.status === false) {
-      return {
-        ok: false,
-        detail: json?.reason || json?.detail || `HTTP ${res.status} dari Fonnte`,
-        messageId,
-      };
-    }
-
-    const baseDetail = json?.detail || 'Pesan WhatsApp masuk antrean Fonnte';
-    return {
-      ok: true,
-      detail: messageId ? `${baseDetail} (ID: ${messageId})` : baseDetail,
-      messageId,
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      detail: err instanceof Error ? err.message : 'Gagal menghubungi API Fonnte',
-    };
-  } finally {
-    clearTimeout(timeout);
+  const body = new URLSearchParams();
+  body.set('target', params.target);
+  body.set('message', params.message);
+  body.set('countryCode', '62');
+  if (params.delay) {
+    body.set('delay', params.delay);
   }
+  if (params.inboxid) {
+    body.set('inboxid', params.inboxid);
+  }
+  if (params.fileUrl) {
+    body.set('url', params.fileUrl);
+  }
+  if (params.filename) {
+    body.set('filename', params.filename);
+  }
+  const bodyString = body.toString();
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9500);
+
+    try {
+      const res = await fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: {
+          Authorization: token,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: bodyString,
+        signal: controller.signal,
+      });
+
+      const json = (await res.json().catch(() => null)) as
+        | { status?: boolean; reason?: string; detail?: string; id?: Array<string | number> }
+        | null;
+
+      const messageId =
+        Array.isArray(json?.id) && json.id.length > 0 ? String(json.id[0]) : undefined;
+
+      if (res.ok && json?.status !== false) {
+        const baseDetail = json?.detail || 'Pesan WhatsApp masuk antrean Fonnte';
+        return {
+          ok: true,
+          detail: messageId ? `${baseDetail} (ID: ${messageId})` : baseDetail,
+          messageId,
+        };
+      }
+
+      const failDetail = json?.reason || json?.detail || `HTTP ${res.status} dari Fonnte`;
+      if (attempt === 2 || (res.status < 500 && json?.status === false)) {
+        return { ok: false, detail: failDetail, messageId };
+      }
+    } catch (err: unknown) {
+      if (attempt === 2) {
+        return {
+          ok: false,
+          detail: err instanceof Error ? err.message : 'Gagal menghubungi API Fonnte',
+        };
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+
+  return { ok: false, detail: 'Gagal menghubungi API Fonnte' };
 }
 
 export async function runPiketWaReminders(
