@@ -83,6 +83,7 @@ function TicketDetailContent() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [startingTicket, setStartingTicket] = useState(false);
   const [autoSending, setAutoSending] = useState(false);
   const [syncingChat, setSyncingChat] = useState(false);
@@ -692,10 +693,16 @@ function TicketDetailContent() {
     }
   };
 
-  // Upload Additional Photos
-  const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0 || !ticket) return;
+  // Upload Additional Photos (shared by file picker & drag-and-drop)
+  const uploadPhotoFiles = async (rawFiles: FileList | File[]) => {
+    if (!ticket) return;
+    const validFiles = Array.from(rawFiles).filter(
+      (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name)
+    );
+    if (validFiles.length === 0) {
+      setErrorMsg('Hanya file gambar (JPG, PNG, WEBP) yang dapat diunggah.');
+      return;
+    }
 
     setUploadingPhoto(true);
     setErrorMsg(null);
@@ -703,8 +710,8 @@ function TicketDetailContent() {
     try {
       const supabase = createClient();
 
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
+      for (let i = 0; i < validFiles.length; i++) {
+        const file = validFiles[i];
         const compressed = await compressImage(file);
         const storagePath = `${ticket.id}/${Date.now()}_${i}.jpg`;
 
@@ -725,13 +732,40 @@ function TicketDetailContent() {
         });
       }
 
+      await broadcastTicketChange(supabase, 'update', { ticketId: ticket.id });
       await loadTicketAndImages();
+      setActionSuccess(
+        ticket.status === 'in_conversation' || ticket.status === 'needs_admin'
+          ? `✓ ${validFiles.length} foto ditambahkan — bot akan mengunggah foto baru ini ke Instagram DM CS.`
+          : `✓ ${validFiles.length} foto berhasil ditambahkan ke tiket.`
+      );
+      setTimeout(() => setActionSuccess(null), 4000);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal mengunggah foto tambahan';
       setErrorMsg(msg);
     } finally {
       setUploadingPhoto(false);
+    }
+  };
+
+  const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    try {
+      await uploadPhotoFiles(files);
+    } finally {
       e.target.value = '';
+    }
+  };
+
+  const handlePhotoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingPhoto(false);
+    if (uploadingPhoto) return;
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      await uploadPhotoFiles(files);
     }
   };
 
@@ -1664,13 +1698,37 @@ function TicketDetailContent() {
         );
 
         const photosSection = (
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-4">
+          <div
+            onDragEnter={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!uploadingPhoto) setIsDraggingPhoto(true);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!uploadingPhoto) setIsDraggingPhoto(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setIsDraggingPhoto(false);
+              }
+            }}
+            onDrop={handlePhotoDrop}
+            className={`bg-white dark:bg-slate-900 rounded-3xl border shadow-xs p-6 space-y-4 transition-all ${
+              isDraggingPhoto
+                ? 'border-blue-500 ring-2 ring-blue-400/40 bg-blue-50/60 dark:bg-blue-950/30'
+                : 'border-slate-200 dark:border-slate-800'
+            }`}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <h2 className="font-bold text-slate-900 dark:text-white text-base">
                   Foto Bukti Keluhan ({images.length})
                 </h2>
-                <span className="text-xs text-slate-400 font-medium">(Bucket Privat)</span>
+                <span className="text-xs text-slate-400 font-medium">(Bisa Drag &amp; Drop)</span>
               </div>
               <div className="flex items-center gap-2">
                 {images.length > 0 && (
@@ -1687,7 +1745,7 @@ function TicketDetailContent() {
                   <input
                     type="file"
                     multiple
-                    accept="image/jpeg,image/png,image/jpg"
+                    accept="image/jpeg,image/png,image/webp,image/jpg"
                     disabled={uploadingPhoto}
                     onChange={handleAddPhotos}
                     className="hidden"
@@ -1696,13 +1754,19 @@ function TicketDetailContent() {
               </div>
             </div>
 
+            {isDraggingPhoto && (
+              <div className="p-4 text-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-xs font-bold text-blue-700 dark:text-blue-300">
+                Lepaskan foto di sini untuk langsung mengunggah...
+              </div>
+            )}
+
             {images.length === 0 ? (
               <div className="p-8 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
                   Belum ada foto yang diunggah untuk tiket ini
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Klik tombol <strong>+ Tambah Foto</strong> di atas untuk melampirkan foto lampu LOS atau modem.
+                  Seret &amp; lepas (drag &amp; drop) foto ke kotak ini atau klik <strong>+ Tambah Foto</strong> di atas.
                 </p>
               </div>
             ) : (
