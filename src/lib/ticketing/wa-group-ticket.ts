@@ -1344,8 +1344,8 @@ export async function notifyWaGroupTicketOutcome(
     let messageLines: string[];
     if (isEscalationAlert) {
       const compactReason =
-        escalationReason.length > 140
-          ? `${escalationReason.slice(0, 137)}...`
+        escalationReason.length > 300
+          ? `${escalationReason.slice(0, 297).replace(/\s+\S*$/, '')}...`
           : escalationReason;
       messageLines = [
         `⚠️ *Perlu Pengecekan Petugas* — *${custName}* (\`${custId}\`)`,
