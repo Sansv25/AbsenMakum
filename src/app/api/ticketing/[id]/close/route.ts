@@ -22,7 +22,7 @@ export async function POST(
         updated_at: new Date().toISOString(),
       })
       .eq('id', ticketId)
-      .select('id, customer_id, name, status, ticket_number')
+      .select('id, customer_id, name, status, ticket_number, runner_id, runner_ig_id, is_forwarded_to_user')
       .maybeSingle();
 
     if (updateError) {
