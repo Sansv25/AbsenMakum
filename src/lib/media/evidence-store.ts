@@ -197,8 +197,6 @@ export async function verifyEvidenceToken(
 }
 
 const TICKET_ID_RE = /^[a-zA-Z0-9-]{8,80}$/;
-const GROUP_HASH_RE = /^[a-zA-Z0-9_-]{3,40}$/;
-const CUSTOMER_ID_RE = /^\d{8,16}$/;
 
 export async function createSignedTicketPhotoUploadUrl(
   ticketId: string,
@@ -234,52 +232,6 @@ export async function verifyTicketPhotoUploadToken(
 
   try {
     const expected = await computeSignature(`ticket-photo-upload:${cleanId}:${exp}`);
-    return constantTimeEquals(sig, expected);
-  } catch {
-    return false;
-  }
-}
-
-export async function createSignedWaPendingConfirmUrl(
-  groupHash: string,
-  customerId: string,
-  expiresInSeconds = 1800,
-  options?: { relative?: boolean; baseUrl?: string }
-): Promise<string> {
-  const cleanGroup = String(groupHash || '').trim();
-  const cleanCustomer = String(customerId || '').trim();
-  if (!GROUP_HASH_RE.test(cleanGroup) || !CUSTOMER_ID_RE.test(cleanCustomer)) {
-    throw new Error('Parameter konfirmasi WA tidak valid.');
-  }
-
-  const safeTtl = Math.max(300, Math.min(Number(expiresInSeconds) || 1800, 60 * 60 * 24));
-  const exp = Math.floor(Date.now() / 1000) + safeTtl;
-  const sig = await computeSignature(`wa-pending-confirm:${cleanGroup}:${cleanCustomer}:${exp}`);
-  const pathWithQuery = `/konfirmasi-tiket?g=${encodeURIComponent(cleanGroup)}&c=${encodeURIComponent(cleanCustomer)}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
-  if (options?.relative) return pathWithQuery;
-  const base = (options?.baseUrl || CANONICAL_APP_URL).trim().replace(/\/+$/, '');
-  return `${base}${pathWithQuery}`;
-}
-
-export async function verifyWaPendingConfirmToken(
-  groupHash: string | null,
-  customerId: string | null,
-  expStr: string | null,
-  sig: string | null
-): Promise<boolean> {
-  const cleanGroup = String(groupHash || '').trim();
-  const cleanCustomer = String(customerId || '').trim();
-  if (!GROUP_HASH_RE.test(cleanGroup) || !CUSTOMER_ID_RE.test(cleanCustomer) || !expStr || !sig) {
-    return false;
-  }
-
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
-    return false;
-  }
-
-  try {
-    const expected = await computeSignature(`wa-pending-confirm:${cleanGroup}:${cleanCustomer}:${exp}`);
     return constantTimeEquals(sig, expected);
   } catch {
     return false;
