@@ -49,6 +49,14 @@ export interface ScheduleSwapRequest {
   reviewNote?: string | null;
 }
 
+export interface ScheduleAuditChangeItem {
+  dateStr: string;
+  memberName: string;
+  section?: 'magang' | 'freelance';
+  fromCode: string;
+  toCode: string;
+}
+
 export interface ScheduleAuditLogEntry {
   id: string;
   createdAt: string;
@@ -56,6 +64,27 @@ export interface ScheduleAuditLogEntry {
   actorName: string;
   category: 'swap' | 'auto_link' | 'holiday' | 'schedule' | 'attendance';
   summary: string;
+  month?: string;
+  dates?: string[];
+  changes?: ScheduleAuditChangeItem[];
+}
+
+export interface InvalidScheduleAttendanceItem {
+  attendanceId: string;
+  workDate: string;
+  shiftType: ShiftType;
+  jobType: JobType;
+  reason: 'mismatch' | 'unscheduled';
+  actualUserId: string;
+  actualUserName: string;
+  actualUserEmail: string | null;
+  scheduledOfficers: Array<{
+    memberName: string;
+    shiftCode: string;
+    section: 'magang' | 'freelance';
+  }>;
+  attachmentCount: number;
+  hasNote: boolean;
 }
 
 export interface UpcomingUserShiftItem {
@@ -900,5 +929,348 @@ export async function getSchedulePlanVsRealization(
   evaluateRows('freelance', schedule.freelanceRows);
 
   return rows.sort((a, b) => b.plannedToDate - a.plannedToDate || a.memberName.localeCompare(b.memberName));
+}
+
+export interface ScheduleDiffResult {
+  changes: ScheduleAuditChangeItem[];
+  dates: string[];
+  metaNotes: string[];
+  hasChanges: boolean;
+  summary: string;
+}
+
+export function computeScheduleChanges(
+  prevSchedule: MonthlyScheduleData | null,
+  nextSchedule: MonthlyScheduleData,
+  fallbackNotice?: string
+): ScheduleDiffResult {
+  const monthPrefix = `${nextSchedule.month}-`;
+  const changes: ScheduleAuditChangeItem[] = [];
+  const metaNotes: string[] = [];
+
+  const diffSection = (
+    section: 'magang' | 'freelance',
+    prevRows: ScheduleMember[],
+    nextRows: ScheduleMember[]
+  ) => {
+    const prevById = new Map(prevRows.map((r) => [r.id, r]));
+    const prevByName = new Map(prevRows.map((r) => [r.name.trim().toLowerCase(), r]));
+    const matchedPrevIds = new Set<string>();
+
+    for (const nextMember of nextRows) {
+      let prevMember = prevById.get(nextMember.id);
+      if (!prevMember) {
+        const candidate = prevByName.get(nextMember.name.trim().toLowerCase());
+        if (candidate && !matchedPrevIds.has(candidate.id)) {
+          prevMember = candidate;
+        }
+      }
+
+      if (!prevMember) {
+        metaNotes.push(`Tambah anggota: ${nextMember.name}`);
+      } else {
+        matchedPrevIds.add(prevMember.id);
+        if (prevMember.name.trim() !== nextMember.name.trim()) {
+          metaNotes.push(`Ubah nama: ${prevMember.name} -> ${nextMember.name}`);
+        } else if ((prevMember.userEmail || '') !== (nextMember.userEmail || '')) {
+          metaNotes.push(`Tautkan akun ${nextMember.name}`);
+        }
+      }
+
+      const prevCells = prevMember?.cells || {};
+      const nextCells = nextMember.cells || {};
+      const dateKeys = Array.from(
+        new Set([...Object.keys(prevCells), ...Object.keys(nextCells)])
+      )
+        .filter((d) => d.startsWith(monthPrefix))
+        .sort();
+
+      for (const dateStr of dateKeys) {
+        const fromCode = String(prevCells[dateStr] || '').trim().toUpperCase();
+        const toCode = String(nextCells[dateStr] || '').trim().toUpperCase();
+        if (fromCode !== toCode) {
+          changes.push({
+            dateStr,
+            memberName: nextMember.name,
+            section,
+            fromCode: fromCode || '-',
+            toCode: toCode || '-',
+          });
+        }
+      }
+    }
+
+    for (const prevMember of prevRows) {
+      if (matchedPrevIds.has(prevMember.id)) continue;
+      metaNotes.push(`Hapus anggota: ${prevMember.name}`);
+      const prevCells = prevMember.cells || {};
+      for (const dateStr of Object.keys(prevCells).filter((d) => d.startsWith(monthPrefix)).sort()) {
+        const fromCode = String(prevCells[dateStr] || '').trim().toUpperCase();
+        if (fromCode) {
+          changes.push({
+            dateStr,
+            memberName: prevMember.name,
+            section,
+            fromCode,
+            toCode: '-',
+          });
+        }
+      }
+    }
+
+    if (
+      prevRows.length === nextRows.length &&
+      prevRows.length > 0 &&
+      prevRows.some((r, idx) => r.id !== nextRows[idx]?.id)
+    ) {
+      metaNotes.push(`Ubah urutan baris (${section})`);
+    }
+  };
+
+  diffSection('magang', prevSchedule?.magangRows || [], nextSchedule.magangRows || []);
+  diffSection('freelance', prevSchedule?.freelanceRows || [], nextSchedule.freelanceRows || []);
+
+  const prevRedSet = new Set((prevSchedule?.redDates || []).filter((d) => d.startsWith(monthPrefix)));
+  const nextRedSet = new Set((nextSchedule.redDates || []).filter((d) => d.startsWith(monthPrefix)));
+  const allRedDates = Array.from(new Set([...prevRedSet, ...nextRedSet])).sort();
+  for (const dateStr of allRedDates) {
+    const wasRed = prevRedSet.has(dateStr);
+    const isRed = nextRedSet.has(dateStr);
+    if (wasRed !== isRed) {
+      changes.push({
+        dateStr,
+        memberName: 'Tanggal Merah',
+        fromCode: wasRed ? 'Merah' : 'Normal',
+        toCode: isRed ? 'Merah' : 'Normal',
+      });
+    }
+  }
+
+  const dates = Array.from(new Set(changes.map((c) => c.dateStr))).sort();
+  const hasChanges = changes.length > 0 || metaNotes.length > 0;
+
+  let summary = '';
+  if (changes.length > 0) {
+    const preview = changes
+      .slice(0, 3)
+      .map((c) => `${c.memberName} (${c.dateStr.slice(-2)}): ${c.fromCode} -> ${c.toCode}`)
+      .join(', ');
+    const extra = changes.length > 3 ? ` (+${changes.length - 3} perubahan lain)` : '';
+    summary = `[${nextSchedule.month}] ${preview}${extra}`;
+  } else if (metaNotes.length > 0) {
+    summary = `[${nextSchedule.month}] ${metaNotes.slice(0, 3).join('; ')}`;
+  } else if (fallbackNotice && fallbackNotice.trim() && fallbackNotice !== 'Tersimpan') {
+    summary = `[${nextSchedule.month}] ${fallbackNotice.trim()}`;
+  }
+
+  return {
+    changes: changes.slice(0, 120),
+    dates: dates.slice(0, 31),
+    metaNotes,
+    hasChanges,
+    summary,
+  };
+}
+
+export function evaluateInvalidScheduleAttendances(params: {
+  yearMonth: string;
+  schedule: MonthlyScheduleData;
+  legend: ShiftCodeMeta[];
+  customPhones: Record<string, string>;
+  profiles: ProfileLookupRow[];
+  attendances: Array<{
+    id: string;
+    user_id: string | null;
+    work_date: string;
+    shift_type: ShiftType;
+    job_type: JobType | null;
+    note: string | null;
+  }>;
+  attachments: Array<{
+    attendance_id: string;
+    user_id: string | null;
+  }>;
+}): InvalidScheduleAttendanceItem[] {
+  const { yearMonth, schedule, legend, customPhones, profiles, attendances, attachments } = params;
+  const monthPrefix = `${yearMonth}-`;
+  const profilesById = new Map(profiles.map((p) => [p.id, p]));
+
+  const attachByAtt = new Map<string, Array<{ user_id: string | null }>>();
+  for (const at of attachments) {
+    if (!attachByAtt.has(at.attendance_id)) attachByAtt.set(at.attendance_id, []);
+    attachByAtt.get(at.attendance_id)!.push({ user_id: at.user_id });
+  }
+
+  const slotOfficersMap = new Map<
+    string,
+    Array<{
+      member: ScheduleMember;
+      section: 'magang' | 'freelance';
+      shiftCode: string;
+      matchedUserId: string | null;
+    }>
+  >();
+
+  const registerSection = (section: 'magang' | 'freelance', rows: ScheduleMember[]) => {
+    for (const member of rows) {
+      const match = matchScheduleMemberToProfile(member, profiles, customPhones);
+      for (const [dateStr, rawCode] of Object.entries(member.cells || {})) {
+        if (!dateStr.startsWith(monthPrefix)) continue;
+        const code = String(rawCode || '').trim().toUpperCase();
+        if (!code || code === 'L') continue;
+        const mapped = mapScheduleCodeToJobAndShifts(code, legend);
+        if (!mapped) continue;
+
+        for (const shiftType of mapped.shifts) {
+          const slotKey = buildSlotAccessKey(dateStr, shiftType, mapped.jobType);
+          if (!slotOfficersMap.has(slotKey)) slotOfficersMap.set(slotKey, []);
+          slotOfficersMap.get(slotKey)!.push({
+            member,
+            section,
+            shiftCode: code,
+            matchedUserId: match.matchedUserId,
+          });
+        }
+      }
+    }
+  };
+
+  registerSection('magang', schedule.magangRows || []);
+  registerSection('freelance', schedule.freelanceRows || []);
+
+  const invalidItems: InvalidScheduleAttendanceItem[] = [];
+
+  for (const att of attendances) {
+    if (!att.work_date || !att.work_date.startsWith(monthPrefix)) continue;
+    const attList = attachByAtt.get(att.id) ?? [];
+    const hasNote = Boolean(att.note && att.note.trim().length > 0);
+    if (attList.length === 0 && !hasNote) {
+      continue;
+    }
+
+    const actualUserId = attList.find((x) => x.user_id)?.user_id || att.user_id || '';
+    if (!actualUserId) continue;
+
+    const actualProfile = profilesById.get(actualUserId);
+    const actualUserCtx: ScheduleUserContext = {
+      userId: actualUserId,
+      fullName: actualProfile?.full_name || '',
+      email: actualProfile?.email || null,
+      phone: actualProfile?.phone || null,
+      isMaster: false,
+    };
+
+    const jobType: JobType = att.job_type || 'marketer';
+    const slotKey = buildSlotAccessKey(att.work_date, att.shift_type, jobType);
+    const slotOfficers = slotOfficersMap.get(slotKey) ?? [];
+
+    const isMatched = slotOfficers.some((officer) =>
+      isUserMatchedToMember(
+        officer.member,
+        officer.matchedUserId,
+        actualUserCtx,
+        customPhones
+      )
+    );
+
+    if (!isMatched) {
+      invalidItems.push({
+        attendanceId: att.id,
+        workDate: att.work_date,
+        shiftType: att.shift_type,
+        jobType,
+        reason: slotOfficers.length === 0 ? 'unscheduled' : 'mismatch',
+        actualUserId,
+        actualUserName:
+          actualProfile?.full_name || actualProfile?.email || 'Petugas Tidak Dikenal',
+        actualUserEmail: actualProfile?.email || null,
+        scheduledOfficers: slotOfficers.map((o) => ({
+          memberName: o.member.name,
+          shiftCode: o.shiftCode,
+          section: o.section,
+        })),
+        attachmentCount: attList.length,
+        hasNote,
+      });
+    }
+  }
+
+  return invalidItems.sort(
+    (a, b) =>
+      b.workDate.localeCompare(a.workDate) ||
+      a.shiftType.localeCompare(b.shiftType) ||
+      a.jobType.localeCompare(b.jobType)
+  );
+}
+
+export async function getInvalidScheduleAttendances(
+  yearMonth: string,
+  client?: SupabaseClient
+): Promise<InvalidScheduleAttendanceItem[]> {
+  if (!/^\d{4}-\d{2}$/.test(yearMonth)) return [];
+  const supabase = client ?? (await createServerClient());
+  const [y, m] = yearMonth.split('-').map(Number);
+  const nextDt = new Date(Date.UTC(y, m, 1));
+  const nextMonth = `${nextDt.getUTCFullYear()}-${String(nextDt.getUTCMonth() + 1).padStart(
+    2,
+    '0'
+  )}`;
+
+  const settingKeys = [
+    getScheduleSettingKey(yearMonth),
+    SCHEDULE_ROSTER_SETTING_KEY,
+    SHIFT_LEGEND_SETTING_KEY,
+    PIKET_WA_REMINDER_SETTING_KEY,
+  ];
+
+  const [{ data: settingsRows }, { data: profilesData }, { data: attendancesData }] =
+    await Promise.all([
+      supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
+      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
+      supabase
+        .from('attendances')
+        .select('id, user_id, work_date, shift_type, job_type, note')
+        .gte('work_date', `${yearMonth}-01`)
+        .lt('work_date', `${nextMonth}-01`),
+    ]);
+
+  const attendances = (attendancesData ?? []) as Array<{
+    id: string;
+    user_id: string | null;
+    work_date: string;
+    shift_type: ShiftType;
+    job_type: JobType | null;
+    note: string | null;
+  }>;
+
+  if (attendances.length === 0) return [];
+
+  const attIds = attendances.map((a) => a.id);
+  const { data: attachmentsData } = await supabase
+    .from('attachments')
+    .select('attendance_id, user_id')
+    .in('attendance_id', attIds);
+
+  const settingsMap = new Map(
+    ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
+  );
+  const schedule = normalizeMonthlyScheduleRow(
+    yearMonth,
+    settingsMap.get(getScheduleSettingKey(yearMonth)),
+    settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY)
+  );
+  const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
+  const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
+  const profiles = (profilesData ?? []) as ProfileLookupRow[];
+
+  return evaluateInvalidScheduleAttendances({
+    yearMonth,
+    schedule,
+    legend,
+    customPhones,
+    profiles,
+    attendances,
+    attachments: (attachmentsData ?? []) as Array<{ attendance_id: string; user_id: string | null }>,
+  });
 }
 

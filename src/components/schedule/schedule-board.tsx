@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import {
   CalendarDays,
@@ -39,6 +39,8 @@ import { createClient } from '@/lib/supabase/client';
 import { SwapSchedulePanel } from '@/components/schedule/swap-schedule-panel';
 import { MemberEmailDrawer } from '@/components/schedule/member-email-drawer';
 import type {
+  InvalidScheduleAttendanceItem,
+  ScheduleAuditChangeItem,
   ScheduleAuditLogEntry,
   ScheduleSwapRequest,
 } from '@/lib/schedule/attendance-lock';
@@ -111,6 +113,16 @@ export function ScheduleBoard({
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [invalidAttendances, setInvalidAttendances] = useState<InvalidScheduleAttendanceItem[]>([]);
+  const [invalidLoading, setInvalidLoading] = useState(false);
+  const [hoveredDateTooltip, setHoveredDateTooltip] = useState<{
+    dateStr: string;
+    shortDay: string;
+    dayNum: number;
+    isRedDate: boolean;
+    left: number;
+    top: number;
+  } | null>(null);
 
   // Filters & view controls (edit hanya diizinkan untuk Admin & Owner)
   const [editUnlockedState, setEditUnlockedState] = useState(canEdit);
@@ -255,6 +267,38 @@ export function ScheduleBoard({
     loadScheduleSwaps();
   }, [loadScheduleSwaps]);
 
+  const loadAuditLogs = useCallback(
+    async (targetMonth?: string, options?: { silent?: boolean }) => {
+      const ym = targetMonth || selectedMonthRef.current;
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setAuditLoading(true);
+        setInvalidLoading(true);
+      }
+      try {
+        const query = ym && /^\d{4}-\d{2}$/.test(ym) ? `?month=${encodeURIComponent(ym)}` : '';
+        const res = await fetch(`/api/schedule/board${query}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          logs?: ScheduleAuditLogEntry[];
+          invalidAttendances?: InvalidScheduleAttendanceItem[];
+        };
+        setAuditLogs(Array.isArray(json.logs) ? json.logs : []);
+        if (Array.isArray(json.invalidAttendances)) {
+          setInvalidAttendances(json.invalidAttendances);
+        }
+      } catch {
+        // Abaikan
+      } finally {
+        if (!silent) {
+          setAuditLoading(false);
+          setInvalidLoading(false);
+        }
+      }
+    },
+    []
+  );
+
   const handleSwapsUpdated = useCallback(
     (nextSwaps: ScheduleSwapRequest[], updatedSchedules?: MonthlyScheduleData[]) => {
       setSwaps(nextSwaps);
@@ -269,23 +313,10 @@ export function ScheduleBoard({
           });
         }
       }
+      void loadAuditLogs(selectedMonthRef.current, { silent: true });
     },
-    []
+    [loadAuditLogs]
   );
-
-  const loadAuditLogs = useCallback(async () => {
-    setAuditLoading(true);
-    try {
-      const res = await fetch('/api/schedule/board', { cache: 'no-store' });
-      if (!res.ok) return;
-      const json = (await res.json()) as { logs?: ScheduleAuditLogEntry[] };
-      setAuditLogs(Array.isArray(json.logs) ? json.logs : []);
-    } catch {
-      // Abaikan
-    } finally {
-      setAuditLoading(false);
-    }
-  }, []);
 
   const handleAutoLinkProfiles = async () => {
     if (!canEdit || autoLinking) return;
@@ -307,6 +338,9 @@ export function ScheduleBoard({
       }
       if (Array.isArray(json.logs)) {
         setAuditLogs(json.logs);
+      }
+      if (Array.isArray(json.invalidAttendances)) {
+        setInvalidAttendances(json.invalidAttendances);
       }
       const linkedCount = Number(json.linkedCount || 0);
       setSaveNotice(
@@ -341,13 +375,15 @@ export function ScheduleBoard({
     []
   );
 
-  const loadMonthSchedule = useCallback(async (ym: string, options?: { silent?: boolean }) => {
-    const silent = Boolean(options?.silent);
-    if (!silent) {
-      setLoading(true);
-      setErrorMsg(null);
-    }
-    try {
+  const loadMonthSchedule = useCallback(
+    async (ym: string, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoading(true);
+        setErrorMsg(null);
+      }
+      void loadAuditLogs(ym, { silent });
+      try {
       const supabase = createClient();
       const key = getScheduleSettingKey(ym);
       const [{ data: settingsRows, error }, { data: holidaysRows }] = await Promise.all([
@@ -427,17 +463,6 @@ export function ScheduleBoard({
             });
           }
         }
-
-        if (activeRoster && !rosterRow?.value && editUnlockedRef.current) {
-          supabase
-            .from('ticketing_settings')
-            .upsert({
-              key: SCHEDULE_ROSTER_SETTING_KEY,
-              value: activeRoster,
-              updated_at: new Date().toISOString(),
-            })
-            .then(() => {});
-        }
       }
 
       if (activeRoster) {
@@ -466,7 +491,7 @@ export function ScheduleBoard({
         setLoading(false);
       }
     }
-  }, []);
+  }, [loadAuditLogs]);
 
   useEffect(() => {
     setSelectedCells({});
@@ -645,20 +670,35 @@ export function ScheduleBoard({
       const cleaned = parseShiftLegendSetting(nextLegend);
       setShiftLegend(cleaned);
       try {
-        const supabase = createClient();
-        const { error } = await supabase.from('ticketing_settings').upsert({
-          key: SHIFT_LEGEND_SETTING_KEY,
-          value: cleaned,
-          updated_at: new Date().toISOString(),
+        const res = await fetch('/api/schedule/board', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save_legend',
+            month: selectedMonthRef.current,
+            shiftLegend: cleaned,
+            notice,
+          }),
         });
-        if (error) throw new Error(error.message);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || 'Gagal menyimpan legenda kode shift');
+        }
 
+        const savedLegend = Array.isArray(json.shiftLegend)
+          ? (json.shiftLegend as ShiftCodeMeta[])
+          : cleaned;
+        setShiftLegend(savedLegend);
+        if (Array.isArray(json.logs)) setAuditLogs(json.logs);
+        if (Array.isArray(json.invalidAttendances)) setInvalidAttendances(json.invalidAttendances);
+
+        const supabase = createClient();
         const ch = broadcastChannelRef.current || supabase.channel(SCHEDULE_BROADCAST_CHANNEL);
         await ch
           .send({
             type: 'broadcast',
             event: 'schedule_updated',
-            payload: { type: 'legend', shiftLegend: cleaned },
+            payload: { type: 'legend', shiftLegend: savedLegend },
           })
           .catch(() => {});
 
@@ -666,11 +706,12 @@ export function ScheduleBoard({
         setTimeout(() => setSaveNotice(null), 2500);
       } catch (err: unknown) {
         setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan legenda kode shift');
+        void loadMonthSchedule(selectedMonthRef.current, { silent: true });
       } finally {
         setSaving(false);
       }
     },
-    [canEdit]
+    [canEdit, loadMonthSchedule]
   );
 
   const handleSaveLegendItem = async (e: React.FormEvent) => {
@@ -734,35 +775,40 @@ export function ScheduleBoard({
       };
       setData(payload);
 
-      let nextRoster: ScheduleRosterSetting | null = null;
-      if (syncRoster) {
-        nextRoster = extractRosterFromSchedule(payload);
-        rosterRef.current = nextRoster;
-      }
-
       try {
-        const supabase = createClient();
-        const upserts = [
-          supabase.from('ticketing_settings').upsert({
-            key: getScheduleSettingKey(payload.month),
-            value: payload,
-            updated_at: nowIso,
+        const res = await fetch('/api/schedule/board', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save_schedule',
+            month: payload.month,
+            schedule: payload,
+            notice: noticeText,
+            syncRoster,
           }),
-        ];
-        if (nextRoster) {
-          upserts.push(
-            supabase.from('ticketing_settings').upsert({
-              key: SCHEDULE_ROSTER_SETTING_KEY,
-              value: nextRoster,
-              updated_at: nowIso,
-            })
-          );
-        }
-        const results = await Promise.all(upserts);
-        for (const r of results) {
-          if (r.error) throw new Error(r.error.message);
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || 'Gagal menyimpan perubahan jadwal');
         }
 
+        const nextRoster: ScheduleRosterSetting | null = json.roster ?? null;
+        if (nextRoster) {
+          rosterRef.current = nextRoster;
+        }
+        const savedSchedule = json.schedule
+          ? mergeScheduleWithRoster(json.schedule as MonthlyScheduleData, rosterRef.current)
+          : payload;
+        setData(savedSchedule);
+
+        if (Array.isArray(json.logs)) {
+          setAuditLogs(json.logs);
+        }
+        if (Array.isArray(json.invalidAttendances)) {
+          setInvalidAttendances(json.invalidAttendances);
+        }
+
+        const supabase = createClient();
         const ch = broadcastChannelRef.current || supabase.channel(SCHEDULE_BROADCAST_CHANNEL);
         await ch
           .send({
@@ -770,8 +816,8 @@ export function ScheduleBoard({
             event: 'schedule_updated',
             payload: {
               type: 'schedule',
-              month: payload.month,
-              schedule: payload,
+              month: savedSchedule.month,
+              schedule: savedSchedule,
               roster: nextRoster,
             },
           })
@@ -779,24 +825,14 @@ export function ScheduleBoard({
 
         setSaveNotice(noticeText);
         setTimeout(() => setSaveNotice(null), 2500);
-
-        if (noticeText && noticeText !== 'Tersimpan') {
-          fetch('/api/schedule/board', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'log_change',
-              summary: `[${payload.month}] ${noticeText}`,
-            }),
-          }).catch(() => {});
-        }
       } catch (err: unknown) {
         setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan perubahan jadwal');
+        void loadMonthSchedule(payload.month, { silent: true });
       } finally {
         setSaving(false);
       }
     },
-    [canEdit, userName]
+    [canEdit, userName, loadMonthSchedule]
   );
 
   const columns = buildScheduleColumns(selectedMonth, data.redDates, false);
@@ -1142,13 +1178,15 @@ export function ScheduleBoard({
 
   const handleToggleRedDate = async (dateStr: string) => {
     if (!editUnlocked) return;
-    const exists = data.redDates.includes(dateStr);
+    const prevRed = data.redDates;
+    const exists = prevRed.includes(dateStr);
     const makeRed = !exists;
     const nextRed = makeRed
-      ? Array.from(new Set([...data.redDates, dateStr])).sort()
-      : data.redDates.filter((d) => d !== dateStr);
+      ? Array.from(new Set([...prevRed, dateStr])).sort()
+      : prevRed.filter((d) => d !== dateStr);
 
     setData((prev) => ({ ...prev, redDates: nextRed }));
+    setErrorMsg(null);
     try {
       const res = await fetch('/api/schedule/board', {
         method: 'POST',
@@ -1156,24 +1194,35 @@ export function ScheduleBoard({
         body: JSON.stringify({ action: 'toggle_red_date', dateStr, makeRed }),
       });
       const json = await res.json().catch(() => ({}));
-      if (res.ok && json.schedule) {
-        setData(mergeScheduleWithRoster(json.schedule, rosterRef.current));
-        setSaveNotice(
-          makeRed
-            ? `Tanggal ${dateStr} ditandai merah (sinkron Libur)`
-            : `Tanggal merah ${dateStr} dihapus`
-        );
-        setTimeout(() => setSaveNotice(null), 2500);
-        return;
+      if (!res.ok) {
+        throw new Error(json.error || 'Gagal memperbarui status tanggal merah');
       }
-    } catch {
-      // fallback ke simpan lokal
+      if (json.schedule) {
+        const merged = mergeScheduleWithRoster(json.schedule, rosterRef.current);
+        setData(merged);
+        const ch = broadcastChannelRef.current;
+        await ch
+          ?.send({
+            type: 'broadcast',
+            event: 'schedule_updated',
+            payload: { type: 'schedule', month: merged.month, schedule: merged },
+          })
+          .catch(() => {});
+      }
+      if (Array.isArray(json.logs)) setAuditLogs(json.logs);
+      if (Array.isArray(json.invalidAttendances)) setInvalidAttendances(json.invalidAttendances);
+      setSaveNotice(
+        makeRed
+          ? `Tanggal ${dateStr} ditandai merah (sinkron Libur)`
+          : `Tanggal merah ${dateStr} dihapus`
+      );
+      setTimeout(() => setSaveNotice(null), 2500);
+    } catch (err: unknown) {
+      setData((prev) => ({ ...prev, redDates: prevRed }));
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal memperbarui status tanggal merah'
+      );
     }
-
-    await persistSchedule(
-      { ...data, redDates: nextRed },
-      exists ? `Tanggal merah ${dateStr} dihapus` : `Tanggal ${dateStr} ditandai merah`
-    );
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
@@ -1419,6 +1468,89 @@ export function ScheduleBoard({
     }
   }
 
+  const auditByDateMap = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{
+        id: string;
+        createdAt: string;
+        actorName: string;
+        category: ScheduleAuditLogEntry['category'];
+        summary: string;
+        dateChanges: ScheduleAuditChangeItem[];
+      }>
+    >();
+
+    const addEntryForDate = (
+      dateStr: string,
+      log: ScheduleAuditLogEntry,
+      dateChanges: ScheduleAuditChangeItem[]
+    ) => {
+      if (!dateStr) return;
+      const list = map.get(dateStr) || [];
+      if (list.some((item) => item.id === log.id)) return;
+      list.push({
+        id: log.id,
+        createdAt: log.createdAt,
+        actorName: log.actorName,
+        category: log.category,
+        summary: log.summary,
+        dateChanges,
+      });
+      map.set(dateStr, list);
+    };
+
+    for (const log of auditLogs) {
+      const byDate = new Map<string, ScheduleAuditChangeItem[]>();
+      if (Array.isArray(log.changes)) {
+        for (const ch of log.changes) {
+          if (!ch?.dateStr) continue;
+          const arr = byDate.get(ch.dateStr) || [];
+          arr.push(ch);
+          byDate.set(ch.dateStr, arr);
+        }
+      }
+      for (const [dateStr, dateChanges] of byDate.entries()) {
+        addEntryForDate(dateStr, log, dateChanges);
+      }
+      if (Array.isArray(log.dates)) {
+        for (const dateStr of log.dates) {
+          addEntryForDate(dateStr, log, byDate.get(dateStr) || []);
+        }
+      }
+      const dateMatches = log.summary.match(/\b20\d{2}-\d{2}-\d{2}\b/g);
+      if (dateMatches) {
+        for (const dateStr of dateMatches) {
+          addEntryForDate(dateStr, log, byDate.get(dateStr) || []);
+        }
+      }
+    }
+
+    return map;
+  }, [auditLogs]);
+
+  const showDateHeaderTooltip = useCallback(
+    (
+      col: { dateStr: string; shortDay: string; dayNum: number; isRedDate: boolean },
+      el: HTMLElement
+    ) => {
+      const rect = el.getBoundingClientRect();
+      setHoveredDateTooltip({
+        dateStr: col.dateStr,
+        shortDay: col.shortDay,
+        dayNum: col.dayNum,
+        isRedDate: col.isRedDate,
+        left: rect.left + rect.width / 2,
+        top: rect.bottom + 8,
+      });
+    },
+    []
+  );
+
+  const hideDateHeaderTooltip = useCallback((dateStr: string) => {
+    setHoveredDateTooltip((prev) => (prev?.dateStr === dateStr ? null : prev));
+  }, []);
+
   const renderMatrixTable = (
     section: 'magang' | 'freelance',
     title: string,
@@ -1648,6 +1780,8 @@ export function ScheduleBoard({
                   return (
                     <th
                       key={`day-${section}-${col.dateStr}`}
+                      onMouseEnter={(e) => showDateHeaderTooltip(col, e.currentTarget)}
+                      onMouseLeave={() => hideDateHeaderTooltip(col.dateStr)}
                       style={{ width: dateColWidth, minWidth: dateColWidth, maxWidth: dateColWidth }}
                       className={`box-border border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-center font-semibold transition-colors ${
                         isToday
@@ -1665,22 +1799,20 @@ export function ScheduleBoard({
                 })}
               </tr>
 
-              {/* Row 3: Date numbers (clickable to toggle red holiday) */}
+              {/* Row 3: Date numbers (clickable to toggle red holiday + hover audit history) */}
               <tr>
                 {visibleColumns.map((col) => {
                   const isToday = col.dateStr === todayStr;
                   const isHoveredCol =
                     hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
+                  const hasDateHistory = auditByDateMap.has(col.dateStr);
                   return (
                     <th
                       key={`num-${section}-${col.dateStr}`}
                       data-schedule-col={col.dateStr}
                       onClick={() => handleToggleRedDate(col.dateStr)}
-                      title={
-                        editUnlocked
-                          ? `Klik untuk ubah status tanggal merah (${col.dateStr})`
-                          : col.dateStr
-                      }
+                      onMouseEnter={(e) => showDateHeaderTooltip(col, e.currentTarget)}
+                      onMouseLeave={() => hideDateHeaderTooltip(col.dateStr)}
                       style={{ width: dateColWidth, minWidth: dateColWidth, maxWidth: dateColWidth }}
                       className={`box-border border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-extrabold transition ${
                         editUnlocked ? 'cursor-pointer hover:opacity-85' : ''
@@ -1694,7 +1826,15 @@ export function ScheduleBoard({
                           : 'bg-yellow-300 dark:bg-amber-400/90 text-slate-900'
                       } ${isHoveredCol ? 'ring-2 ring-inset ring-sky-400 brightness-110' : ''}`}
                     >
-                      {col.dayNum}
+                      <span className="relative inline-flex items-center justify-center w-full">
+                        <span>{col.dayNum}</span>
+                        {hasDateHistory && (
+                          <span
+                            className="absolute -top-0.5 right-0 w-1.5 h-1.5 rounded-full bg-sky-500 ring-1 ring-white dark:ring-slate-900"
+                            aria-label="Ada riwayat perubahan"
+                          />
+                        )}
+                      </span>
                     </th>
                   );
                 })}
@@ -3134,6 +3274,128 @@ export function ScheduleBoard({
         )}
       </div>
 
+      {/* Jadwal Tidak Valid: Deteksi absensi piket yang tidak sesuai dengan jadwal */}
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+              <span>Jadwal Tidak Valid</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Peringatan otomatis jika petugas yang mengisi absen piket tidak sesuai dengan nama yang dijadwalkan.
+            </p>
+          </div>
+
+          {invalidLoading && invalidAttendances.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Memeriksa kesesuaian absensi...</span>
+            </span>
+          ) : invalidAttendances.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+              <Check className="w-3.5 h-3.5" />
+              <span>Semua absensi bulan ini sesuai jadwal</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{invalidAttendances.length} absensi tidak sesuai jadwal</span>
+            </span>
+          )}
+        </div>
+
+        {invalidAttendances.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {invalidAttendances.map((item) => {
+              const jobLabelText =
+                item.jobType === 'marketer'
+                  ? 'Marketer'
+                  : item.jobType === 'qontak'
+                  ? 'Qontak'
+                  : 'Ticket';
+              const shiftLabelText = item.shiftType === 'pagi' ? 'Pagi' : 'Malam';
+              const dayNumber = Number(item.workDate.slice(-2));
+              return (
+                <div
+                  key={`invalid-${item.attendanceId}`}
+                  className="p-3.5 rounded-2xl border border-rose-200/90 dark:border-rose-900/70 bg-rose-50/50 dark:bg-rose-950/20 space-y-2 flex flex-col justify-between"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const th = document.querySelector(`[data-schedule-col="${item.workDate}"]`);
+                          th?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'nearest',
+                            inline: 'center',
+                          });
+                          setHoveredCell({
+                            section: 'magang',
+                            rowIdx: -1,
+                            dateStr: item.workDate,
+                          });
+                        }}
+                        className="text-xs font-extrabold text-slate-900 dark:text-white hover:text-rose-600 dark:hover:text-rose-400 transition text-left cursor-pointer"
+                        title={`Sorot tanggal ${item.workDate} di tabel jadwal`}
+                      >
+                        {dayNumber} {formatMonthTitleID(selectedMonth)} • Shift {shiftLabelText} ({jobLabelText})
+                      </button>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                          item.reason === 'unscheduled'
+                            ? 'bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border border-orange-300/70 dark:border-orange-800'
+                            : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300/70 dark:border-rose-800'
+                        }`}
+                      >
+                        {item.reason === 'unscheduled' ? 'Belum Terjadwal' : 'Tidak Sesuai'}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] space-y-0.5">
+                      <p className="text-slate-700 dark:text-slate-200">
+                        <span className="text-slate-500 dark:text-slate-400">Yang absen: </span>
+                        <strong className="text-rose-700 dark:text-rose-300">
+                          {item.actualUserName}
+                        </strong>
+                      </p>
+                      <p className="text-slate-600 dark:text-slate-300">
+                        <span className="text-slate-500 dark:text-slate-400">Jadwal seharusnya: </span>
+                        {item.scheduledOfficers.length > 0 ? (
+                          <strong>
+                            {item.scheduledOfficers
+                              .map((o) => `${o.memberName} (${o.shiftCode})`)
+                              .join(', ')}
+                          </strong>
+                        ) : (
+                          <span className="italic text-orange-700 dark:text-orange-300">
+                            Kosong / Tidak ada petugas terjadwal
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-rose-200/60 dark:border-rose-900/50 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {item.attachmentCount} foto{item.hasNote ? ' • ada catatan' : ''}
+                    </span>
+                    <Link
+                      href={`/absen/${item.workDate}/${item.shiftType}?job=${item.jobType}`}
+                      className="font-bold text-rose-700 dark:text-rose-300 hover:underline"
+                    >
+                      Buka Form Absen →
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Floating Action Bar saat Multi-Select Aktif */}
       {editUnlocked && selectedList.length > 0 && pickerTargets.length === 0 && (
         <div className="fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-2xl bg-slate-900 dark:bg-slate-800 text-white border border-amber-400/60 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -3950,13 +4212,38 @@ export function ScheduleBoard({
                     key={log.id}
                     className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3 text-xs flex items-start justify-between gap-3"
                   >
-                    <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <p className="font-semibold text-slate-900 dark:text-white leading-snug">
                         {log.summary}
                       </p>
+                      {Array.isArray(log.changes) && log.changes.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {log.changes.slice(0, 6).map((ch, idx) => (
+                            <span
+                              key={`${log.id}-ch-${idx}`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300"
+                            >
+                              <strong>{ch.memberName}</strong>
+                              <span className="text-slate-400">({ch.dateStr.slice(-2)}):</span>
+                              <span className="font-mono">{ch.fromCode}</span>
+                              <span>→</span>
+                              <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                                {ch.toCode}
+                              </span>
+                            </span>
+                          ))}
+                          {log.changes.length > 6 && (
+                            <span className="text-[10px] text-slate-400 self-center">
+                              +{log.changes.length - 6} lagi
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Oleh <strong>{log.actorName}</strong> •{' '}
-                        {new Date(log.createdAt).toLocaleString('id-ID')}
+                        {new Date(log.createdAt).toLocaleString('id-ID', {
+                          timeZone: 'Asia/Makassar',
+                        })}
                       </p>
                     </div>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
@@ -3977,6 +4264,98 @@ export function ScheduleBoard({
           </div>
         </div>
       )}
+
+      {/* Floating Tooltip Hover Header Tanggal: Riwayat Pengubah & Detail Perubahan */}
+      {hoveredDateTooltip &&
+        (() => {
+          const entries = auditByDateMap.get(hoveredDateTooltip.dateStr) ?? [];
+          const maxLeft = Math.max(155, Math.min(hoveredDateTooltip.left, viewportWidth - 155));
+          return (
+            <div
+              style={{ left: `${maxLeft}px`, top: `${hoveredDateTooltip.top}px` }}
+              className="fixed -translate-x-1/2 z-50 w-[304px] max-w-[92vw] pointer-events-none rounded-2xl bg-slate-950/95 text-white border border-slate-700/80 shadow-2xl p-3 space-y-2 backdrop-blur-xs"
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold capitalize truncate">
+                    {hoveredDateTooltip.shortDay}, {hoveredDateTooltip.dayNum}{' '}
+                    {formatMonthTitleID(selectedMonth)}
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-mono">{hoveredDateTooltip.dateStr}</p>
+                </div>
+                {hoveredDateTooltip.isRedDate && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold uppercase shrink-0">
+                    Tanggal Merah
+                  </span>
+                )}
+              </div>
+
+              {entries.length === 0 ? (
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Belum ada riwayat perubahan jadwal tercatat pada tanggal ini.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-hidden">
+                  {entries.slice(0, 4).map((entry) => (
+                    <div
+                      key={`hover-${hoveredDateTooltip.dateStr}-${entry.id}`}
+                      className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-bold text-sky-300 truncate">{entry.actorName}</span>
+                        <span className="text-slate-400 shrink-0">
+                          {new Date(entry.createdAt).toLocaleString('id-ID', {
+                            timeZone: 'Asia/Makassar',
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+
+                      {entry.dateChanges.length > 0 ? (
+                        <ul className="space-y-0.5">
+                          {entry.dateChanges.slice(0, 4).map((ch, idx) => (
+                            <li
+                              key={`dch-${entry.id}-${idx}`}
+                              className="text-[11px] text-slate-200 flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate">{ch.memberName}</span>
+                              <span className="font-mono text-[10px] shrink-0">
+                                <span className="text-slate-400">{ch.fromCode}</span>
+                                <span className="mx-1 text-slate-500">→</span>
+                                <span className="font-bold text-amber-300">{ch.toCode}</span>
+                              </span>
+                            </li>
+                          ))}
+                          {entry.dateChanges.length > 4 && (
+                            <li className="text-[10px] text-slate-400">
+                              +{entry.dateChanges.length - 4} perubahan lain
+                            </li>
+                          )}
+                        </ul>
+                      ) : (
+                        <p className="text-[11px] text-slate-200 leading-snug">{entry.summary}</p>
+                      )}
+                    </div>
+                  ))}
+                  {entries.length > 4 && (
+                    <p className="text-[10px] text-slate-400 text-center">
+                      +{entries.length - 4} aktivitas lain — lihat Log Aktivitas
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {editUnlocked && (
+                <p className="text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
+                  Klik angka tanggal untuk ubah status tanggal merah.
+                </p>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 }

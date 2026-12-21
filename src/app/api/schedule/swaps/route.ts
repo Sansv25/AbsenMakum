@@ -599,11 +599,69 @@ export async function PATCH(request: Request) {
     );
   }
 
+  const swapChanges =
+    action === 'approve'
+      ? targetSwap.mode === 'replace' || targetSwap.mode === 'open'
+        ? [
+            {
+              dateStr: targetSwap.requesterDate,
+              memberName: targetSwap.requesterMemberName,
+              fromCode: targetSwap.requesterCode,
+              toCode: 'L',
+            },
+            {
+              dateStr: targetSwap.requesterDate,
+              memberName: targetSwap.targetMemberName || '-',
+              fromCode: 'L',
+              toCode: targetSwap.requesterCode,
+            },
+          ]
+        : Array.from(
+            new Set([targetSwap.requesterDate, targetSwap.targetDate].filter(Boolean))
+          ).flatMap((d) => {
+            const list: Array<{
+              dateStr: string;
+              memberName: string;
+              fromCode: string;
+              toCode: string;
+            }> = [];
+            if (d === targetSwap.requesterDate) {
+              list.push({
+                dateStr: d,
+                memberName: targetSwap.requesterMemberName,
+                fromCode: targetSwap.requesterCode,
+                toCode: targetSwap.targetCode || 'L',
+              });
+            }
+            if (d === targetSwap.targetDate && targetSwap.targetMemberName) {
+              list.push({
+                dateStr: d,
+                memberName: targetSwap.targetMemberName,
+                fromCode: targetSwap.targetCode || 'L',
+                toCode: targetSwap.requesterCode,
+              });
+            }
+            return list;
+          })
+      : [];
+
+  const swapDates = Array.from(
+    new Set(
+      (swapChanges.length > 0
+        ? swapChanges.map((c) => c.dateStr)
+        : [targetSwap.requesterDate, targetSwap.targetDate]
+      ).filter(Boolean)
+    )
+  ).sort();
+
   await appendScheduleAuditLog(
     {
       actorUserId: profile.userId,
       actorName: reviewerName,
       category: 'swap',
+      month: targetSwap.requesterDate.slice(0, 7),
+      ...(swapDates.length > 0 ? { dates: swapDates } : {}),
+      ...(swapChanges.length > 0 ? { changes: swapChanges } : {}),
       summary:
         action === 'approve'
           ? targetSwap.mode === 'replace' || targetSwap.mode === 'open'
