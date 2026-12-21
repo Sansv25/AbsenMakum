@@ -185,15 +185,18 @@ export async function POST(
 
     const { data: ticket, error: ticketErr } = await db
       .from('tickets')
-      .select('id, status, user_id')
+      .select('id, status, created_by')
       .eq('id', ticketId)
       .maybeSingle();
 
-    if (ticketErr || !ticket) {
+    if (ticketErr) {
+      return NextResponse.json({ error: ticketErr.message }, { status: 500 });
+    }
+    if (!ticket) {
       return NextResponse.json({ error: 'Tiket tidak ditemukan.' }, { status: 404 });
     }
 
-    const ticketRow = ticket as { id: string; status?: string | null; user_id?: string | null };
+    const ticketRow = ticket as { id: string; status?: string | null; created_by?: string | null };
     if (isTicketUploadClosed(ticketRow.status)) {
       return NextResponse.json(
         { error: 'Tiket sudah selesai sehingga upload foto tambahan ditutup.' },
@@ -235,7 +238,7 @@ export async function POST(
       );
     }
 
-    const uploaderUserId = ticketRow.user_id || FALLBACK_SYSTEM_USER_ID;
+    const uploaderUserId = ticketRow.created_by || FALLBACK_SYSTEM_USER_ID;
     let uploadedCount = 0;
 
     for (let i = 0; i < rawEntries.length; i++) {

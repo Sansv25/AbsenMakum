@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import {
   Camera,
   CheckCircle2,
+  ClipboardPaste,
   Clock,
   ImageIcon,
   Loader2,
@@ -148,6 +149,44 @@ function PublicTicketPhotoUploadContent() {
     },
     [ticket, uploading, maxPhotos, images.length, apiQuery, fetchPhotos]
   );
+
+  const handlePasteFromClipboard = useCallback(async () => {
+    if (!ticket?.canUpload || uploading) return;
+    setActionError(null);
+
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.read) {
+      setActionError(
+        'Browser ini tidak mendukung tombol Paste langsung. Silakan tekan Ctrl+V di keyboard atau pilih foto manual.'
+      );
+      return;
+    }
+
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      const pastedFiles: File[] = [];
+
+      for (const item of clipboardItems) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (!imgType) continue;
+        const blob = await item.getType(imgType);
+        const ext = imgType === 'image/png' ? 'png' : imgType === 'image/webp' ? 'webp' : 'jpg';
+        pastedFiles.push(
+          new File([blob], `paste_${Date.now()}_${pastedFiles.length}.${ext}`, { type: imgType })
+        );
+      }
+
+      if (pastedFiles.length === 0) {
+        setActionError('Tidak ada gambar di clipboard. Salin/screenshot gambar terlebih dahulu lalu klik Tempel Gambar.');
+        return;
+      }
+
+      await handleUploadFiles(pastedFiles);
+    } catch {
+      setActionError(
+        'Izin clipboard belum diberikan atau browser memblokir baca otomatis. Coba tekan Ctrl+V langsung di halaman ini atau pilih file foto.'
+      );
+    }
+  }, [ticket?.canUpload, uploading, handleUploadFiles]);
 
   // Mendukung paste Ctrl+V gambar langsung di halaman
   useEffect(() => {
@@ -322,6 +361,33 @@ function PublicTicketPhotoUploadContent() {
                 Mendukung galeri/kamera HP, drag &amp; drop, atau paste (Ctrl+V). Tersisa{' '}
                 <strong className="text-emerald-400">{remainingSlots}</strong> dari {maxPhotos} slot foto.
               </p>
+            </div>
+
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!uploading) fileInputRef.current?.click();
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+              >
+                <Camera className="h-4 w-4" />
+                <span>Pilih Foto</span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handlePasteFromClipboard();
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+              >
+                <ClipboardPaste className="h-4 w-4" />
+                <span>Tempel / Paste Gambar</span>
+              </button>
             </div>
           </div>
         ) : (
