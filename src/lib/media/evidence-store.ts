@@ -196,6 +196,48 @@ export async function verifyEvidenceToken(
   }
 }
 
+const TICKET_ID_RE = /^[a-zA-Z0-9-]{8,80}$/;
+
+export async function createSignedTicketPhotoUploadUrl(
+  ticketId: string,
+  expiresInSeconds = 60 * 60 * 24 * 3,
+  options?: { relative?: boolean; baseUrl?: string }
+): Promise<string> {
+  const cleanId = String(ticketId || '').trim();
+  if (!TICKET_ID_RE.test(cleanId)) {
+    throw new Error('ID tiket tidak valid untuk tautan upload foto.');
+  }
+
+  const safeTtl = Math.max(300, Math.min(Number(expiresInSeconds) || 60 * 60 * 24 * 3, 60 * 60 * 24 * 7));
+  const exp = Math.floor(Date.now() / 1000) + safeTtl;
+  const sig = await computeSignature(`ticket-photo-upload:${cleanId}:${exp}`);
+  const pathWithQuery = `/upload-foto/${encodeURIComponent(cleanId)}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  if (options?.relative) return pathWithQuery;
+  const base = (options?.baseUrl || CANONICAL_APP_URL).trim().replace(/\/+$/, '');
+  return `${base}${pathWithQuery}`;
+}
+
+export async function verifyTicketPhotoUploadToken(
+  ticketId: string,
+  expStr: string | null,
+  sig: string | null
+): Promise<boolean> {
+  const cleanId = String(ticketId || '').trim();
+  if (!TICKET_ID_RE.test(cleanId) || !expStr || !sig) return false;
+
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+
+  try {
+    const expected = await computeSignature(`ticket-photo-upload:${cleanId}:${exp}`);
+    return constantTimeEquals(sig, expected);
+  } catch {
+    return false;
+  }
+}
+
 export async function saveEvidenceFileToNeon(params: {
   path: string;
   userId: string;

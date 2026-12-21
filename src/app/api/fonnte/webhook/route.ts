@@ -89,6 +89,10 @@ export async function POST(req: NextRequest) {
         : typeof payload.file === 'string'
         ? payload.file.trim()
         : '';
+    const isUnsupportedNonTextMedia =
+      !rawMediaUrl &&
+      (rawMsgField.toLowerCase() === 'non-text message' ||
+        rawPesanField.toLowerCase() === 'non-text message');
     const inboxId =
       typeof payload.inboxid === 'string' || typeof payload.inboxid === 'number'
         ? String(payload.inboxid)
@@ -153,6 +157,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, group: true, ...cmdRes });
       }
 
+      const publicOrigin = resolvePublicOrigin(req);
       const groupResult = await processWaGroupTicketWebhook({
         supabase: sqlClient,
         fonnteToken: effectiveToken,
@@ -162,6 +167,8 @@ export async function POST(req: NextRequest) {
         senderName: rawSenderName,
         message: rawMessage,
         mediaUrl: rawMediaUrl,
+        isUnsupportedNonTextMedia,
+        publicBaseUrl: publicOrigin,
         inboxId,
       });
       await recordDebugHit(groupResult);

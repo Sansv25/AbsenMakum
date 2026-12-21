@@ -2,7 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { parseCustomerBlock } from '@/lib/ticketing/parseCustomerBlock';
 import { parseBillingBlock } from '@/lib/ticketing/parseBillingBlock';
 import type { TicketCategory } from '@/lib/ticketing/types';
-import { saveEvidenceFileToNeon, sanitizeEvidencePath, toStoredMediaPath } from '@/lib/media/evidence-store';
+import {
+  createSignedTicketPhotoUploadUrl,
+  saveEvidenceFileToNeon,
+  sanitizeEvidencePath,
+  toStoredMediaPath,
+} from '@/lib/media/evidence-store';
+import { CANONICAL_APP_URL } from '@/lib/url';
 import { toWhatsAppNumber } from '@/lib/phone';
 import {
   getPiketWaReminderSettings,
@@ -490,6 +496,8 @@ export async function processWaGroupTicketWebhook(params: {
   senderName?: string;
   message: string;
   mediaUrl?: string;
+  isUnsupportedNonTextMedia?: boolean;
+  publicBaseUrl?: string;
   inboxId?: string;
 }): Promise<{
   ok: true;
@@ -507,6 +515,73 @@ export async function processWaGroupTicketWebhook(params: {
   }
 
   const groupHash = simpleTextHash(params.groupJid);
+
+  if (params.isUnsupportedNonTextMedia) {
+    const rejectLockKey = `wa_group_nontext_reject_${groupHash}_${participantWa || 'group'}`;
+    const rejectClaim = await claimScheduledLock(params.supabase, rejectLockKey, { ttlMs: 10_000 });
+    if (!rejectClaim.acquired) {
+      return { ok: true, group: true, handled: false, reason: 'non_text_media_cooldown' };
+    }
+
+    let replyOk = false;
+    let replyDetail = '';
+    if (params.fonnteToken) {
+      type RecentPhotoTarget = {
+        ticketId?: string;
+        customerId?: string;
+        name?: string;
+        uploadUrl?: string;
+        expiresAt?: number;
+      };
+      let recentTarget: RecentPhotoTarget | null = null;
+
+      const targetKeys = participantWa
+        ? [`wa_group_last_photo_target_${groupHash}_${participantWa}`, `wa_group_last_photo_target_${groupHash}`]
+        : [`wa_group_last_photo_target_${groupHash}`];
+
+      for (const k of targetKeys) {
+        const { data: row } = await params.supabase
+          .from('ticketing_settings')
+          .select('value')
+          .eq('key', k)
+          .maybeSingle();
+        const val = (row?.value && typeof row.value === 'object' ? row.value : null) as RecentPhotoTarget | null;
+        if (val?.uploadUrl && Number(val.expiresAt || 0) > Date.now()) {
+          recentTarget = val;
+          break;
+        }
+      }
+
+      const rejectMessage = recentTarget?.uploadUrl
+        ? [
+            '❌ *Foto ditolak:* WA tidak bisa menerima file gambar secara langsung (paket Free).',
+            `Silakan upload foto untuk *${recentTarget.name || '-'}* (\`${recentTarget.customerId || '-'}\`) lewat link khusus ini:`,
+            recentTarget.uploadUrl,
+          ].join('\n')
+        : [
+            '❌ *Foto ditolak:* WA tidak bisa menerima file gambar secara langsung (paket Free).',
+            'Kirim teks formulir keluhan terlebih dahulu agar bot memberikan link upload foto khusus tiket tersebut.',
+          ].join('\n');
+
+      const sendRes = await sendFonnteWhatsApp({
+        token: params.fonnteToken,
+        target: params.groupJid,
+        message: rejectMessage,
+        inboxid: params.inboxId,
+      });
+      replyOk = sendRes.ok;
+      replyDetail = sendRes.detail;
+    }
+
+    return {
+      ok: true,
+      group: true,
+      handled: false,
+      reason: 'non_text_media_rejected',
+      replied: replyOk,
+      detail: replyDetail,
+    };
+  }
   const lastPendingKey = `wa_group_last_pending_${groupHash}`;
   const getPendingKey = (custId: string) => `wa_group_pending_${groupHash}_${custId}`;
 
@@ -908,24 +983,71 @@ export async function processWaGroupTicketWebhook(params: {
       // Abaikan jika gagal update urutan antrean
     }
 
+    let photoUploadUrl = '';
+    if (!hasImageAttached) {
+      try {
+        photoUploadUrl = await createSignedTicketPhotoUploadUrl(
+          createdTicketId,
+          60 * 60 * 24 * 3,
+          { baseUrl: params.publicBaseUrl || CANONICAL_APP_URL }
+        );
+      } catch {
+        photoUploadUrl = '';
+      }
+    }
+
+    if (photoUploadUrl) {
+      const targetPayload = {
+        ticketId: createdTicketId,
+        customerId: payload.customer_id,
+        name: payload.name,
+        uploadUrl: photoUploadUrl,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      };
+      const targetKeys = effectiveParticipantWa
+        ? [`wa_group_last_photo_target_${groupHash}_${effectiveParticipantWa}`, `wa_group_last_photo_target_${groupHash}`]
+        : [`wa_group_last_photo_target_${groupHash}`];
+      for (const tKey of targetKeys) {
+        try {
+          await params.supabase.from('ticketing_settings').upsert({
+            key: tKey,
+            value: targetPayload,
+            updated_at: new Date().toISOString(),
+          });
+        } catch {
+          // Abaikan bila gagal menyimpan pointer upload foto terakhir
+        }
+      }
+    }
+
     let replyOk = false;
     let replyDetail = '';
     if (params.fonnteToken) {
       const botStatus = await getActiveBotAvailability(params.supabase);
+      const photoLinkLines = photoUploadUrl
+        ? [
+            '',
+            '📸 *Jika ada foto (modem/SN/bukti),* foto tidak terbaca otomatis via WA. Upload lewat link ini:',
+            photoUploadUrl,
+          ]
+        : [];
       const replyMessage = !botStatus.hasBotOnline
         ? [
             '⏳ *Diterima (Bot Offline)*',
             '',
             'Saat ini belum ada bot piket yang aktif, sehingga formulir masuk ke daftar antrean terlebih dahulu. Mohon menunggu, laporan akan segera diproses saat bot piket aktif ya 🙏',
+            ...photoLinkLines,
           ].join('\n')
         : !botStatus.autoQueueEnabled
         ? [
             '⏳ *Diterima (Antrean)*',
             '',
             'Formulir sudah masuk ke daftar antrean. Mohon menunggu hingga giliran diproses ya 🙏',
+            ...photoLinkLines,
           ].join('\n')
         : [
             `⏳ *Sedang diproses Auto Tiket...*${hasImageAttached ? ' (📎 foto tersimpan)' : ''}`,
+            ...photoLinkLines,
           ].join('\n');
 
       const sendRes = await sendFonnteWhatsApp({
