@@ -554,12 +554,12 @@ export async function processWaGroupTicketWebhook(params: {
 
       const rejectMessage = recentTarget?.uploadUrl
         ? [
-            '❌ *Foto ditolak:* WA tidak bisa menerima file gambar secara langsung (paket Free).',
+            '❌ *Foto ditolak:* Bot WA tidak dapat menerima file gambar secara langsung.',
             `Silakan upload foto untuk *${recentTarget.name || '-'}* (\`${recentTarget.customerId || '-'}\`) lewat link khusus ini:`,
             recentTarget.uploadUrl,
           ].join('\n')
         : [
-            '❌ *Foto ditolak:* WA tidak bisa menerima file gambar secara langsung (paket Free).',
+            '❌ *Foto ditolak:* Bot WA tidak dapat menerima file gambar secara langsung.',
             'Kirim teks formulir keluhan terlebih dahulu agar bot memberikan link upload foto khusus tiket tersebut.',
           ].join('\n');
 
