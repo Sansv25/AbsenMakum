@@ -487,6 +487,26 @@ interface PendingWaGroupFormRecord {
   expiresAt: number;
 }
 
+export function parseWaPollDecision(
+  pollName?: string,
+  pollChoices?: string
+): { action: 'confirm' | 'cancel' | 'none'; customerId?: string } {
+  const nameStr = String(pollName || '').trim();
+  const choicesStr = String(pollChoices || '').trim();
+  if (!nameStr && !choicesStr) return { action: 'none' };
+
+  const idMatch = nameStr.match(/\((\d{8,16})\)/);
+  const customerId = idMatch?.[1] ? idMatch[1].trim() : undefined;
+
+  if (/\blanjut\b|buat\s*tiket/i.test(choicesStr)) {
+    return { action: 'confirm', customerId };
+  }
+  if (/\bbatal\b|\bcancel\b|\btidak\b/i.test(choicesStr)) {
+    return { action: 'cancel', customerId };
+  }
+  return { action: 'none', customerId };
+}
+
 export async function processWaGroupTicketWebhook(params: {
   supabase: SupabaseClient;
   fonnteToken: string;
@@ -496,6 +516,8 @@ export async function processWaGroupTicketWebhook(params: {
   senderName?: string;
   message: string;
   mediaUrl?: string;
+  pollName?: string;
+  pollChoices?: string;
   isUnsupportedNonTextMedia?: boolean;
   publicBaseUrl?: string;
   inboxId?: string;
@@ -585,8 +607,47 @@ export async function processWaGroupTicketWebhook(params: {
   const lastPendingKey = `wa_group_last_pending_${groupHash}`;
   const getPendingKey = (custId: string) => `wa_group_pending_${groupHash}_${custId}`;
 
-  // Cek apakah pesan adalah konfirmasi lanjut dari peringatan < 7 hari ("lanjut" / "gas" / "lanjut <ID>")
-  const confirmCmd = parseWaConfirmCommand(params.message);
+  // Cek apakah pesan adalah konfirmasi lanjut dari peringatan < 7 hari ("lanjut" / "gas" / vote Poll)
+  const pollDecision = parseWaPollDecision(params.pollName, params.pollChoices);
+  if (pollDecision.action === 'cancel') {
+    const cancelTargetId = pollDecision.customerId || '';
+    let canceled = false;
+    if (cancelTargetId) {
+      const { data: pendingRow } = await params.supabase
+        .from('ticketing_settings')
+        .select('value')
+        .eq('key', getPendingKey(cancelTargetId))
+        .maybeSingle();
+      if (pendingRow?.value) {
+        canceled = true;
+        await params.supabase
+          .from('ticketing_settings')
+          .delete()
+          .eq('key', getPendingKey(cancelTargetId))
+          .then(() => undefined, () => undefined);
+      }
+    }
+    if (canceled && params.fonnteToken) {
+      await sendFonnteWhatsApp({
+        token: params.fonnteToken,
+        target: params.groupJid,
+        message: `❌ Pembuatan tiket baru untuk ID \`${cancelTargetId}\` dibatalkan.`,
+        inboxid: params.inboxId,
+      });
+    }
+    return {
+      ok: true,
+      group: true,
+      handled: false,
+      reason: 'pending_poll_canceled',
+    };
+  }
+
+  const textConfirmCmd = parseWaConfirmCommand(params.message);
+  const confirmCmd =
+    pollDecision.action === 'confirm'
+      ? { isConfirm: true, customerId: pollDecision.customerId }
+      : textConfirmCmd;
   let confirmedRecord: PendingWaGroupFormRecord | null = null;
   let forceBypass7Days = hasInlineBypassFlag(params.message);
 
@@ -817,19 +878,43 @@ export async function processWaGroupTicketWebhook(params: {
         const latest = recentWithin7Days[0];
         const latestDate = latest.created_at ? formatWitaShort(latest.created_at) : '-';
         const latestStatus = getReadableTicketStatus(latest.status);
-        const ticketInfo = latest.ticket_number ? `, Output: \`${latest.ticket_number}\`` : '';
+        const ticketInfo = latest.ticket_number ? `, Output: ${latest.ticket_number}` : '';
 
         const warningMsg = [
           `⚠️ *Pernah dibuat ${latestDate}* (${latestStatus}${ticketInfo}).`,
-          'Balas *lanjut* jika tetap ingin dibuatkan tiket baru.',
+          'Pilih tombol di bawah atau balas *lanjut* jika tetap ingin dibuatkan tiket baru.',
         ].join('\n');
 
-        const sendRes = await sendFonnteWhatsApp({
+        const pollTitleRaw = `⚠️ Pernah dibuat ${latestDate} (${latestStatus}${ticketInfo}). Lanjut buat tiket ${payload.name} (${payload.customer_id})?`;
+        const pollTitle =
+          pollTitleRaw.length > 240
+            ? `⚠️ Pernah dibuat ${latestDate} (${latestStatus}). Lanjut buat tiket (${payload.customer_id})?`
+            : pollTitleRaw;
+
+        let sendRes = await sendFonnteWhatsApp({
           token: params.fonnteToken,
           target: params.groupJid,
           message: warningMsg,
           inboxid: params.inboxId,
+          poll: {
+            name: pollTitle,
+            choices: ['Lanjut Buat Tiket', 'Batal'],
+            select: 'single',
+          },
         });
+
+        if (!sendRes.ok) {
+          sendRes = await sendFonnteWhatsApp({
+            token: params.fonnteToken,
+            target: params.groupJid,
+            message: [
+              `⚠️ *Pernah dibuat ${latestDate}* (${latestStatus}${ticketInfo}).`,
+              'Balas *lanjut* jika tetap ingin dibuatkan tiket baru.',
+            ].join('\n'),
+            inboxid: params.inboxId,
+          });
+        }
+
         return {
           ok: true,
           group: true,

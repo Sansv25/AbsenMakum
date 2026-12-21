@@ -718,6 +718,11 @@ export async function sendFonnteWhatsApp(params: {
   inboxid?: string;
   fileUrl?: string;
   filename?: string;
+  poll?: {
+    name: string;
+    choices: string[];
+    select?: 'single' | 'multiple';
+  };
 }): Promise<{ ok: boolean; detail: string; messageId?: string }> {
   const token = params.token.trim();
   if (!token) {
@@ -739,6 +744,18 @@ export async function sendFonnteWhatsApp(params: {
   }
   if (params.filename) {
     body.set('filename', params.filename);
+  }
+  if (params.poll && params.poll.name.trim() && params.poll.choices.length >= 2) {
+    body.set('pollname', params.poll.name.trim());
+    body.set(
+      'choices',
+      params.poll.choices
+        .map((c) => c.replace(/,/g, ' ').trim())
+        .filter(Boolean)
+        .slice(0, 12)
+        .join(',')
+    );
+    body.set('select', params.poll.select || 'single');
   }
   const bodyString = body.toString();
 

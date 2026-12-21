@@ -89,8 +89,16 @@ export async function POST(req: NextRequest) {
         : typeof payload.file === 'string'
         ? payload.file.trim()
         : '';
+    const rawPollName =
+      typeof payload.pollname === 'string' ? payload.pollname.trim() : '';
+    const rawPollChoices = Array.isArray(payload.choices)
+      ? payload.choices.map((c) => String(c || '').trim()).filter(Boolean).join(',')
+      : typeof payload.choices === 'string'
+      ? payload.choices.trim()
+      : '';
     const isUnsupportedNonTextMedia =
       !rawMediaUrl &&
+      !rawPollName &&
       (rawMsgField.toLowerCase() === 'non-text message' ||
         rawPesanField.toLowerCase() === 'non-text message');
     const inboxId =
@@ -116,6 +124,8 @@ export async function POST(req: NextRequest) {
             keys: Object.keys(payload).slice(0, 20),
             messagePreview: rawMessage.slice(0, 120),
             pesanPreview: rawPesanField.slice(0, 120),
+            pollname: rawPollName.slice(0, 120),
+            choices: rawPollChoices.slice(0, 120),
             hasMediaUrl: Boolean(rawMediaUrl),
             outcome,
           },
@@ -167,6 +177,8 @@ export async function POST(req: NextRequest) {
         senderName: rawSenderName,
         message: rawMessage,
         mediaUrl: rawMediaUrl,
+        pollName: rawPollName,
+        pollChoices: rawPollChoices,
         isUnsupportedNonTextMedia,
         publicBaseUrl: publicOrigin,
         inboxId,
