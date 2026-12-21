@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getWaGroupTicketSourceKey, notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
+import { removeTicketStorageImagesByTicketIds } from '@/lib/ticketing/cleanup';
 import { canMarkTicketForwarded, isTicketDeleteLocked } from '@/lib/ticketing/guardrails';
 
 export async function PATCH(
@@ -171,7 +172,8 @@ export async function DELETE(
       );
     }
 
-    // 1. Hapus tiket (cascade akan menghapus ticket_messages dan ticket_images)
+    // 1. Hapus file gambar tiket di storage terlebih dahulu lalu hapus tiket (cascade menghapus ticket_messages dan ticket_images)
+    await removeTicketStorageImagesByTicketIds([ticketId], supabase);
     const { error: deleteError } = await supabase
       .from('tickets')
       .delete()

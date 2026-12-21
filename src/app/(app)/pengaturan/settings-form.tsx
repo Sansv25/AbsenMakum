@@ -6,6 +6,7 @@ import {
   resetAllAttendanceDataAction,
   cleanupOldChatAction,
   cleanupAllChatAction,
+  cleanupOldTicketsAction,
 } from './actions';
 import { showAlert, showConfirm } from '@/lib/swal';
 import type { ShiftSetting } from '@/lib/supabase/types';
@@ -32,6 +33,7 @@ export function SettingsForm({ settings, isOwner = false }: SettingsFormProps) {
   const [loading, setLoading] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [cleaningChat, setCleaningChat] = useState(false);
+  const [cleaningTickets, setCleaningTickets] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -89,6 +91,34 @@ export function SettingsForm({ settings, isOwner = false }: SettingsFormProps) {
       showAlert('Error', msg, 'error');
     } finally {
       setCleaningChat(false);
+    }
+  }
+
+  async function handleCleanupOldTickets() {
+    const confirmed = await showConfirm(
+      'Bersihkan Data Tiket Lama (> 14 / 30 Hari)?',
+      'Foto & log chat IG pada tiket selesai (> 14 hari) akan dibersihkan, dan tiket selesai yang sudah > 30 hari akan dihapus permanen. Tiket aktif/antrean dan data < 7 hari tetap aman.',
+      'Ya, Bersihkan'
+    );
+    if (!confirmed) return;
+
+    try {
+      setCleaningTickets(true);
+      const res = await cleanupOldTicketsAction(14, 30);
+      if (res?.error) {
+        showAlert('Gagal Membersihkan', res.error, 'error');
+      } else {
+        showAlert(
+          'Pembersihan Tiket Selesai!',
+          `Dihapus: ${res.deletedImagesCount} foto, ${res.deletedMessagesCount} chat IG, dan ${res.deletedTicketsCount} tiket lama (> 30 hari).`,
+          'success'
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Terjadi kesalahan sistem';
+      showAlert('Error', msg, 'error');
+    } finally {
+      setCleaningTickets(false);
     }
   }
 
@@ -305,6 +335,48 @@ export function SettingsForm({ settings, isOwner = false }: SettingsFormProps) {
           >
             <Sparkles className="h-4 w-4 text-amber-500" />
             <span>Bersihkan Semua Obrolan Sekarang</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Pembersihan Data Tiket Otomatis */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-gray-100 dark:border-slate-800 shadow-sm space-y-4 transition-colors">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2 text-gray-900 dark:text-slate-100 font-semibold text-base">
+            <Trash2 className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+            Pembersihan Data Tiket Otomatis
+          </div>
+          <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+            Foto &amp; Chat &gt; 14 Hari • Tiket &gt; 30 Hari
+          </span>
+        </div>
+
+        <p className="text-xs text-gray-500 dark:text-slate-400 leading-relaxed">
+          Sistem otomatis membersihkan <strong>foto lampiran &amp; log percakapan IG</strong> untuk tiket selesai (<code>closed</code> / <code>non_ticket</code>) yang berusia <strong>&gt; 14 hari</strong>, serta menghapus penuh tiket selesai yang berusia <strong>&gt; 30 hari</strong>.
+        </p>
+
+        <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-300">
+          🛡️ <strong>Keamanan Data:</strong> Tiket yang masih aktif / di antrean tidak pernah dihapus. Data induk tiket 14–30 hari tetap dipertahankan agar pengecekan duplikat <strong>&lt; 7 hari</strong> &amp; riwayat <code>/cek</code> tetap akurat.
+        </div>
+
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={handleCleanupOldTickets}
+            disabled={cleaningTickets}
+            className="py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-2 min-h-[42px] shadow-xs"
+          >
+            {cleaningTickets ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Membersihkan Data Tiket...</span>
+              </>
+            ) : (
+              <>
+                <Trash2 className="h-4 w-4" />
+                <span>Bersihkan Tiket Lama Sekarang (&gt; 14 / 30 Hari)</span>
+              </>
+            )}
           </button>
         </div>
       </div>

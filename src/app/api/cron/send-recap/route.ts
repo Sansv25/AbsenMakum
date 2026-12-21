@@ -7,6 +7,7 @@ import {
   getGoogleDriveBackupSettings,
 } from '@/lib/data/drive-backup';
 import { cleanupOldChatMessages, cleanupOldDailyPhotos } from '@/lib/data/attendance-feed';
+import { cleanupOldTickets } from '@/lib/ticketing/cleanup';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 import { resolveOriginFromHeaders } from '@/lib/url';
 
@@ -178,6 +179,10 @@ export async function GET(req: Request) {
     // Pembersihan otomatis file foto absen harian (> 14 hari) tanpa menghapus catatan kehadiran
     const dailyPhotoCleanupResult = await cleanupOldDailyPhotos(14, supabase);
     results.push({ type: 'cleanup_daily_photos_14d', ...dailyPhotoCleanupResult });
+
+    // Pembersihan otomatis data tiket selesai: foto & chat > 14 hari, baris tiket > 30 hari
+    const ticketCleanupResult = await cleanupOldTickets({ mediaDays: 14, ticketDays: 30 }, supabase);
+    results.push({ type: 'cleanup_tickets_14d_30d', ...ticketCleanupResult });
 
     // Evaluasi & kirim pengingat WhatsApp (Fonnte) otomatis untuk petugas piket jadwal hari ini yang belum absen
     try {

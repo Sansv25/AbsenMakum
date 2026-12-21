@@ -94,3 +94,30 @@ export async function cleanupAllChatAction(): Promise<{ deletedCount: number; er
   revalidatePath('/absen-chat');
   return res;
 }
+
+/**
+ * Server Action: Membersihkan foto & chat tiket selesai (> 14 hari) serta menghapus tiket selesai lama (> 30 hari).
+ */
+export async function cleanupOldTicketsAction(
+  mediaDays: number = 14,
+  ticketDays: number = 30
+) {
+  const profile = await getCurrentUserProfile();
+  if (!profile.canManageSettings) {
+    return {
+      cleanedMediaTicketCount: 0,
+      deletedImagesCount: 0,
+      deletedMessagesCount: 0,
+      deletedTicketsCount: 0,
+      error: 'Hanya Admin atau Owner yang diizinkan membersihkan data tiket.',
+    };
+  }
+
+  const { cleanupOldTickets } = await import('@/lib/ticketing/cleanup');
+  const res = await cleanupOldTickets({ mediaDays, ticketDays });
+
+  revalidatePath('/ticketing');
+  revalidatePath('/pengaturan');
+  revalidatePath('/pengaturan/monitoring');
+  return res;
+}
