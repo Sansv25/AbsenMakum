@@ -1354,12 +1354,14 @@ export async function notifyWaGroupTicketOutcome(
   const trimmedNumber = String(ticket.ticket_number || '').trim();
   const status = String(ticket.status || '').trim();
   const escalationReason = String(options?.escalationReason || '').trim();
+  const isOfficial = isOfficialTicketNumber(trimmedNumber);
   const isEscalationAlert = status === 'needs_admin' && escalationReason.length > 0;
   const isTerminalOrOutcome =
     status === 'ticket_issued' ||
     status === 'closed' ||
     status === 'failed' ||
-    trimmedNumber.length > 0 ||
+    isOfficial ||
+    (status !== 'in_conversation' && trimmedNumber.length > 0) ||
     isEscalationAlert;
 
   if (!isTerminalOrOutcome) {
@@ -1385,6 +1387,8 @@ export async function notifyWaGroupTicketOutcome(
 
   const notifySignature = isEscalationAlert
     ? `needs_admin|${simpleTextHash(escalationReason)}`
+    : isOfficial
+    ? `official_ticket|${trimmedNumber.toUpperCase()}`
     : `${status}|${trimmedNumber}`;
   if (sourceVal.lastNotifiedKey === notifySignature) {
     return { notified: false, reason: 'already_notified' };
@@ -1407,7 +1411,6 @@ export async function notifyWaGroupTicketOutcome(
     const rawCustName = String(ticket.name || sourceVal.name || '-').trim();
     const custName = rawCustName.replace(/\s*[:=-]+\s*$/, '').trim() || rawCustName;
     const custId = String(ticket.customer_id || sourceVal.customerId || '-').trim();
-    const isOfficial = isOfficialTicketNumber(trimmedNumber);
     const customerInfoText = trimmedNumber && !isOfficial ? getCustomerForwardCopyText(trimmedNumber) : '';
     const needsOperatorMention = shouldMentionOperatorForOutcome(status, trimmedNumber, isEscalationAlert);
     const activeOperator = needsOperatorMention
