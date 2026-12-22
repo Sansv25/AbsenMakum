@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { getBotGateStatus } from '@/lib/cloudflare/bot-gate-client';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
+    const gate = await getBotGateStatus();
+    if (gate && (gate.all_workers.length > 0 || gate.workState.lastWakeReason !== 'cold_start')) {
+      return NextResponse.json(gate);
+    }
+
     const supabase = await createClient();
     const nowMs = Date.now();
 

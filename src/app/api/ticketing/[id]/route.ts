@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getWaGroupTicketSourceKey, notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
 import { removeTicketStorageImagesByTicketIds } from '@/lib/ticketing/cleanup';
 import { canMarkTicketForwarded, isTicketDeleteLocked } from '@/lib/ticketing/guardrails';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export async function PATCH(
   request: NextRequest,
@@ -120,6 +121,10 @@ export async function PATCH(
 
     if (updateError) {
       throw new Error(updateError.message);
+    }
+
+    if (updatedTicket && updatePayload.status === 'queued') {
+      await wakeBotGate({ reason: 'ticket_status_queued' }).catch(() => {});
     }
 
     if (updatedTicket && ('status' in body || 'ticket_number' in body)) {

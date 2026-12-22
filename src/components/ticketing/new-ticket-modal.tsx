@@ -696,6 +696,12 @@ Lampu indikator LOS berkedip merah sejak pagi hari, koneksi internet terputus.`;
         ticket,
       });
 
+      fetch('/api/ticketing/bot-gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'wake', reason: 'web_ticket_created' }),
+      }).catch(() => {});
+
       showToast(`Tiket pelanggan ${ticket.name} berhasil dibuat!`, 'success');
       onSuccess(ticket as Ticket);
       handleResetAndClose();

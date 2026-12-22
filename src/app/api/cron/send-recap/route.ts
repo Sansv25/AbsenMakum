@@ -10,6 +10,7 @@ import { cleanupOldChatMessages, cleanupOldDailyPhotos } from '@/lib/data/attend
 import { cleanupOldTickets } from '@/lib/ticketing/cleanup';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 import { resolveOriginFromHeaders } from '@/lib/url';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export const dynamic = 'force-dynamic';
 
@@ -135,6 +136,11 @@ export async function GET(req: Request) {
         isScheduledAuto: forceType !== 'harian',
       });
       results.push({ type: 'harian', ...res });
+      if (res.success) {
+        await wakeBotGate({ dailyRecapDateDone: todayWitaStr, reason: 'daily_recap_done' }).catch(() => {});
+      }
+    } else if (settings.dailyAutoLastSentDate === todayWitaStr) {
+      await wakeBotGate({ dailyRecapDateDone: todayWitaStr, reason: 'daily_recap_already_sent' }).catch(() => {});
     } else if (settings.dailyIsActive && isDayOff) {
       const [targetHour] = (settings.dailySendTime || '18:00').split(':').map(Number);
       if (currentHour === targetHour) {

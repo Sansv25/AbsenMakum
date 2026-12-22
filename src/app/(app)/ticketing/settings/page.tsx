@@ -193,6 +193,17 @@ export default function TicketingSettingsPage() {
       const savedSlash = await saveSlashCommands(supabase, slashCommands);
       setSlashCommands(savedSlash);
 
+      fetch('/api/ticketing/bot-gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'wake',
+          reason: 'ticketing_settings_saved',
+          autoQueueEnabled,
+          bumpConfig: true,
+        }),
+      }).catch(() => {});
+
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err: unknown) {
@@ -211,6 +222,17 @@ export default function TicketingSettingsPage() {
       const supabase = createClient();
       const savedSlash = await saveSlashCommands(supabase, slashCommands);
       setSlashCommands(savedSlash);
+
+      fetch('/api/ticketing/bot-gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'wake',
+          reason: 'ticketing_settings_saved',
+          autoQueueEnabled,
+          bumpConfig: true,
+        }),
+      }).catch(() => {});
       setSlashSavedOk(true);
       setTimeout(() => setSlashSavedOk(false), 3000);
     } catch (err: unknown) {

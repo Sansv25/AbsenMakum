@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export async function GET() {
   try {
@@ -43,6 +44,11 @@ export async function POST(request: NextRequest) {
       });
 
     if (error) throw new Error(error.message);
+
+    await wakeBotGate({
+      autoQueueEnabled: enabled,
+      reason: enabled ? 'auto_queue_enabled' : 'auto_queue_disabled',
+    }).catch(() => {});
 
     return NextResponse.json({ success: true, enabled });
   } catch (err: unknown) {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { isAssignedBotOnline } from '@/lib/ticketing/guardrails';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export async function POST(
   _request: NextRequest,
@@ -56,6 +57,8 @@ export async function POST(
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    await wakeBotGate({ reason: 'ticket_released' }).catch(() => {});
 
     return NextResponse.json({
       success: true,

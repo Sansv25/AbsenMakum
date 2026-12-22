@@ -5,6 +5,7 @@ import {
 } from '@/lib/data/piket-reminder';
 import { formatDateWITA, getStatusLabel, getWitaDateKey } from '@/lib/ticketing/format';
 import type { TicketStatus } from '@/lib/ticketing/types';
+import { getBotGateStatus } from '@/lib/cloudflare/bot-gate-client';
 
 export interface ParsedSlashCommand {
   prefix: '/' | '.';
@@ -184,24 +185,32 @@ function buildFormFdbTemplate(): string {
 
 async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string> {
   const nowMs = Date.now();
-  const [
-    { data: workerRows },
-    { data: settingsRows },
-    { data: activeTicketRows },
-  ] = await Promise.all([
-    supabase
-      .from('bot_workers')
-      .select('bot_id, ig_user_id, ig_username, active_ticket_id, status, last_heartbeat')
-      .order('last_heartbeat', { ascending: false }),
-    supabase
-      .from('ticketing_settings')
-      .select('key, value, updated_at')
-      .eq('key', 'bot_runner_heartbeat'),
+  const gate = await getBotGateStatus();
+  const useGateWorkers = Boolean(
+    gate && (gate.all_workers.length > 0 || gate.workState.lastWakeReason !== 'cold_start')
+  );
+
+  const [workerRes, settingsRes, activeTicketRes] = await Promise.all([
+    useGateWorkers
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from('bot_workers')
+          .select('bot_id, ig_user_id, ig_username, active_ticket_id, status, last_heartbeat')
+          .order('last_heartbeat', { ascending: false }),
+    useGateWorkers
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from('ticketing_settings')
+          .select('key, value, updated_at')
+          .eq('key', 'bot_runner_heartbeat'),
     supabase
       .from('tickets')
       .select('id, name, customer_id, status, runner_id')
       .in('status', ['queued', 'in_conversation', 'needs_admin']),
   ]);
+  const workerRows = useGateWorkers ? gate!.all_workers : workerRes.data;
+  const settingsRows = settingsRes.data;
+  const activeTicketRows = activeTicketRes.data;
 
   const activeTickets = (activeTicketRows || []) as Array<{
     id: string;
@@ -275,7 +284,11 @@ async function handleBotStatusCommand(supabase: SupabaseClient): Promise<string>
 
 async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
   const nowMs = Date.now();
-  const [{ data: activeRows }, { data: queueSetting }, { data: workerRows }] = await Promise.all([
+  const gate = await getBotGateStatus();
+  const useGateWorkers = Boolean(
+    gate && (gate.all_workers.length > 0 || gate.workState.lastWakeReason !== 'cold_start')
+  );
+  const [{ data: activeRows }, { data: queueSetting }, workerRes] = await Promise.all([
     supabase
       .from('tickets')
       .select('id, customer_id, name, status, runner_label, created_at')
@@ -286,11 +299,14 @@ async function handleAntreanCommand(supabase: SupabaseClient): Promise<string> {
       .select('value')
       .eq('key', 'queue_order')
       .maybeSingle(),
-    supabase
-      .from('bot_workers')
-      .select('status, last_heartbeat'),
+    useGateWorkers
+      ? Promise.resolve({ data: null })
+      : supabase.from('bot_workers').select('status, last_heartbeat'),
   ]);
-  const onlineBotCount = Array.isArray(workerRows)
+  const workerRows = workerRes.data;
+  const onlineBotCount = useGateWorkers
+    ? gate!.online_count
+    : Array.isArray(workerRows)
     ? (workerRows as Array<{ status?: string | null; last_heartbeat?: string | null }>).filter(
         (w) => w.status === 'online' && w.last_heartbeat && nowMs - Date.parse(w.last_heartbeat) < 45_000
       ).length

@@ -22,6 +22,7 @@ import {
   markScheduledLockSent,
   releaseScheduledLock,
 } from '@/lib/data/recap-lock';
+import { getBotGateStatus, wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export type WaGroupParseResult =
   | { kind: 'ignored'; reason: string }
@@ -1055,6 +1056,8 @@ export async function processWaGroupTicketWebhook(params: {
       // Abaikan jika gagal update urutan antrean
     }
 
+    await wakeBotGate({ reason: 'wa_ticket_created' }).catch(() => {});
+
     let photoUploadUrl = '';
     if (!hasImageAttached) {
       try {
@@ -1163,6 +1166,15 @@ interface ActiveBotAvailability {
 export async function getActiveBotAvailability(
   supabase: SupabaseClient
 ): Promise<ActiveBotAvailability> {
+  const gate = await getBotGateStatus();
+  if (gate && (gate.all_workers.length > 0 || gate.workState.lastWakeReason !== 'cold_start')) {
+    return {
+      hasBotOnline: gate.online_count > 0,
+      onlineCount: gate.online_count,
+      autoQueueEnabled: gate.workState.autoQueueEnabled,
+    };
+  }
+
   const nowMs = Date.now();
   const [{ data: workerRows, error: workerErr }, { data: settingsRows }] = await Promise.all([
     supabase

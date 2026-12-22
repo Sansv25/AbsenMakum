@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { isAssignedBotOnline } from '@/lib/ticketing/guardrails';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export async function POST(
   request: NextRequest,
@@ -78,6 +79,8 @@ export async function POST(
       .from('bot_workers')
       .update({ active_ticket_id: null })
       .eq('active_ticket_id', id);
+
+    await wakeBotGate({ reason: 'ticket_requeued' }).catch(() => {});
 
     return NextResponse.json({
       success: true,
