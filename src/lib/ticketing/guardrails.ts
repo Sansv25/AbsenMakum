@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isOfficialTicketNumber } from './format';
-import { getBotGateStatus } from '@/lib/cloudflare/bot-gate-client';
 
 export const BOT_HEARTBEAT_ONLINE_MS = 45_000;
 export const ACTIVE_DUPLICATE_STATUSES = ['queued', 'in_conversation', 'needs_admin'] as const;
@@ -92,16 +91,6 @@ export async function isAssignedBotOnline(
   const runnerId = String(ticket.runner_id || '').trim();
   const runnerIgId = String(ticket.runner_ig_id || '').trim();
   if (!runnerId && !runnerIgId) return false;
-
-  const gate = await getBotGateStatus();
-  if (gate && gate.all_workers.length > 0) {
-    const matchedGateWorker = gate.all_workers.find(
-      (w) => (runnerId && w.bot_id === runnerId) || (runnerIgId && w.ig_user_id === runnerIgId)
-    );
-    if (matchedGateWorker) {
-      return matchedGateWorker.is_online;
-    }
-  }
 
   const { data: workers, error } = await supabase
     .from('bot_workers')

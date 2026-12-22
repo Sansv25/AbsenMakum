@@ -1,4 +1,6 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BotGateWorkState, BotGateWorkerRecord } from '@/lib/cloudflare/bot-gate-store';
+import { isAssignedBotOnline } from '@/lib/ticketing/guardrails';
 
 export interface BotGateStatusResponse {
   online: boolean;
@@ -71,4 +73,23 @@ export async function wakeBotGate(params?: {
     ...(params?.bumpConfig ? { bumpConfig: true } : {}),
     ...(params?.dailyRecapDateDone ? { dailyRecapDateDone: params.dailyRecapDateDone } : {}),
   });
+}
+
+export async function isAssignedBotOnlineWithGate(
+  supabase: SupabaseClient,
+  ticket: { runner_id?: string | null; runner_ig_id?: string | null }
+): Promise<boolean> {
+  const runnerId = String(ticket.runner_id || '').trim();
+  const runnerIgId = String(ticket.runner_ig_id || '').trim();
+  if (!runnerId && !runnerIgId) return false;
+
+  const gate = await getBotGateStatus();
+  if (gate && gate.all_workers.length > 0) {
+    const matched = gate.all_workers.find(
+      (w) => (runnerId && w.bot_id === runnerId) || (runnerIgId && w.ig_user_id === runnerIgId)
+    );
+    if (matched) return matched.is_online;
+  }
+
+  return isAssignedBotOnline(supabase, ticket);
 }

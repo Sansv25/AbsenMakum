@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { isAssignedBotOnline } from '@/lib/ticketing/guardrails';
-import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
+import { isAssignedBotOnlineWithGate, wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export async function POST(
   request: NextRequest,
@@ -30,7 +29,7 @@ export async function POST(
 
     if (
       existingTicket.status === 'in_conversation' &&
-      (await isAssignedBotOnline(supabase, existingTicket))
+      (await isAssignedBotOnlineWithGate(supabase, existingTicket))
     ) {
       return NextResponse.json(
         {
