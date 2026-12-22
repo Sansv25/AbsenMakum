@@ -66,12 +66,12 @@ export async function POST(req: NextRequest) {
     const rawSender = typeof payload.sender === 'string' ? payload.sender.trim() : '';
     const rawMsgField = typeof payload.message === 'string' ? payload.message.trim() : '';
     const rawPesanField = typeof payload.pesan === 'string' ? payload.pesan.trim() : '';
+    const rawCaptionField = typeof payload.caption === 'string' ? payload.caption.trim() : '';
+    const isNonTextMarker = (val: string) => val.trim().toLowerCase() === 'non-text message';
     const rawMessage =
-      (!rawMsgField || rawMsgField.toLowerCase() === 'non-text message') &&
-      rawPesanField &&
-      rawPesanField.toLowerCase() !== 'non-text message'
-        ? rawPesanField
-        : rawMsgField;
+      [rawMsgField, rawPesanField, rawCaptionField].find(
+        (v) => v && !isNonTextMarker(v)
+      ) || rawMsgField || rawPesanField;
     const rawSenderName = typeof payload.name === 'string' ? payload.name.trim() : '';
     const rawParticipant =
       typeof payload.member === 'string'
@@ -99,12 +99,13 @@ export async function POST(req: NextRequest) {
     const isUnsupportedNonTextMedia =
       !rawMediaUrl &&
       !rawPollName &&
-      (rawMsgField.toLowerCase() === 'non-text message' ||
-        rawPesanField.toLowerCase() === 'non-text message');
-    const inboxId =
+      (!rawMessage || isNonTextMarker(rawMessage)) &&
+      (isNonTextMarker(rawMsgField) || isNonTextMarker(rawPesanField));
+    const rawInboxId =
       typeof payload.inboxid === 'string' || typeof payload.inboxid === 'number'
-        ? String(payload.inboxid)
-        : undefined;
+        ? String(payload.inboxid).trim()
+        : '';
+    const inboxId = rawInboxId && rawInboxId !== '0' ? rawInboxId : undefined;
 
     const dbUrl = (process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || '').trim();
     const sqlClient = dbUrl ? createNeonSqlCronClient(dbUrl) : null;

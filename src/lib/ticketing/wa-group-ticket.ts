@@ -17,7 +17,11 @@ import {
 } from '@/lib/data/piket-reminder';
 import { getCustomerForwardCopyText, isOfficialTicketNumber } from '@/lib/ticketing/format';
 import { shouldAutoMarkForwardedOnWaSuccess } from '@/lib/ticketing/guardrails';
-import { claimScheduledLock, releaseScheduledLock } from '@/lib/data/recap-lock';
+import {
+  claimScheduledLock,
+  markScheduledLockSent,
+  releaseScheduledLock,
+} from '@/lib/data/recap-lock';
 
 export type WaGroupParseResult =
   | { kind: 'ignored'; reason: string }
@@ -545,73 +549,93 @@ export async function processWaGroupTicketWebhook(params: {
   }
 
   const groupHash = simpleTextHash(params.groupJid);
-
-  if (params.isUnsupportedNonTextMedia) {
-    const rejectLockKey = `wa_group_nontext_reject_${groupHash}_${participantWa || 'group'}`;
-    const rejectClaim = await claimScheduledLock(params.supabase, rejectLockKey, { ttlMs: 10_000 });
-    if (!rejectClaim.acquired) {
-      return { ok: true, group: true, handled: false, reason: 'non_text_media_cooldown' };
-    }
-
-    let replyOk = false;
-    let replyDetail = '';
-    if (params.fonnteToken) {
-      type RecentPhotoTarget = {
-        ticketId?: string;
-        customerId?: string;
-        name?: string;
-        uploadUrl?: string;
-        expiresAt?: number;
-      };
-      let recentTarget: RecentPhotoTarget | null = null;
-
-      const targetKeys = participantWa
-        ? [`wa_group_last_photo_target_${groupHash}_${participantWa}`, `wa_group_last_photo_target_${groupHash}`]
-        : [`wa_group_last_photo_target_${groupHash}`];
-
-      for (const k of targetKeys) {
-        const { data: row } = await params.supabase
-          .from('ticketing_settings')
-          .select('value')
-          .eq('key', k)
-          .maybeSingle();
-        const val = (row?.value && typeof row.value === 'object' ? row.value : null) as RecentPhotoTarget | null;
-        if (val?.uploadUrl && Number(val.expiresAt || 0) > Date.now()) {
-          recentTarget = val;
-          break;
-        }
-      }
-
-      const rejectMessage = recentTarget?.uploadUrl
-        ? [
-            '❌ *Foto ditolak:* Bot WA tidak dapat menerima file gambar secara langsung.',
-            `Silakan upload foto untuk *${recentTarget.name || '-'}* (\`${recentTarget.customerId || '-'}\`) lewat link khusus ini:`,
-            recentTarget.uploadUrl,
-          ].join('\n')
-        : [
-            '❌ *Foto ditolak:* Bot WA tidak dapat menerima file gambar secara langsung.',
-            'Kirim teks formulir keluhan terlebih dahulu agar bot memberikan link upload foto khusus tiket tersebut.',
-          ].join('\n');
-
-      const sendRes = await sendFonnteWhatsApp({
-        token: params.fonnteToken,
-        target: params.groupJid,
-        message: rejectMessage,
-        inboxid: params.inboxId,
-      });
-      replyOk = sendRes.ok;
-      replyDetail = sendRes.detail;
-    }
-
+  const cleanInboxId = String(params.inboxId || '').trim();
+  const inboxDedupLock = cleanInboxId
+    ? await claimScheduledLock(
+        params.supabase,
+        `wa_group_inbox_${groupHash}_${simpleTextHash(cleanInboxId)}`,
+        { ttlMs: 120_000 }
+      )
+    : null;
+  if (inboxDedupLock && !inboxDedupLock.acquired) {
     return {
       ok: true,
       group: true,
       handled: false,
-      reason: 'non_text_media_rejected',
-      replied: replyOk,
-      detail: replyDetail,
+      reason: 'duplicate_inbox_id_ignored',
     };
   }
+
+  let shouldMarkInboxSent = false;
+  try {
+    if (params.isUnsupportedNonTextMedia) {
+      const rejectLockKey = cleanInboxId
+        ? `wa_group_nontext_reject_${groupHash}_${simpleTextHash(cleanInboxId)}`
+        : `wa_group_nontext_reject_${groupHash}_${participantWa || 'group'}`;
+      const rejectClaim = await claimScheduledLock(params.supabase, rejectLockKey, { ttlMs: 2_500 });
+      if (!rejectClaim.acquired) {
+        return { ok: true, group: true, handled: false, reason: 'non_text_media_cooldown' };
+      }
+
+      let replyOk = false;
+      let replyDetail = '';
+      if (params.fonnteToken) {
+        type RecentPhotoTarget = {
+          ticketId?: string;
+          customerId?: string;
+          name?: string;
+          uploadUrl?: string;
+          expiresAt?: number;
+        };
+        let recentTarget: RecentPhotoTarget | null = null;
+
+        // Hanya cocokkan ke tiket terakhir milik pengirim yang sama (jangan lintas pengirim agar tidak salah sasaran)
+        if (participantWa) {
+          const { data: row } = await params.supabase
+            .from('ticketing_settings')
+            .select('value')
+            .eq('key', `wa_group_last_photo_target_${groupHash}_${participantWa}`)
+            .maybeSingle();
+          const val = (row?.value && typeof row.value === 'object'
+            ? row.value
+            : null) as RecentPhotoTarget | null;
+          if (val?.uploadUrl && Number(val.expiresAt || 0) > Date.now()) {
+            recentTarget = val;
+          }
+        }
+
+        const rejectMessage = recentTarget?.uploadUrl
+          ? [
+              '❌ *Foto & caption tidak terbaca Bot WA.*',
+              '• Jika mengirim *laporan baru*, kirim ulang *teks formulirnya saja* tanpa melampirkan gambar.',
+              `• Jika foto ini susulan untuk *${recentTarget.name || '-'}* (\`${recentTarget.customerId || '-'}\`), upload lewat link ini:`,
+              recentTarget.uploadUrl,
+            ].join('\n')
+          : [
+              '❌ *Foto & caption tidak terbaca Bot WA.*',
+              'Kirim *teks formulir keluhan saja* (tanpa melampirkan gambar) agar bot memproses & memberikan link upload foto khusus tiket tersebut.',
+            ].join('\n');
+
+        const sendRes = await sendFonnteWhatsApp({
+          token: params.fonnteToken,
+          target: params.groupJid,
+          message: rejectMessage,
+          inboxid: params.inboxId,
+        });
+        replyOk = sendRes.ok;
+        replyDetail = sendRes.detail;
+        shouldMarkInboxSent = sendRes.ok;
+      }
+
+      return {
+        ok: true,
+        group: true,
+        handled: false,
+        reason: 'non_text_media_rejected',
+        replied: replyOk,
+        detail: replyDetail,
+      };
+    }
   const lastPendingKey = `wa_group_last_pending_${groupHash}`;
   const getPendingKey = (custId: string) => `wa_group_pending_${groupHash}_${custId}`;
 
@@ -671,6 +695,7 @@ export async function processWaGroupTicketWebhook(params: {
           message: `⚠️ Tidak ada formulir tertunda untuk ID \`${confirmCmd.customerId}\` (atau sudah kedaluwarsa > 30 menit). Silakan kirim ulang formulirnya.`,
           inboxid: params.inboxId,
         });
+        shouldMarkInboxSent = sendRes.ok;
         return {
           ok: true,
           group: true,
@@ -714,6 +739,7 @@ export async function processWaGroupTicketWebhook(params: {
           message: reply,
           inboxid: params.inboxId,
         });
+        shouldMarkInboxSent = sendRes.ok;
         return {
           ok: true,
           group: true,
@@ -735,6 +761,7 @@ export async function processWaGroupTicketWebhook(params: {
           message: reply,
           inboxid: params.inboxId,
         });
+        shouldMarkInboxSent = sendRes.ok;
         return {
           ok: true,
           group: true,
@@ -796,6 +823,7 @@ export async function processWaGroupTicketWebhook(params: {
           message: `ℹ️ Sudah ada di antrean/proses (*${statusLabel}*), tidak dibuat ganda.`,
           inboxid: params.inboxId,
         });
+        shouldMarkInboxSent = sendRes.ok;
         return {
           ok: true,
           group: true,
@@ -872,6 +900,7 @@ export async function processWaGroupTicketWebhook(params: {
           message: warningMsg,
           inboxid: params.inboxId,
         });
+        shouldMarkInboxSent = sendRes.ok;
 
         return {
           ok: true,
@@ -993,7 +1022,7 @@ export async function processWaGroupTicketWebhook(params: {
         value: {
           ticketId: createdTicketId,
           groupJid: params.groupJid,
-          inboxId: params.inboxId || null,
+          inboxId: confirmedRecord?.inboxId || params.inboxId || null,
           customerId: payload.customer_id,
           name: payload.name,
           lastNotifiedKey: null,
@@ -1039,27 +1068,22 @@ export async function processWaGroupTicketWebhook(params: {
       }
     }
 
-    if (photoUploadUrl) {
+    if (photoUploadUrl && effectiveParticipantWa) {
       const targetPayload = {
         ticketId: createdTicketId,
         customerId: payload.customer_id,
         name: payload.name,
         uploadUrl: photoUploadUrl,
-        expiresAt: Date.now() + 15 * 60 * 1000,
+        expiresAt: Date.now() + 5 * 60 * 1000,
       };
-      const targetKeys = effectiveParticipantWa
-        ? [`wa_group_last_photo_target_${groupHash}_${effectiveParticipantWa}`, `wa_group_last_photo_target_${groupHash}`]
-        : [`wa_group_last_photo_target_${groupHash}`];
-      for (const tKey of targetKeys) {
-        try {
-          await params.supabase.from('ticketing_settings').upsert({
-            key: tKey,
-            value: targetPayload,
-            updated_at: new Date().toISOString(),
-          });
-        } catch {
-          // Abaikan bila gagal menyimpan pointer upload foto terakhir
-        }
+      try {
+        await params.supabase.from('ticketing_settings').upsert({
+          key: `wa_group_last_photo_target_${groupHash}_${effectiveParticipantWa}`,
+          value: targetPayload,
+          updated_at: new Date().toISOString(),
+        });
+      } catch {
+        // Abaikan bila gagal menyimpan pointer upload foto terakhir
       }
     }
 
@@ -1101,8 +1125,10 @@ export async function processWaGroupTicketWebhook(params: {
       });
       replyOk = sendRes.ok;
       replyDetail = sendRes.detail;
+      shouldMarkInboxSent = sendRes.ok;
     }
 
+    shouldMarkInboxSent = true;
     return {
       ok: true,
       group: true,
@@ -1116,6 +1142,15 @@ export async function processWaGroupTicketWebhook(params: {
     // Lepas lock agar formulir serupa tetap bisa dikirim lagi nanti jika tiket sebelumnya sudah selesai,
     // karena duplikasi aktif sudah dicegah oleh pengecekan status tickets IN ('queued','in_conversation','needs_admin').
     await releaseScheduledLock(params.supabase, lockClaim);
+  }
+  } finally {
+    if (inboxDedupLock) {
+      if (shouldMarkInboxSent) {
+        await markScheduledLockSent(params.supabase, inboxDedupLock, { summary: cleanInboxId });
+      } else {
+        await releaseScheduledLock(params.supabase, inboxDedupLock);
+      }
+    }
   }
 }
 
@@ -1361,6 +1396,7 @@ export async function notifyWaGroupTicketOutcome(
     return { notified: false, reason: 'notify_in_progress' };
   }
 
+  let sentSuccessfully = false;
   try {
     const waSettings = await getPiketWaReminderSettings(supabase);
     const fonnteToken = (waSettings.fonnteToken || process.env.FONNTE_TOKEN || '').trim();
@@ -1435,6 +1471,9 @@ export async function notifyWaGroupTicketOutcome(
       return { notified: false, reason: 'fonnte_failed', detail: sendRes.detail };
     }
 
+    sentSuccessfully = true;
+    await markScheduledLockSent(supabase, lockClaim, { summary: notifySignature });
+
     const nowIso = new Date().toISOString();
     let forwardedToUser = false;
     let forwardedAt: string | null = null;
@@ -1482,6 +1521,8 @@ export async function notifyWaGroupTicketOutcome(
       detail: sendRes.detail,
     };
   } finally {
-    await releaseScheduledLock(supabase, lockClaim);
+    if (!sentSuccessfully) {
+      await releaseScheduledLock(supabase, lockClaim);
+    }
   }
 }

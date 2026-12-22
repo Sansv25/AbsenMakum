@@ -729,40 +729,38 @@ export async function sendFonnteWhatsApp(params: {
     return { ok: false, detail: 'Token Fonnte belum diatur.' };
   }
 
-  const body = new URLSearchParams();
-  body.set('target', params.target);
-  body.set('message', params.message);
-  body.set('countryCode', '62');
-  if (params.delay) {
-    body.set('delay', params.delay);
-  }
-  if (params.inboxid) {
-    body.set('inboxid', params.inboxid);
-  }
-  if (params.fileUrl) {
-    body.set('url', params.fileUrl);
-  }
-  if (params.filename) {
-    body.set('filename', params.filename);
-  }
-  if (params.poll && params.poll.name.trim() && params.poll.choices.length >= 2) {
-    body.set('pollname', params.poll.name.trim());
-    body.set(
-      'choices',
-      params.poll.choices
-        .map((c) => c.replace(/,/g, ' ').trim())
-        .filter(Boolean)
-        .slice(0, 12)
-        .join(',')
-    );
-    body.set('select', params.poll.select || 'single');
-  }
-  const bodyString = body.toString();
+  const executeSend = async (includeInboxId: boolean) => {
+    const body = new URLSearchParams();
+    body.set('target', params.target);
+    body.set('message', params.message);
+    body.set('countryCode', '62');
+    if (params.delay) {
+      body.set('delay', params.delay);
+    }
+    if (includeInboxId && params.inboxid) {
+      body.set('inboxid', params.inboxid);
+    }
+    if (params.fileUrl) {
+      body.set('url', params.fileUrl);
+    }
+    if (params.filename) {
+      body.set('filename', params.filename);
+    }
+    if (params.poll && params.poll.name.trim() && params.poll.choices.length >= 2) {
+      body.set('pollname', params.poll.name.trim());
+      body.set(
+        'choices',
+        params.poll.choices
+          .map((c) => c.replace(/,/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 12)
+          .join(',')
+      );
+      body.set('select', params.poll.select || 'single');
+    }
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9500);
-
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await fetch('https://api.fonnte.com/send', {
         method: 'POST',
@@ -770,7 +768,7 @@ export async function sendFonnteWhatsApp(params: {
           Authorization: token,
           'Content-Type': 'application/x-www-form-urlencoded',
         },
-        body: bodyString,
+        body: body.toString(),
         signal: controller.signal,
       });
 
@@ -785,30 +783,60 @@ export async function sendFonnteWhatsApp(params: {
         const baseDetail = json?.detail || 'Pesan WhatsApp masuk antrean Fonnte';
         return {
           ok: true,
+          rejectedByApi: false,
           detail: messageId ? `${baseDetail} (ID: ${messageId})` : baseDetail,
           messageId,
         };
       }
 
       const failDetail = json?.reason || json?.detail || `HTTP ${res.status} dari Fonnte`;
-      if (attempt === 2 || (res.status < 500 && json?.status === false)) {
-        return { ok: false, detail: failDetail, messageId };
-      }
+      return {
+        ok: false,
+        rejectedByApi: Boolean(json && json.status === false),
+        detail: failDetail,
+        messageId,
+      };
     } catch (err: unknown) {
-      if (attempt === 2) {
-        return {
-          ok: false,
-          detail: err instanceof Error ? err.message : 'Gagal menghubungi API Fonnte',
-        };
-      }
+      return {
+        ok: false,
+        rejectedByApi: false,
+        detail: err instanceof Error ? err.message : 'Gagal menghubungi API Fonnte',
+      };
     } finally {
       clearTimeout(timeout);
     }
+  };
 
-    await new Promise((resolve) => setTimeout(resolve, 600));
+  // Kirim 1x saja (jangan retry timeout/5xx agar tidak terjadi pesan WA ganda di antrean Fonnte)
+  const firstAttempt = await executeSend(Boolean(params.inboxid));
+  if (firstAttempt.ok) {
+    return {
+      ok: true,
+      detail: firstAttempt.detail,
+      messageId: firstAttempt.messageId,
+    };
   }
 
-  return { ok: false, detail: 'Gagal menghubungi API Fonnte' };
+  // Jika Fonnte eksplisit menolak (status: false, belum masuk antrean) karena inboxid basi/tidak ditemukan,
+  // kirim ulang 1x tanpa inboxid agar balasan WA tetap sampai ke grup.
+  if (
+    params.inboxid &&
+    firstAttempt.rejectedByApi &&
+    /inbox|reply|message/i.test(firstAttempt.detail)
+  ) {
+    const fallbackAttempt = await executeSend(false);
+    return {
+      ok: fallbackAttempt.ok,
+      detail: fallbackAttempt.detail,
+      messageId: fallbackAttempt.messageId,
+    };
+  }
+
+  return {
+    ok: false,
+    detail: firstAttempt.detail,
+    messageId: firstAttempt.messageId,
+  };
 }
 
 export async function runPiketWaReminders(
