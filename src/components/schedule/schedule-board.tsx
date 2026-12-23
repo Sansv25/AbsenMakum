@@ -232,6 +232,7 @@ export function ScheduleBoard({
   });
   const syncingScrollRef = useRef(false);
   const lastSilentSyncRef = useRef(0);
+  const knownScheduleVersionRef = useRef<number | null>(null);
   const [liveConnected, setLiveConnected] = useState(false);
   const [importingExcel, setImportingExcel] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -375,14 +376,32 @@ export function ScheduleBoard({
     []
   );
 
+  const syncKnownScheduleVersion = useCallback(async () => {
+    try {
+      const res = await fetch('/api/schedule/version', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { scheduleVersion?: number | null; fallback?: boolean };
+      if (typeof json.scheduleVersion === 'number') {
+        knownScheduleVersionRef.current = json.scheduleVersion;
+      }
+      return json;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const loadMonthSchedule = useCallback(
-    async (ym: string, options?: { silent?: boolean }) => {
+    async (ym: string, options?: { silent?: boolean; includeAudit?: boolean }) => {
       const silent = Boolean(options?.silent);
+      const includeAudit = Boolean(options?.includeAudit);
       if (!silent) {
         setLoading(true);
         setErrorMsg(null);
+        void syncKnownScheduleVersion();
       }
-      void loadAuditLogs(ym, { silent });
+      if (!silent || includeAudit) {
+        void loadAuditLogs(ym, { silent });
+      }
       try {
       const supabase = createClient();
       const key = getScheduleSettingKey(ym);
@@ -491,7 +510,7 @@ export function ScheduleBoard({
         setLoading(false);
       }
     }
-  }, [loadAuditLogs]);
+  }, [loadAuditLogs, syncKnownScheduleVersion]);
 
   useEffect(() => {
     setSelectedCells({});
@@ -500,55 +519,42 @@ export function ScheduleBoard({
     loadMonthSchedule(selectedMonth);
   }, [selectedMonth, loadMonthSchedule]);
 
-  // Realtime sync antar admin/petugas untuk bulan yang sedang dibuka
-  useEffect(() => {
-    const supabase = createClient();
-    const key = getScheduleSettingKey(selectedMonth);
-    const channel = supabase
-      .channel(`schedule-sync-${selectedMonth}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${key}` },
-        (payload) => {
-          const val = (payload.new as { value?: MonthlyScheduleData } | null)?.value;
-          if (val && typeof val === 'object') {
-            setData((prev) => {
-              if (val.updatedAt && val.updatedAt === prev.updatedAt) return prev;
-              return mergeScheduleWithRoster(
-                {
-                  month: selectedMonth,
-                  redDates: Array.isArray(val.redDates) ? val.redDates : prev.redDates,
-                  magangRows: Array.isArray(val.magangRows) ? val.magangRows : prev.magangRows,
-                  freelanceRows: Array.isArray(val.freelanceRows)
-                    ? val.freelanceRows
-                    : prev.freelanceRows,
-                  updatedAt: val.updatedAt,
-                  updatedBy: val.updatedBy,
-                },
-                rosterRef.current
-              );
-            });
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [selectedMonth]);
-
-  // Load & sync WebSocket Broadcast + custom legenda + roster global + fallback fokus/polling
+  // Load & sync WebSocket Broadcast + pengecekan versi ringan lewat Cloudflare DO
   useEffect(() => {
     const supabase = createClient();
     let mounted = true;
 
-    const triggerSilentSync = () => {
+    const triggerSilentSync = async () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastSilentSyncRef.current < 2500) return;
+      if (now - lastSilentSyncRef.current < 15000) return;
       lastSilentSyncRef.current = now;
-      loadMonthSchedule(selectedMonthRef.current, { silent: true });
+
+      try {
+        const res = await fetch('/api/schedule/version', { cache: 'no-store' });
+        if (!res.ok || !mounted) return;
+        const json = (await res.json()) as { scheduleVersion?: number | null; fallback?: boolean };
+
+        if (typeof json.scheduleVersion === 'number') {
+          if (knownScheduleVersionRef.current === null) {
+            knownScheduleVersionRef.current = json.scheduleVersion;
+            return;
+          }
+          if (knownScheduleVersionRef.current === json.scheduleVersion) {
+            // Tidak ada perubahan di DO -> hemat 100% query Neon
+            return;
+          }
+          knownScheduleVersionRef.current = json.scheduleVersion;
+          void loadMonthSchedule(selectedMonthRef.current, { silent: true, includeAudit: true });
+          void loadScheduleSwaps();
+          return;
+        }
+      } catch {
+        return;
+      }
+
+      // Fallback hanya bila DO tidak tersedia (misal mode dev lokal)
+      void loadMonthSchedule(selectedMonthRef.current, { silent: true });
     };
 
     const broadcastChannel = supabase
@@ -566,6 +572,8 @@ export function ScheduleBoard({
             }
           | undefined;
         if (!p || !mounted) return;
+
+        void syncKnownScheduleVersion();
 
         if (p.type === 'legend' && p.shiftLegend) {
           setShiftLegend(parseShiftLegendSetting(p.shiftLegend));
@@ -615,36 +623,6 @@ export function ScheduleBoard({
 
     broadcastChannelRef.current = broadcastChannel;
 
-    const legendChannel = supabase
-      .channel('schedule-shift-legend-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${SHIFT_LEGEND_SETTING_KEY}` },
-        (payload) => {
-          const val = (payload.new as { value?: unknown } | null)?.value;
-          if (mounted && val) {
-            setShiftLegend(parseShiftLegendSetting(val));
-          }
-        }
-      )
-      .subscribe();
-
-    const rosterChannel = supabase
-      .channel('schedule-roster-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${SCHEDULE_ROSTER_SETTING_KEY}` },
-        (payload) => {
-          const val = (payload.new as { value?: unknown } | null)?.value;
-          const nextRoster = parseRosterSetting(val);
-          if (mounted && nextRoster) {
-            rosterRef.current = nextRoster;
-            setData((prev) => mergeScheduleWithRoster(prev, nextRoster));
-          }
-        }
-      )
-      .subscribe();
-
     window.addEventListener('focus', triggerSilentSync);
     document.addEventListener('visibilitychange', triggerSilentSync);
     const pollInterval = setInterval(triggerSilentSync, 45000);
@@ -657,10 +635,8 @@ export function ScheduleBoard({
       document.removeEventListener('visibilitychange', triggerSilentSync);
       clearInterval(pollInterval);
       supabase.removeChannel(broadcastChannel);
-      supabase.removeChannel(legendChannel);
-      supabase.removeChannel(rosterChannel);
     };
-  }, [loadMonthSchedule]);
+  }, [loadMonthSchedule, loadScheduleSwaps, syncKnownScheduleVersion]);
 
   const persistShiftLegend = useCallback(
     async (nextLegend: ShiftCodeMeta[], notice = 'Legenda warna disimpan') => {

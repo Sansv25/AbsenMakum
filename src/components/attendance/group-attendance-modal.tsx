@@ -284,9 +284,9 @@ export function GroupAttendanceModal({
       } catch {
         // Abaikan kegagalan jaringan berkala
       }
-    }, 6000);
+    }, 12000);
 
-    // 2. Realtime listener via Supabase websocket (Broadcast + Postgres Changes)
+    // 2. Realtime listener via Supabase websocket Broadcast
     const refreshSessionMembers = async () => {
       try {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -308,16 +308,6 @@ export function GroupAttendanceModal({
     const channel = supabase
       .channel(`group_session_${session.id}`)
       .on('broadcast', { event: 'member_joined' }, refreshSessionMembers)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'group_attendance_members',
-          filter: `session_id=eq.${session.id}`,
-        },
-        refreshSessionMembers
-      )
       .subscribe();
 
     // 3. Countdown timer 180s

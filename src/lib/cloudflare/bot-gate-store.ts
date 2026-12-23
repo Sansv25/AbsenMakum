@@ -13,8 +13,11 @@ export interface BotGateWorkState {
   hasQueuedWork: boolean;
   workVersion: number;
   configVersion: number;
+  scheduleVersion: number;
   autoQueueEnabled: boolean;
   dailyRecapDateDone: string | null;
+  lastCronSlotKey: string | null;
+  lastCronPingAt: string | null;
   lastWakeReason: string | null;
   lastUpdatedAt: string;
 }
@@ -34,8 +37,11 @@ export function createInitialBotGateState(nowIso = new Date().toISOString()): Bo
       hasQueuedWork: true, // Cold boot verifies Neon once, then bots mark idle
       workVersion: 1,
       configVersion: 1,
+      scheduleVersion: 1,
       autoQueueEnabled: true,
       dailyRecapDateDone: null,
+      lastCronSlotKey: null,
+      lastCronPingAt: null,
       lastWakeReason: 'cold_start',
       lastUpdatedAt: nowIso,
     },
@@ -218,12 +224,17 @@ export class BotGateStore {
       hasQueuedWork?: boolean;
       autoQueueEnabled?: boolean;
       bumpConfig?: boolean;
+      bumpSchedule?: boolean;
       dailyRecapDateDone?: string | null;
+      cronSlotKey?: string | null;
     },
     nowMs = Date.now()
   ) {
     const nowIso = new Date(nowMs).toISOString();
     const nextWork = { ...this.state.workState, lastUpdatedAt: nowIso };
+    const explicitNonTicketWake = Boolean(
+      input.bumpConfig || input.dailyRecapDateDone || input.bumpSchedule || input.cronSlotKey
+    );
 
     if (typeof input.autoQueueEnabled === 'boolean') {
       nextWork.autoQueueEnabled = input.autoQueueEnabled;
@@ -233,10 +244,10 @@ export class BotGateStore {
       }
     }
 
-    if (input.hasQueuedWork !== false && typeof input.autoQueueEnabled !== 'boolean' && !input.bumpConfig && !input.dailyRecapDateDone) {
-      nextWork.hasQueuedWork = true;
-      nextWork.workVersion += 1;
-    } else if (input.hasQueuedWork === true) {
+    if (
+      input.hasQueuedWork === true ||
+      (input.hasQueuedWork !== false && typeof input.autoQueueEnabled !== 'boolean' && !explicitNonTicketWake)
+    ) {
       nextWork.hasQueuedWork = true;
       nextWork.workVersion += 1;
     }
@@ -245,8 +256,17 @@ export class BotGateStore {
       nextWork.configVersion += 1;
     }
 
+    if (input.bumpSchedule) {
+      nextWork.scheduleVersion = (nextWork.scheduleVersion || 1) + 1;
+    }
+
     if (input.dailyRecapDateDone) {
       nextWork.dailyRecapDateDone = input.dailyRecapDateDone;
+    }
+
+    if (input.cronSlotKey) {
+      nextWork.lastCronSlotKey = input.cronSlotKey;
+      nextWork.lastCronPingAt = nowIso;
     }
 
     if (input.reason) {
@@ -257,6 +277,57 @@ export class BotGateStore {
     return {
       ok: true,
       workState: nextWork,
+    };
+  }
+
+  checkCronGate(
+    input: {
+      cronSlotKey: string;
+      minRetryCooldownMs?: number;
+    },
+    nowMs = Date.now()
+  ) {
+    const slotKey = String(input.cronSlotKey || '').trim();
+    const cooldownMs =
+      typeof input.minRetryCooldownMs === 'number' && input.minRetryCooldownMs > 0
+        ? input.minRetryCooldownMs
+        : 5 * 60 * 1000;
+
+    if (!slotKey) {
+      return { shouldRun: true, reason: 'missing_slot_key' };
+    }
+
+    if (this.state.workState.lastCronSlotKey === slotKey) {
+      return {
+        shouldRun: false,
+        reason: 'slot_done',
+        lastCronSlotKey: this.state.workState.lastCronSlotKey,
+        lastCronPingAt: this.state.workState.lastCronPingAt,
+      };
+    }
+
+    const lastPingMs = Date.parse(this.state.workState.lastCronPingAt || '');
+    if (Number.isFinite(lastPingMs) && nowMs - lastPingMs < cooldownMs) {
+      return {
+        shouldRun: false,
+        reason: 'cooldown',
+        lastCronSlotKey: this.state.workState.lastCronSlotKey,
+        lastCronPingAt: this.state.workState.lastCronPingAt,
+      };
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    this.state.workState = {
+      ...this.state.workState,
+      lastCronPingAt: nowIso,
+      lastUpdatedAt: nowIso,
+    };
+
+    return {
+      shouldRun: true,
+      reason: 'slot_open',
+      lastCronSlotKey: this.state.workState.lastCronSlotKey,
+      lastCronPingAt: nowIso,
     };
   }
 

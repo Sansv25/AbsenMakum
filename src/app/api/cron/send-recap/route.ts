@@ -10,7 +10,7 @@ import { cleanupOldChatMessages, cleanupOldDailyPhotos } from '@/lib/data/attend
 import { cleanupOldTickets } from '@/lib/ticketing/cleanup';
 import { runPiketWaReminders } from '@/lib/data/piket-reminder';
 import { resolveOriginFromHeaders } from '@/lib/url';
-import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
+import { checkCronGateSlot, wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +18,23 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const forceType = searchParams.get('force') as 'mingguan' | 'bulanan' | 'harian' | null;
+    const isWatcherPing = searchParams.get('watcher') === '1';
+
+    let watcherSlotKey: string | null = null;
+    if (!forceType && isWatcherPing) {
+      const witaNow = new Date(Date.now() + 8 * 3600_000);
+      const witaDayStr = witaNow.toISOString().slice(0, 10);
+      const witaMinutes = witaNow.getUTCHours() * 60 + witaNow.getUTCMinutes();
+      watcherSlotKey = `${witaDayStr}_s${Math.floor(witaMinutes / 30)}`;
+      const gate = await checkCronGateSlot(watcherSlotKey, 10 * 60 * 1000);
+      if (!gate.shouldRun) {
+        return NextResponse.json({
+          skipped: true,
+          reason: gate.reason || 'cron_slot_cooldown',
+          slotKey: watcherSlotKey,
+        });
+      }
+    }
 
     const authResult = await resolveCronRequestClient(req);
     if (!authResult.ok) {
@@ -305,6 +322,9 @@ export async function GET(req: Request) {
     }
 
     if (!triggerDaily && !triggerDailyWa && !triggerWeekly && !triggerMonthly && !triggeredDriveBackup) {
+      if (watcherSlotKey) {
+        await wakeBotGate({ cronSlotKey: watcherSlotKey, reason: 'cron_slot_noop' }).catch(() => {});
+      }
       return NextResponse.json({
         message: 'No recap scheduled for right now. Old chat cleanup completed.',
         dayOfWeek,
@@ -341,6 +361,10 @@ export async function GET(req: Request) {
         },
         { status: 500 }
       );
+    }
+
+    if (watcherSlotKey) {
+      await wakeBotGate({ cronSlotKey: watcherSlotKey, reason: 'cron_slot_done' }).catch(() => {});
     }
 
     return NextResponse.json({ success: true, results });

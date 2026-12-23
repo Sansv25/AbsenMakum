@@ -79,6 +79,18 @@ export class BotGateDO extends DurableObject {
       return Response.json(result);
     }
 
+    if (action === 'check_cron_gate') {
+      const result = store.checkCronGate({
+        cronSlotKey: typeof body.cronSlotKey === 'string' ? body.cronSlotKey : '',
+        minRetryCooldownMs:
+          typeof body.minRetryCooldownMs === 'number' ? body.minRetryCooldownMs : undefined,
+      });
+      if (result.shouldRun) {
+        await this.persistState(store, true);
+      }
+      return Response.json(result);
+    }
+
     if (action === 'wake' || action === 'mark_recap_done') {
       const result = store.wake({
         reason: typeof body.reason === 'string' ? body.reason : action,
@@ -87,8 +99,11 @@ export class BotGateDO extends DurableObject {
         autoQueueEnabled:
           typeof body.autoQueueEnabled === 'boolean' ? body.autoQueueEnabled : undefined,
         bumpConfig: Boolean(body.bumpConfig),
+        bumpSchedule: Boolean(body.bumpSchedule),
         dailyRecapDateDone:
           typeof body.dailyRecapDateDone === 'string' ? body.dailyRecapDateDone : undefined,
+        cronSlotKey:
+          typeof body.cronSlotKey === 'string' ? body.cronSlotKey : undefined,
       });
       await this.persistState(store, true);
       return Response.json(result);

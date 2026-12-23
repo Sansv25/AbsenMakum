@@ -330,54 +330,9 @@ function TicketDetailContent() {
     fetchBotStatus();
   }, [loadTicketAndImages, fetchBotStatus]);
 
-  // Realtime subscription for ticket, messages, and pending reply
+  // Realtime subscription via Supabase Broadcast (DB memakai Neon)
   useEffect(() => {
     const supabase = createClient();
-    const channel = supabase
-      .channel(`ticket-live-${ticketId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tickets', filter: `id=eq.${ticketId}` },
-        () => {
-          loadTicketAndImages();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'bot_workers' },
-        () => {
-          fetchBotStatus();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'ticket_messages', filter: `ticket_id=eq.${ticketId}` },
-        (payload) => {
-          setMessages((prev) => {
-            const incoming = payload.new as Message;
-            if (prev.some((m) => m.id === incoming.id)) return prev;
-            return [...prev, incoming];
-          });
-          fetchPendingDraft();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'ticket_messages', filter: `ticket_id=eq.${ticketId}` },
-        (payload) => {
-          const updated = payload.new as Message;
-          setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'ticketing_settings', filter: 'key=eq.pending_ai_reply' },
-        () => {
-          fetchPendingDraft();
-        }
-      )
-      .subscribe();
-
     const broadcastChannel = supabase
       .channel(TICKETS_REALTIME_CHANNEL, {
         config: { broadcast: { self: false } },
@@ -393,14 +348,15 @@ function TicketDetailContent() {
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
       supabase.removeChannel(broadcastChannel);
     };
   }, [ticketId, loadTicketAndImages, fetchPendingDraft, fetchBotStatus]);
 
-  // Auto-sync cadangan berkala (5s saat tab aktif; utama lewat Supabase Broadcast karena DB memakai Neon)
+  // Auto-sync cadangan berkala (10s saat tab aktif & tiket belum selesai; utama lewat Supabase Broadcast)
   useEffect(() => {
-    if (!ticketId) return;
+    const ticketStatus = ticket?.status;
+    const isFinished = ticketStatus === 'ticket_issued' || ticketStatus === 'closed';
+    if (!ticketId || isFinished) return;
 
     let isPolling = false;
     let tickCount = 0;
@@ -440,8 +396,10 @@ function TicketDetailContent() {
           });
         }
 
-        // 2. Ambil draf AI terbaru jika ada chat CS baru
-        await fetchPendingDraft();
+        // 2. Ambil draf AI terbaru hanya saat tiket aktif berdiskusi / butuh admin
+        if (ticketStatus === 'in_conversation' || ticketStatus === 'needs_admin') {
+          await fetchPendingDraft();
+        }
 
         // 3. Cek perubahan status tiket atau nomor tiket yang terbit
         const { data: currentTicketData } = await supabase
@@ -463,7 +421,7 @@ function TicketDetailContent() {
       } finally {
         isPolling = false;
       }
-    }, 5000);
+    }, 10000);
 
     const clockInterval = setInterval(() => {
       setNowMs(Date.now());
@@ -473,7 +431,7 @@ function TicketDetailContent() {
       clearInterval(interval);
       clearInterval(clockInterval);
     };
-  }, [ticketId, ticket, fetchPendingDraft, fetchBotStatus]);
+  }, [ticketId, ticket?.status, ticket, fetchPendingDraft, fetchBotStatus]);
 
   // Handle Start Ticket (Manual Send in HP)
   const handleStartTicket = async () => {

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 import {
   SCHEDULE_ROSTER_SETTING_KEY,
   SHIFT_LEGEND_SETTING_KEY,
@@ -181,6 +182,8 @@ export async function POST(request: Request) {
       getInvalidScheduleAttendances(month, supabase),
     ]);
 
+    await wakeBotGate({ bumpSchedule: true, reason: 'schedule_save' }).catch(() => {});
+
     return NextResponse.json({
       schedule: nextSchedule,
       roster: nextRoster,
@@ -220,6 +223,8 @@ export async function POST(request: Request) {
         ? getInvalidScheduleAttendances(monthParam, supabase)
         : Promise.resolve([]),
     ]);
+
+    await wakeBotGate({ bumpSchedule: true, reason: 'schedule_legend' }).catch(() => {});
 
     return NextResponse.json({
       shiftLegend: cleaned,
@@ -336,6 +341,7 @@ export async function POST(request: Request) {
       getScheduleAuditLogs(supabase),
       getInvalidScheduleAttendances(month, supabase),
     ]);
+    await wakeBotGate({ bumpSchedule: true, reason: 'schedule_auto_link' }).catch(() => {});
     return NextResponse.json({
       linkedCount,
       schedule: updatedSchedule,
@@ -431,6 +437,7 @@ export async function POST(request: Request) {
       getScheduleAuditLogs(supabase),
       getInvalidScheduleAttendances(month, supabase),
     ]);
+    await wakeBotGate({ bumpSchedule: true, reason: 'schedule_red_date' }).catch(() => {});
     return NextResponse.json({
       schedule: updatedSchedule,
       logs,

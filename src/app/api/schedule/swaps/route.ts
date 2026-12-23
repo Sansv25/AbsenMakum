@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 import {
   SCHEDULE_ROSTER_SETTING_KEY,
   SHIFT_LEGEND_SETTING_KEY,
@@ -292,6 +293,8 @@ export async function POST(request: Request) {
     },
     supabase
   );
+
+  await wakeBotGate({ bumpSchedule: true, reason: 'schedule_swap_create' }).catch(() => {});
 
   return NextResponse.json({ swap: newSwap, swaps: nextSwaps });
 }
@@ -673,6 +676,8 @@ export async function PATCH(request: Request) {
     },
     supabase
   );
+
+  await wakeBotGate({ bumpSchedule: true, reason: 'schedule_swap_patch' }).catch(() => {});
 
   return NextResponse.json({
     swap: updatedSwap,

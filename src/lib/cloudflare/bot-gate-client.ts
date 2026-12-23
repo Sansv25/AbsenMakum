@@ -61,7 +61,9 @@ export async function wakeBotGate(params?: {
   hasQueuedWork?: boolean;
   autoQueueEnabled?: boolean;
   bumpConfig?: boolean;
+  bumpSchedule?: boolean;
   dailyRecapDateDone?: string | null;
+  cronSlotKey?: string | null;
 }): Promise<void> {
   await callBotGateDO({
     action: 'wake',
@@ -71,8 +73,28 @@ export async function wakeBotGate(params?: {
       ? { autoQueueEnabled: params.autoQueueEnabled }
       : {}),
     ...(params?.bumpConfig ? { bumpConfig: true } : {}),
+    ...(params?.bumpSchedule ? { bumpSchedule: true } : {}),
     ...(params?.dailyRecapDateDone ? { dailyRecapDateDone: params.dailyRecapDateDone } : {}),
+    ...(params?.cronSlotKey ? { cronSlotKey: params.cronSlotKey } : {}),
   });
+}
+
+export async function checkCronGateSlot(
+  cronSlotKey: string,
+  minRetryCooldownMs?: number
+): Promise<{ shouldRun: boolean; reason?: string; unavailable?: boolean }> {
+  const res = await callBotGateDO<{ shouldRun?: boolean; reason?: string }>({
+    action: 'check_cron_gate',
+    cronSlotKey,
+    ...(typeof minRetryCooldownMs === 'number' ? { minRetryCooldownMs } : {}),
+  });
+  if (!res) {
+    return { shouldRun: true, reason: 'do_unavailable', unavailable: true };
+  }
+  return {
+    shouldRun: res.shouldRun !== false,
+    reason: res.reason,
+  };
 }
 
 export async function isAssignedBotOnlineWithGate(

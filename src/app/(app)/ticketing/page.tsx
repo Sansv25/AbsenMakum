@@ -137,6 +137,8 @@ export default function TicketingDashboardPage() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const fetchSeqRef = useRef(0);
   const lastFocusSyncAtRef = useRef(0);
+  const hasActiveTicketsRef = useRef(false);
+  const checkDraftRef = useRef<(() => void) | null>(null);
   const forwardOverridesRef = useRef<
     Map<string, { state: boolean; forwardedAt: string | null; expiresAt: number }>
   >(new Map());
@@ -448,6 +450,10 @@ export default function TicketingDashboardPage() {
 
     const checkDraft = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!hasActiveTicketsRef.current) {
+        setPendingDrafts((prev) => (prev.length > 0 ? [] : prev));
+        return;
+      }
       fetch('/api/ticketing/ai/pending-reply')
         .then((r) => r.json())
         .then((d) => {
@@ -480,9 +486,12 @@ export default function TicketingDashboardPage() {
         .catch(() => {});
     };
 
-    checkDraft();
+    checkDraftRef.current = checkDraft;
     const interval = setInterval(checkDraft, 20000);
-    return () => clearInterval(interval);
+    return () => {
+      checkDraftRef.current = null;
+      clearInterval(interval);
+    };
   }, []);
 
   const fetchTickets = useCallback(async () => {
@@ -526,6 +535,16 @@ export default function TicketingDashboardPage() {
       setQueueOrder(orderedIds);
       setTickets(loadedTickets);
       setNowMs(now);
+
+      const hasNeedsDraft = loadedTickets.some(
+        (t) => t.status === 'in_conversation' || t.status === 'needs_admin'
+      );
+      hasActiveTicketsRef.current = hasNeedsDraft;
+      if (hasNeedsDraft) {
+        checkDraftRef.current?.();
+      } else {
+        setPendingDrafts((prev) => (prev.length > 0 ? [] : prev));
+      }
 
       const activeIds = loadedTickets
         .filter((t) => t.status === 'in_conversation')
@@ -598,45 +617,24 @@ export default function TicketingDashboardPage() {
         // Sinkronkan data lengkap dari server
         fetchTickets();
       })
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tickets' },
-        () => {
-          fetchTickets();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'bot_workers' },
-        () => {
-          fetchBotStatus();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'ticket_messages' },
-        () => {
-          fetchTickets();
-        }
-      )
       .subscribe();
 
-    // Background polling cadangan setiap 25 detik saat tab aktif (utama lewat WebSocket Realtime)
+    // Background polling cadangan setiap 30 detik saat tab aktif (utama lewat WebSocket Broadcast)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       fetchTickets();
       fetchBotStatus();
-    }, 25000);
+    }, 30000);
 
     const clockInterval = setInterval(() => {
       setNowMs(Date.now());
     }, 10000);
 
-    // Segera perbarui saat tab/jendela kembali aktif (dibatasi agar focus + visibilitychange tidak memicu fetch ganda)
+    // Segera perbarui saat tab/jendela kembali aktif (dibatasi min 10 detik agar focus + visibilitychange tidak memicu fetch ganda)
     const handleSyncOnFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         const now = Date.now();
-        if (now - lastFocusSyncAtRef.current < 2000) return;
+        if (now - lastFocusSyncAtRef.current < 10000) return;
         lastFocusSyncAtRef.current = now;
         fetchTickets();
         fetchBotStatus();

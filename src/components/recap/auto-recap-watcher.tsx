@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 
-const CHECK_INTERVAL_MS = 5 * 60 * 1000; // Cek paling cepat setiap 5 menit
+const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Cek paling cepat setiap 15 menit (gerbang DO membatasi 1x per 30 menit)
 const STORAGE_KEY = 'icnt_auto_recap_last_ping';
 
 /**
@@ -15,6 +15,7 @@ export function AutoRecapWatcher({ enabled }: { enabled: boolean }) {
     if (!enabled || typeof window === 'undefined') return;
 
     const triggerCheck = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
         const lastPingRaw = window.localStorage.getItem(STORAGE_KEY);
         const now = Date.now();
@@ -25,7 +26,7 @@ export function AutoRecapWatcher({ enabled }: { enabled: boolean }) {
           }
         }
         window.localStorage.setItem(STORAGE_KEY, String(now));
-        await fetch('/api/cron/send-recap', {
+        await fetch('/api/cron/send-recap?watcher=1', {
           method: 'GET',
           credentials: 'same-origin',
           cache: 'no-store',

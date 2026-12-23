@@ -244,10 +244,11 @@ export function AttendanceChatClient({
     loadMessages(workDate, false, true);
   }, [workDate, loadMessages]);
 
-  // Realtime Multi-Layer: Broadcast (<100ms) + Postgres Changes + Active 3s Polling (Silent & Preserves Scroll)
+  // Realtime via WebSocket Broadcast (<100ms) + Polling cadangan 60s saat tab aktif
   useEffect(() => {
     const supabase = createClient();
     const channelName = `attendance_chat_${workDate}`;
+    let lastVisibleSyncAt = 0;
 
     const channel = supabase.channel(channelName, {
       config: {
@@ -260,44 +261,21 @@ export function AttendanceChatClient({
       loadMessages(workDate, true, false);
     });
 
-    // 2. Terima perubahan CDC PostgreSQL dari tabel attendance_feed (Silent)
-    channel.on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'attendance_feed',
-      },
-      () => {
-        loadMessages(workDate, true, false);
-      }
-    );
-
-    // 3. Terima perubahan sesi group_attendance_sessions (Silent)
-    channel.on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'group_attendance_sessions',
-      },
-      () => {
-        loadMessages(workDate, true, false);
-      }
-    );
-
     channel.subscribe();
 
-    // 4. Polling cadangan setiap 25 detik secara senyap saat tab aktif (utama lewat Realtime WebSocket)
+    // 2. Polling cadangan setiap 60 detik secara senyap saat tab aktif (utama lewat Realtime Broadcast)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         loadMessages(workDate, true, false);
       }
-    }, 25000);
+    }, 60000);
 
-    // 5. Otomatis refresh saat layar HP menyala kembali atau pengguna kembali ke browser
+    // 3. Refresh saat pengguna kembali ke tab/layar HP (dibatasi min 15 detik antar refresh)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastVisibleSyncAt < 15000) return;
+        lastVisibleSyncAt = now;
         loadMessages(workDate, true, false);
       }
     };

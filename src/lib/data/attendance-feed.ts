@@ -83,9 +83,6 @@ export async function getAttendanceFeedMessages(
     (msg) => msg.feed_type !== 'chat' || msg.created_at >= sevenDaysAgo
   );
 
-  // Jalankan pembersihan obrolan > 168 jam di background
-  cleanupOldChatMessages(168).catch(() => {});
-
   if (activeRawMessages.length === 0) {
     return { messages: [] };
   }
@@ -295,9 +292,6 @@ export async function createAttendanceFeedMessage(payload: {
   }
 
   const prof = Array.isArray(data.profiles) ? data.profiles[0] : data.profiles;
-
-  // Jalankan pembersihan obrolan lama di background
-  cleanupOldChatMessages(168).catch(() => {});
 
   const media_paths = (data.media_paths || []) as string[];
   const media_urls: string[] = [];
