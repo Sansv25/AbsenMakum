@@ -125,6 +125,8 @@ export async function PATCH(
 
     if (updatedTicket && updatePayload.status === 'queued') {
       await wakeBotGate({ reason: 'ticket_status_queued' }).catch(() => {});
+    } else if (updatedTicket) {
+      await wakeBotGate({ bumpWork: true, reason: 'ticket_updated' }).catch(() => {});
     }
 
     if (updatedTicket && ('status' in body || 'ticket_number' in body)) {
@@ -187,6 +189,8 @@ export async function DELETE(
     if (deleteError) {
       throw new Error(deleteError.message);
     }
+
+    await wakeBotGate({ bumpWork: true, reason: 'ticket_deleted' }).catch(() => {});
 
     // 2. Bersihkan ID tiket dari queue_order di ticketing_settings jika ada
     try {

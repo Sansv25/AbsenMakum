@@ -35,26 +35,31 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const prevMonthStr = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
   const nextMonthStr = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}`;
 
-  // Holidays (semua libur nasional tercatat)
-  const { data: holidaysData } = await supabase
-    .from('holidays')
-    .select('*');
-
-  const holidays = (holidaysData ?? []) as Holiday[];
-  const holidaySet = new Set(holidays.map((h) => h.holiday_date));
-  const holidayMap = new Map(holidays.map((h) => [h.holiday_date, h.name]));
-
   // Tanggal-tanggal riwayat per minggu (Senin–Minggu) yang selesai di bulan ini (menggabungkan lintas bulan)
   const dates = getMonSunWeekDatesForMonth(currentMonth, today);
   const newestDate = dates[0];
   const oldestDate = dates[dates.length - 1];
+
+  // Holidays (dibatasi rentang tanggal minggu yang ditampilkan)
+  const { data: holidaysData } =
+    dates.length > 0
+      ? await supabase
+          .from('holidays')
+          .select('holiday_date, name')
+          .gte('holiday_date', oldestDate)
+          .lte('holiday_date', newestDate)
+      : { data: [] };
+
+  const holidays = (holidaysData ?? []) as Pick<Holiday, 'holiday_date' | 'name'>[];
+  const holidaySet = new Set(holidays.map((h) => h.holiday_date));
+  const holidayMap = new Map(holidays.map((h) => [h.holiday_date, h.name]));
 
   // Attendances untuk seluruh minggu dalam bulan ini (termasuk overflow Senin–Sabtu bulan sebelumnya jika Minggunya di bulan ini)
   const { data: attendancesData } =
     dates.length > 0
       ? await supabase
           .from('attendances')
-          .select('*')
+          .select('id, work_date, shift_type, job_type, note, user_id, is_locked')
           .gte('work_date', oldestDate)
           .lte('work_date', newestDate)
       : { data: [] };
@@ -66,7 +71,7 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const { data: attachmentsData } = attendanceIds.length > 0
     ? await supabase
         .from('attachments')
-        .select('*')
+        .select('id, attendance_id, kind, user_id, storage_path')
         .in('attendance_id', attendanceIds)
     : { data: [] };
 

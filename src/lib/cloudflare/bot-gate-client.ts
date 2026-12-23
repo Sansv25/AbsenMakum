@@ -62,6 +62,7 @@ export async function wakeBotGate(params?: {
   autoQueueEnabled?: boolean;
   bumpConfig?: boolean;
   bumpSchedule?: boolean;
+  bumpWork?: boolean;
   dailyRecapDateDone?: string | null;
   cronSlotKey?: string | null;
 }): Promise<void> {
@@ -74,6 +75,7 @@ export async function wakeBotGate(params?: {
       : {}),
     ...(params?.bumpConfig ? { bumpConfig: true } : {}),
     ...(params?.bumpSchedule ? { bumpSchedule: true } : {}),
+    ...(params?.bumpWork ? { bumpWork: true } : {}),
     ...(params?.dailyRecapDateDone ? { dailyRecapDateDone: params.dailyRecapDateDone } : {}),
     ...(params?.cronSlotKey ? { cronSlotKey: params.cronSlotKey } : {}),
   });

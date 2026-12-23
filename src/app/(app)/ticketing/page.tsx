@@ -139,6 +139,8 @@ export default function TicketingDashboardPage() {
   const lastFocusSyncAtRef = useRef(0);
   const hasActiveTicketsRef = useRef(false);
   const checkDraftRef = useRef<(() => void) | null>(null);
+  const knownWorkVersionRef = useRef<number | null>(null);
+  const botOnlineRef = useRef(false);
   const forwardOverridesRef = useRef<
     Map<string, { state: boolean; forwardedAt: string | null; expiresAt: number }>
   >(new Map());
@@ -498,9 +500,11 @@ export default function TicketingDashboardPage() {
     const seq = ++fetchSeqRef.current;
     try {
       const supabase = createClient();
+      const ticketColumns =
+        'id, customer_id, pln_id, phone, alt_phone, name, address, email, regional, office, complaint, status, mode, ticket_number, ai_turns, queue_order, created_by, creator_name, runner_id, runner_ig_id, runner_label, started_at, ticket_issued_at, is_forwarded_to_user, forwarded_at, created_at, updated_at';
       const [{ data: ticketsData, error: ticketsError }, { data: queueSettingRow }] =
         await Promise.all([
-          supabase.from('tickets').select('*').order('created_at', { ascending: false }),
+          supabase.from('tickets').select(ticketColumns).order('created_at', { ascending: false }),
           supabase
             .from('ticketing_settings')
             .select('value')
@@ -580,16 +584,44 @@ export default function TicketingDashboardPage() {
     }
   }, []);
 
-  const fetchBotStatus = useCallback(() => {
-    fetch('/api/ticketing/bot-status')
-      .then((r) => r.json())
-      .then((d) => setBotStatus(d as BotStatusResponse))
-      .catch(() => {});
+  const fetchBotStatus = useCallback(async (): Promise<BotStatusResponse | null> => {
+    try {
+      const r = await fetch('/api/ticketing/bot-status', { cache: 'no-store' });
+      const d = (await r.json()) as BotStatusResponse;
+      setBotStatus(d);
+      botOnlineRef.current = Boolean(d?.online);
+      if (typeof d?.workState?.workVersion === 'number') {
+        knownWorkVersionRef.current = d.workState.workVersion;
+      }
+      return d;
+    } catch {
+      return null;
+    }
   }, []);
 
   useEffect(() => {
     fetchTickets();
-    fetchBotStatus();
+    void fetchBotStatus();
+
+    const syncIfNeeded = async () => {
+      const prevOnline = botOnlineRef.current;
+      const prevWorkVersion = knownWorkVersionRef.current;
+      const status = await fetchBotStatus();
+      const nextOnline = Boolean(status?.online);
+      const nextWorkVersion = status?.workState?.workVersion;
+
+      // Jika semua bot sedang offline, tidak ada tiket aktif, dan workVersion di DO sama -> 0 query Neon
+      if (
+        !nextOnline &&
+        !prevOnline &&
+        !hasActiveTicketsRef.current &&
+        typeof nextWorkVersion === 'number' &&
+        prevWorkVersion === nextWorkVersion
+      ) {
+        return;
+      }
+      void fetchTickets();
+    };
 
     // Supabase Realtime WebSocket subscription (Broadcast + Postgres changes)
     const supabase = createClient();
@@ -619,11 +651,10 @@ export default function TicketingDashboardPage() {
       })
       .subscribe();
 
-    // Background polling cadangan setiap 30 detik saat tab aktif (utama lewat WebSocket Broadcast)
+    // Background polling cadangan setiap 30 detik saat tab aktif (utama lewat WebSocket Broadcast + DO gate saat idle)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      fetchTickets();
-      fetchBotStatus();
+      void syncIfNeeded();
     }, 30000);
 
     const clockInterval = setInterval(() => {
@@ -636,8 +667,7 @@ export default function TicketingDashboardPage() {
         const now = Date.now();
         if (now - lastFocusSyncAtRef.current < 10000) return;
         lastFocusSyncAtRef.current = now;
-        fetchTickets();
-        fetchBotStatus();
+        void syncIfNeeded();
       }
     };
     window.addEventListener('focus', handleSyncOnFocus);

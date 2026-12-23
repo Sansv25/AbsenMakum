@@ -19,7 +19,22 @@ import type { JobType, ShiftType } from '@/lib/supabase/types';
 
 export const SCHEDULE_SWAPS_SETTING_KEY = 'piket_schedule_swaps';
 export const SCHEDULE_AUDIT_SETTING_KEY = 'piket_schedule_audit_logs';
-const PIKET_WA_REMINDER_SETTING_KEY = 'piket_wa_reminder_settings';
+export const PIKET_WA_REMINDER_SETTING_KEY = 'piket_wa_reminder_settings';
+
+export interface SchedulePrefetchedData {
+  settingsMap?: Map<string, unknown>;
+  profiles?: ProfileLookupRow[];
+  holidays?: Array<{ holiday_date: string; name: string }>;
+  attendances?: Array<{
+    id: string;
+    work_date: string;
+    shift_type: ShiftType;
+    job_type: JobType;
+    note: string | null;
+  }>;
+  attachments?: Array<{ attendance_id: string; kind: string }>;
+  attendanceMonth?: string;
+}
 
 export type ScheduleSwapMode = 'direct' | 'replace' | 'open';
 export type ScheduleSwapStatus = 'open' | 'pending' | 'approved' | 'rejected' | 'cancelled';
@@ -374,10 +389,37 @@ export function normalizeMonthlyScheduleRow(
   return mergeScheduleWithRoster(base, roster);
 }
 
+async function resolveSettingsMap(
+  settingKeys: string[],
+  supabase: SupabaseClient,
+  prefetched?: SchedulePrefetchedData
+): Promise<Map<string, unknown>> {
+  const result = new Map<string, unknown>();
+  const missingKeys: string[] = [];
+  for (const key of settingKeys) {
+    if (prefetched?.settingsMap && prefetched.settingsMap.has(key)) {
+      result.set(key, prefetched.settingsMap.get(key));
+    } else {
+      missingKeys.push(key);
+    }
+  }
+  if (missingKeys.length > 0) {
+    const { data } = await supabase
+      .from('ticketing_settings')
+      .select('key, value')
+      .in('key', missingKeys);
+    for (const row of (data ?? []) as Array<{ key: string; value: unknown }>) {
+      result.set(row.key, row.value);
+    }
+  }
+  return result;
+}
+
 export async function getScheduleAccessForSlots(
   slots: Array<{ workDate: string; shiftType: ShiftType; jobType: JobType }>,
   currentUser: ScheduleUserContext,
-  client?: SupabaseClient
+  client?: SupabaseClient,
+  prefetched?: SchedulePrefetchedData
 ): Promise<Map<string, ScheduleSlotAccess>> {
   const result = new Map<string, ScheduleSlotAccess>();
   if (slots.length === 0) return result;
@@ -391,17 +433,19 @@ export async function getScheduleAccessForSlots(
     ...months.map((m) => getScheduleSettingKey(m)),
   ];
 
-  const [{ data: settingsRows }, { data: profilesData }] = await Promise.all([
-    supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
-    supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
+  const [settingsMap, profiles] = await Promise.all([
+    resolveSettingsMap(settingKeys, supabase, prefetched),
+    prefetched?.profiles
+      ? Promise.resolve(prefetched.profiles)
+      : supabase
+          .from('profiles')
+          .select('id, full_name, email, phone, is_approved')
+          .then((res) => (res.data ?? []) as ProfileLookupRow[]),
   ]);
 
-  const rowsList = (settingsRows ?? []) as Array<{ key: string; value: unknown }>;
-  const settingsMap = new Map(rowsList.map((r) => [r.key, r.value]));
   const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
   const rosterRaw = settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY);
   const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
-  const profiles = (profilesData ?? []) as ProfileLookupRow[];
 
   const scheduleByMonth = new Map<string, MonthlyScheduleData>();
   for (const m of months) {
@@ -681,7 +725,8 @@ export async function getUpcomingScheduleForUser(
   currentUser: ScheduleUserContext,
   startDate: string,
   daysCount: number = 7,
-  client?: SupabaseClient
+  client?: SupabaseClient,
+  prefetched?: SchedulePrefetchedData
 ): Promise<UpcomingUserShiftItem[]> {
   if (!currentUser.userId) return [];
   const supabase = client ?? (await createServerClient());
@@ -694,33 +739,66 @@ export async function getUpcomingScheduleForUser(
     ...months.map((m) => getScheduleSettingKey(m)),
   ];
 
-  const [{ data: settingsRows }, { data: profilesData }, { data: holidaysData }, { data: attendancesData }] =
-    await Promise.all([
-      supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
-      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
-      supabase.from('holidays').select('holiday_date, name').in('holiday_date', dates),
-      supabase.from('attendances').select('id, work_date, shift_type, job_type, note').in('work_date', dates),
-    ]);
+  const canReuseAttendances = Boolean(
+    prefetched?.attendances &&
+      prefetched?.attachments &&
+      prefetched?.attendanceMonth &&
+      months.length === 1 &&
+      months[0] === prefetched.attendanceMonth
+  );
 
-  const attIds = ((attendancesData ?? []) as Array<{ id: string }>).map((a) => a.id);
-  const { data: attachmentsData } =
-    attIds.length > 0
-      ? await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds)
-      : { data: [] };
+  const dateSet = new Set(dates);
+
+  const [settingsMap, profiles, holidaysList, attendancesRes] = await Promise.all([
+    resolveSettingsMap(settingKeys, supabase, prefetched),
+    prefetched?.profiles
+      ? Promise.resolve(prefetched.profiles)
+      : supabase
+          .from('profiles')
+          .select('id, full_name, email, phone, is_approved')
+          .then((res) => (res.data ?? []) as ProfileLookupRow[]),
+    prefetched?.holidays
+      ? Promise.resolve(prefetched.holidays.filter((h) => dateSet.has(h.holiday_date)))
+      : supabase
+          .from('holidays')
+          .select('holiday_date, name')
+          .in('holiday_date', dates)
+          .then((res) => (res.data ?? []) as Array<{ holiday_date: string; name: string }>),
+    canReuseAttendances
+      ? Promise.resolve(prefetched!.attendances!.filter((a) => dateSet.has(a.work_date)))
+      : supabase
+          .from('attendances')
+          .select('id, work_date, shift_type, job_type, note')
+          .in('work_date', dates)
+          .then(
+            (res) =>
+              (res.data ?? []) as Array<{
+                id: string;
+                work_date: string;
+                shift_type: ShiftType;
+                job_type: JobType;
+                note: string | null;
+              }>
+          ),
+  ]);
+
+  const attendancesData = attendancesRes;
+  const attIds = attendancesData.map((a) => a.id);
+  const attIdSet = new Set(attIds);
+  const attachmentsData = canReuseAttendances
+    ? prefetched!.attachments!.filter((at) => attIdSet.has(at.attendance_id))
+    : attIds.length > 0
+      ? ((await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds))
+          .data ?? [])
+      : [];
 
   const attBySlot = new Map<string, 'kosong' | 'sebagian' | 'lengkap'>();
   const attachByAtt = new Map<string, Array<{ kind: string }>>();
-  for (const at of (attachmentsData ?? []) as Array<{ attendance_id: string; kind: string }>) {
+  for (const at of attachmentsData as Array<{ attendance_id: string; kind: string }>) {
     if (!attachByAtt.has(at.attendance_id)) attachByAtt.set(at.attendance_id, []);
     attachByAtt.get(at.attendance_id)!.push({ kind: at.kind });
   }
-  for (const a of (attendancesData ?? []) as Array<{
-    id: string;
-    work_date: string;
-    shift_type: ShiftType;
-    job_type: JobType;
-    note: string | null;
-  }>) {
+  for (const a of attendancesData) {
     const list = attachByAtt.get(a.id) ?? [];
     const hasMulai = list.some((x) => x.kind === 'mulai');
     const hasSelesai = list.some((x) => x.kind === 'selesai');
@@ -732,19 +810,10 @@ export async function getUpcomingScheduleForUser(
     attBySlot.set(`${a.work_date}__${a.shift_type}__${a.job_type || 'marketer'}`, st);
   }
 
-  const settingsMap = new Map(
-    ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
-  );
   const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
   const rosterRaw = settingsMap.get(SCHEDULE_ROSTER_SETTING_KEY);
   const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
-  const profiles = (profilesData ?? []) as ProfileLookupRow[];
-  const holidayMap = new Map(
-    ((holidaysData ?? []) as Array<{ holiday_date: string; name: string }>).map((h) => [
-      h.holiday_date,
-      h.name,
-    ])
-  );
+  const holidayMap = new Map(holidaysList.map((h) => [h.holiday_date, h.name]));
 
   const scheduleByMonth = new Map<string, MonthlyScheduleData>();
   for (const m of months) {
@@ -803,7 +872,8 @@ export async function getUpcomingScheduleForUser(
 export async function getSchedulePlanVsRealization(
   yearMonth: string,
   todayStr: string,
-  client?: SupabaseClient
+  client?: SupabaseClient,
+  prefetched?: SchedulePrefetchedData
 ): Promise<SchedulePlanRealizationRow[]> {
   const supabase = client ?? (await createServerClient());
   const [y, m] = yearMonth.split('-').map(Number);
@@ -820,37 +890,55 @@ export async function getSchedulePlanVsRealization(
     PIKET_WA_REMINDER_SETTING_KEY,
   ];
 
-  const [{ data: settingsRows }, { data: profilesData }, { data: attendancesData }] =
-    await Promise.all([
-      supabase.from('ticketing_settings').select('key, value').in('key', settingKeys),
-      supabase.from('profiles').select('id, full_name, email, phone, is_approved'),
-      supabase
-        .from('attendances')
-        .select('id, work_date, shift_type, job_type, note')
-        .gte('work_date', `${yearMonth}-01`)
-        .lt('work_date', `${nextMonth}-01`),
-    ]);
+  const canReuseAttendances = Boolean(
+    prefetched?.attendances &&
+      prefetched?.attachments &&
+      prefetched?.attendanceMonth === yearMonth
+  );
 
-  const attIds = ((attendancesData ?? []) as Array<{ id: string }>).map((a) => a.id);
-  const { data: attachmentsData } =
-    attIds.length > 0
-      ? await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds)
-      : { data: [] };
+  const [settingsMap, profiles, attendancesData] = await Promise.all([
+    resolveSettingsMap(settingKeys, supabase, prefetched),
+    prefetched?.profiles
+      ? Promise.resolve(prefetched.profiles)
+      : supabase
+          .from('profiles')
+          .select('id, full_name, email, phone, is_approved')
+          .then((res) => (res.data ?? []) as ProfileLookupRow[]),
+    canReuseAttendances
+      ? Promise.resolve(prefetched!.attendances!)
+      : supabase
+          .from('attendances')
+          .select('id, work_date, shift_type, job_type, note')
+          .gte('work_date', `${yearMonth}-01`)
+          .lt('work_date', `${nextMonth}-01`)
+          .then(
+            (res) =>
+              (res.data ?? []) as Array<{
+                id: string;
+                work_date: string;
+                shift_type: ShiftType;
+                job_type: JobType;
+                note: string | null;
+              }>
+          ),
+  ]);
+
+  const attIds = attendancesData.map((a) => a.id);
+  const attachmentsData = canReuseAttendances
+    ? prefetched!.attachments!
+    : attIds.length > 0
+      ? ((await supabase.from('attachments').select('attendance_id, kind').in('attendance_id', attIds))
+          .data ?? [])
+      : [];
 
   const attachByAtt = new Map<string, Array<{ kind: string }>>();
-  for (const at of (attachmentsData ?? []) as Array<{ attendance_id: string; kind: string }>) {
+  for (const at of attachmentsData as Array<{ attendance_id: string; kind: string }>) {
     if (!attachByAtt.has(at.attendance_id)) attachByAtt.set(at.attendance_id, []);
     attachByAtt.get(at.attendance_id)!.push({ kind: at.kind });
   }
 
   const slotStatusMap = new Map<string, 'kosong' | 'sebagian' | 'lengkap'>();
-  for (const a of (attendancesData ?? []) as Array<{
-    id: string;
-    work_date: string;
-    shift_type: ShiftType;
-    job_type: JobType;
-    note: string | null;
-  }>) {
+  for (const a of attendancesData) {
     const list = attachByAtt.get(a.id) ?? [];
     const hasMulai = list.some((x) => x.kind === 'mulai');
     const hasSelesai = list.some((x) => x.kind === 'selesai');
@@ -862,9 +950,6 @@ export async function getSchedulePlanVsRealization(
     slotStatusMap.set(`${a.work_date}__${a.shift_type}__${a.job_type || 'marketer'}`, st);
   }
 
-  const settingsMap = new Map(
-    ((settingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [r.key, r.value])
-  );
   const schedule = normalizeMonthlyScheduleRow(
     yearMonth,
     settingsMap.get(getScheduleSettingKey(yearMonth)),
@@ -872,7 +957,6 @@ export async function getSchedulePlanVsRealization(
   );
   const legend = parseShiftLegendSetting(settingsMap.get(SHIFT_LEGEND_SETTING_KEY));
   const customPhones = normalizeCustomPhonesMap(settingsMap.get(PIKET_WA_REMINDER_SETTING_KEY));
-  const profiles = (profilesData ?? []) as ProfileLookupRow[];
 
   const rows: SchedulePlanRealizationRow[] = [];
   const evaluateRows = (section: 'magang' | 'freelance', members: ScheduleMember[]) => {

@@ -225,6 +225,7 @@ export class BotGateStore {
       autoQueueEnabled?: boolean;
       bumpConfig?: boolean;
       bumpSchedule?: boolean;
+      bumpWork?: boolean;
       dailyRecapDateDone?: string | null;
       cronSlotKey?: string | null;
     },
@@ -233,14 +234,21 @@ export class BotGateStore {
     const nowIso = new Date(nowMs).toISOString();
     const nextWork = { ...this.state.workState, lastUpdatedAt: nowIso };
     const explicitNonTicketWake = Boolean(
-      input.bumpConfig || input.dailyRecapDateDone || input.bumpSchedule || input.cronSlotKey
+      input.bumpConfig ||
+        input.dailyRecapDateDone ||
+        input.bumpSchedule ||
+        input.cronSlotKey ||
+        input.bumpWork
     );
+
+    let incrementedWorkVersion = false;
 
     if (typeof input.autoQueueEnabled === 'boolean') {
       nextWork.autoQueueEnabled = input.autoQueueEnabled;
       if (input.autoQueueEnabled) {
         nextWork.hasQueuedWork = true;
         nextWork.workVersion += 1;
+        incrementedWorkVersion = true;
       }
     }
 
@@ -249,6 +257,13 @@ export class BotGateStore {
       (input.hasQueuedWork !== false && typeof input.autoQueueEnabled !== 'boolean' && !explicitNonTicketWake)
     ) {
       nextWork.hasQueuedWork = true;
+      if (!incrementedWorkVersion) {
+        nextWork.workVersion += 1;
+        incrementedWorkVersion = true;
+      }
+    }
+
+    if (input.bumpWork && !incrementedWorkVersion) {
       nextWork.workVersion += 1;
     }
 

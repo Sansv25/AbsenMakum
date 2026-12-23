@@ -83,24 +83,8 @@ export function SlashCommandBox({
       })
       .catch(() => {});
 
-    const channel = supabase
-      .channel(`slash-commands-sync-${Math.random().toString(36).slice(2, 8)}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'ticketing_settings', filter: `key=eq.${SLASH_COMMANDS_SETTING_KEY}` },
-        () => {
-          fetchSlashCommands(supabase)
-            .then((list) => {
-              if (mounted) setCommands(list);
-            })
-            .catch(() => {});
-        }
-      )
-      .subscribe();
-
     return () => {
       mounted = false;
-      supabase.removeChannel(channel);
     };
   }, []);
 

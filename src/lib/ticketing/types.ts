@@ -44,6 +44,13 @@ export interface BotStatusResponse {
   user_email?: string | null;
   hostname?: string | null;
   seconds_ago?: number | null;
+  workState?: {
+    hasQueuedWork?: boolean;
+    workVersion?: number;
+    configVersion?: number;
+    scheduleVersion?: number;
+    autoQueueEnabled?: boolean;
+  } | null;
 }
 
 export interface Ticket {

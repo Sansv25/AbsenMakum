@@ -100,6 +100,7 @@ export class BotGateDO extends DurableObject {
           typeof body.autoQueueEnabled === 'boolean' ? body.autoQueueEnabled : undefined,
         bumpConfig: Boolean(body.bumpConfig),
         bumpSchedule: Boolean(body.bumpSchedule),
+        bumpWork: Boolean(body.bumpWork),
         dailyRecapDateDone:
           typeof body.dailyRecapDateDone === 'string' ? body.dailyRecapDateDone : undefined,
         cronSlotKey:

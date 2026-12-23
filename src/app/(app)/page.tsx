@@ -4,7 +4,7 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { todayWITA, formatIndonesia, getDatesInMonth, toYearMonth } from '@/lib/dates';
 import { getRequiredShifts, shiftLabel, JOB_TYPES, jobLabel, type JobType } from '@/lib/shifts';
 import Link from 'next/link';
-import type { Holiday, Attendance, Attachment } from '@/lib/supabase/types';
+import type { Holiday, Attendance, Attachment, ShiftType } from '@/lib/supabase/types';
 import {
   CalendarCheck,
   AlertCircle,
@@ -20,12 +20,19 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import {
+  PIKET_WA_REMINDER_SETTING_KEY,
+  SCHEDULE_SWAPS_SETTING_KEY,
   buildSlotAccessKey,
   getScheduleAccessForSlots,
   getSchedulePlanVsRealization,
-  getScheduleSwaps,
   getUpcomingScheduleForUser,
+  normalizeScheduleSwaps,
 } from '@/lib/schedule/attendance-lock';
+import {
+  SCHEDULE_ROSTER_SETTING_KEY,
+  SHIFT_LEGEND_SETTING_KEY,
+  getScheduleSettingKey,
+} from '@/lib/schedule/types';
 import { RekapPiketSection } from './rekap-piket-section';
 
 export const dynamic = 'force-dynamic';
@@ -63,8 +70,17 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   const prevMonthStr = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
   const nextMonthStr = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}`;
 
-  // Ambil holidays bulan ini & hari ini
-  const { data: holidaysData } = await supabase.from('holidays').select('*');
+  // Ambil holidays terbatas pada rentang bulan terpilih + 7 hari ke depan dari hari ini
+  const [ty0, tm0, td0] = today.split('-').map(Number);
+  const upcomingEndStr = new Date(Date.UTC(ty0, tm0 - 1, td0 + 6)).toISOString().slice(0, 10);
+  const minHolidayDate = `${currentMonth}-01` < today ? `${currentMonth}-01` : today;
+  const maxHolidayDate = `${nextMonthStr}-01` > upcomingEndStr ? `${nextMonthStr}-01` : upcomingEndStr;
+
+  const { data: holidaysData } = await supabase
+    .from('holidays')
+    .select('id, user_id, holiday_date, name, created_at')
+    .gte('holiday_date', minHolidayDate)
+    .lte('holiday_date', maxHolidayDate);
 
   const holidays = (holidaysData ?? []) as Holiday[];
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
@@ -102,6 +118,7 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
     id: string;
     full_name: string | null;
     email: string | null;
+    phone?: string | null;
     role: string;
     roles?: string[];
     is_approved?: boolean;
@@ -113,13 +130,13 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   try {
     const { data: pRecapData, error: pRecapErr } = await supabase
       .from('profiles')
-      .select('id, full_name, email, role, roles, is_approved, exclude_from_recap')
+      .select('id, full_name, email, phone, role, roles, is_approved, exclude_from_recap')
       .eq('is_approved', true);
 
     if (pRecapErr) {
       const { data: pFbData } = await supabase
         .from('profiles')
-        .select('id, full_name, email, role, is_approved, exclude_from_recap')
+        .select('id, full_name, email, phone, role, is_approved, exclude_from_recap')
         .eq('is_approved', true);
       allProfilesList = (pFbData ?? []) as ProfileSummary[];
     } else {
@@ -184,12 +201,55 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
 
   const myUniqueDatesCount = new Set(myAttendances.map((a) => a.work_date)).size;
 
-  // Hari ini data
+  // Hari ini data — muat ticketing_settings sekali dan reuse hasil query bulan ini
   const requiredShiftsToday = getRequiredShifts(today, holidaySet);
+  const settingKeysNeeded = Array.from(
+    new Set([
+      SHIFT_LEGEND_SETTING_KEY,
+      SCHEDULE_ROSTER_SETTING_KEY,
+      PIKET_WA_REMINDER_SETTING_KEY,
+      SCHEDULE_SWAPS_SETTING_KEY,
+      getScheduleSettingKey(currentMonth),
+      getScheduleSettingKey(toYearMonth(today)),
+      getScheduleSettingKey(toYearMonth(upcomingEndStr)),
+    ])
+  );
+  const { data: sharedSettingsRows } = await supabase
+    .from('ticketing_settings')
+    .select('key, value')
+    .in('key', settingKeysNeeded);
+
+  const sharedSettingsMap = new Map(
+    ((sharedSettingsRows ?? []) as Array<{ key: string; value: unknown }>).map((r) => [
+      r.key,
+      r.value,
+    ])
+  );
+
+  const prefetchedSchedule = {
+    settingsMap: sharedSettingsMap,
+    profiles: allProfilesList.map((p) => ({
+      ...p,
+      phone: p.phone ?? null,
+    })),
+    holidays,
+    attendances: attendances as Array<{
+      id: string;
+      work_date: string;
+      shift_type: ShiftType;
+      job_type: JobType;
+      note: string | null;
+    }>,
+    attachments: ((attachmentsData ?? []) as Attachment[]).map((at) => ({
+      attendance_id: at.attendance_id,
+      kind: at.kind,
+    })),
+    attendanceMonth: currentMonth,
+  };
+
   const [
     scheduleAccessTodayMap,
     upcomingMyShifts,
-    allSwaps,
     scheduleRealization,
   ] = await Promise.all([
     getScheduleAccessForSlots(
@@ -197,12 +257,13 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
         JOB_TYPES.map((job) => ({ workDate: today, shiftType: shift, jobType: job }))
       ),
       profile,
-      supabase
+      supabase,
+      prefetchedSchedule
     ),
-    getUpcomingScheduleForUser(profile, today, 7, supabase),
-    getScheduleSwaps(supabase),
-    getSchedulePlanVsRealization(currentMonth, today, supabase),
+    getUpcomingScheduleForUser(profile, today, 7, supabase, prefetchedSchedule),
+    getSchedulePlanVsRealization(currentMonth, today, supabase, prefetchedSchedule),
   ]);
+  const allSwaps = normalizeScheduleSwaps(sharedSettingsMap.get(SCHEDULE_SWAPS_SETTING_KEY));
   const openSwapsCount = allSwaps.filter((s) => s.status === 'open').length;
   const pendingAdminSwapsCount = allSwaps.filter((s) => s.status === 'pending').length;
   const isHolidayToday = holidaySet.has(today);
