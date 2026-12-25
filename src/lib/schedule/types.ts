@@ -562,11 +562,22 @@ export function getShiftCategoryLabel(category: ShiftCodeMeta['category'] | null
   return code.trim().toUpperCase();
 }
 
+function getCodeShiftSlots(rawCode: string): { pagi: boolean; malam: boolean } {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code || code === 'L') return { pagi: false, malam: false };
+  if (code.includes('1-2') || code.includes('1&2') || code === 'FULL') {
+    return { pagi: true, malam: true };
+  }
+  if (code.endsWith('1')) {
+    return { pagi: true, malam: false };
+  }
+  return { pagi: false, malam: true };
+}
+
 /**
- * Returns true if two shift codes cannot both be assigned on the same date across Magang + Freelance.
- * - Ticket (T1/T2/T1-2) and Marketer (M1/M2/M1-2): strictly max 1 person per day per job group.
- * - Qontak: Q1-2 (full) overlaps with any Qontak shift; identical Q1/Q2 codes also conflict.
- * - Other custom codes: exact code match conflicts.
+ * Returns true if two shift codes overlap on the same shift slot for the same job category on the same day.
+ * - Different shift slots (e.g. T1 Pagi vs T2 Sore, M1 vs M2, Q1 vs Q2) do NOT conflict.
+ * - Same shift slot (e.g. T1 vs T1, T2 vs T2) or Full (*1-2) vs *1/*2 DO conflict.
  */
 export function doShiftsConflictOnSameDay(
   codeA: string,
@@ -582,13 +593,7 @@ export function doShiftsConflictOnSameDay(
   const catB = getShiftCategory(b, customLegend);
   if (!catA || !catB || catA !== catB) return false;
 
-  if (catA === 'ticket' || catA === 'marketer') {
-    return true;
-  }
-
-  if (catA === 'qontak') {
-    return a === 'Q1-2' || b === 'Q1-2';
-  }
-
-  return false;
+  const slotsA = getCodeShiftSlots(a);
+  const slotsB = getCodeShiftSlots(b);
+  return (slotsA.pagi && slotsB.pagi) || (slotsA.malam && slotsB.malam);
 }

@@ -2,6 +2,7 @@ import { getRequiredShifts } from './shifts';
 import {
   ALLOWED_FREELANCE_SHIFT_CODES,
   ALLOWED_MAGANG_SHIFT_CODES,
+  doShiftsConflictOnSameDay,
   isAllowedShiftCode,
   parseShiftLegendSetting,
 } from './schedule/types';
@@ -105,5 +106,13 @@ const recapWithPartial = buildIncentiveRecapText(
   { includePartial: true }
 );
 assertEqual(recapWithPartial.magangTotal, 100000, 'Opsi includePartial=true menyertakan shift Sebagian');
+
+// Test 8: T1/T2, M1/M2, Q1/Q2 di orang berbeda di hari sama tidak bentrok; Full (*1-2) bentrok dengan *1 & *2
+assertEqual(doShiftsConflictOnSameDay('T1', 'T2'), false, 'T1 dan T2 oleh orang berbeda diperbolehkan');
+assertEqual(doShiftsConflictOnSameDay('M1', 'M2'), false, 'M1 dan M2 oleh orang berbeda diperbolehkan');
+assertEqual(doShiftsConflictOnSameDay('Q1', 'Q2'), false, 'Q1 dan Q2 oleh orang berbeda diperbolehkan');
+assertEqual(doShiftsConflictOnSameDay('T1', 'T1'), true, 'T1 dan T1 bentrok (slot pagi sama)');
+assertEqual(doShiftsConflictOnSameDay('T1', 'T1-2'), true, 'T1 dan T1-2 bentrok');
+assertEqual(doShiftsConflictOnSameDay('T2', 'T1-2'), true, 'T2 dan T1-2 bentrok');
 
 console.log('Semua uji shift, legenda & insentif sukses!');

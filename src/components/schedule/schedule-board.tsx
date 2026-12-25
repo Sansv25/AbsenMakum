@@ -1012,8 +1012,8 @@ export function ScheduleBoard({
             })
             .join(', ');
           const ok = await showConfirm(
-            `Pindahkan tugas ${jobLabel}?`,
-            `Di tanggal ${target.dateStr}, tugas ${jobLabel} sudah diisi oleh ${conflictSummary}. Tidak boleh ada 2 ${jobLabel} di hari yang sama (termasuk shift full & sore) — ganti & pindahkan ke ${target.memberName} (${code})?`,
+            `Pindahkan shift ${jobLabel}?`,
+            `Di tanggal ${target.dateStr}, slot shift ${jobLabel} yang sama/tumpang tindih dengan ${code} sudah diisi oleh ${conflictSummary}. Pindahkan ke ${target.memberName} (${code})?`,
             'Ya, Pindahkan'
           );
           if (!ok) return;
@@ -1031,7 +1031,7 @@ export function ScheduleBoard({
             .map((c) => `${c.target.dateStr.slice(-2)} (${c.owner.name}: ${c.existingCode})`)
             .join(', ');
           setErrorMsg(
-            `Aturan jadwal: tidak boleh ada 2 tugas ${jobLabel} di hari yang sama. Sudah terisi di tanggal ${preview}.`
+            `Aturan jadwal: shift ${jobLabel} (${code}) bentrok di tanggal ${preview}.`
           );
           return;
         }
@@ -2098,7 +2098,7 @@ export function ScheduleBoard({
                               setSelectedCells({});
                               setPickerTargets([targetObj]);
                             }}
-                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'}${isDuplicate ? ' • DUPLIKAT di tanggal ini (maks 1 orang/tugas/hari)' : ''} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
+                            title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'}${isDuplicate ? ' • BENTROK di shift yang sama pada tanggal ini' : ''} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
                             style={
                               meta
                                 ? { backgroundColor: meta.bgColor, color: meta.textColor }
@@ -2244,19 +2244,37 @@ export function ScheduleBoard({
                     {isMobileViewport ? cfg.label.replace(' per hari', '') : cfg.label}
                   </td>
                   {visibleColumns.map((col) => {
-                    const count = cfg.sourceRows.filter((r) =>
-                      cfg.codes.has((r.cells[col.dateStr] || '').trim().toUpperCase())
-                    ).length;
+                    const matchedCodes = cfg.sourceRows
+                      .map((r) => (r.cells[col.dateStr] || '').trim().toUpperCase())
+                      .filter((c) => cfg.codes.has(c));
+                    const count = matchedCodes.length;
+                    let hasShiftClash = false;
+                    if (cfg.maxOnePerDay && count > 1) {
+                      for (let aIdx = 0; aIdx < matchedCodes.length && !hasShiftClash; aIdx++) {
+                        for (let bIdx = aIdx + 1; bIdx < matchedCodes.length; bIdx++) {
+                          if (
+                            doShiftsConflictOnSameDay(
+                              matchedCodes[aIdx],
+                              matchedCodes[bIdx],
+                              shiftLegend
+                            )
+                          ) {
+                            hasShiftClash = true;
+                            break;
+                          }
+                        }
+                      }
+                    }
                     const isToday = col.dateStr === todayStr;
                     const isHoveredCol =
                       hoveredCell?.section === section && hoveredCell?.dateStr === col.dateStr;
-                    const isOverLimit = cfg.maxOnePerDay && count > 1;
+                    const isOverLimit = hasShiftClash;
                     return (
                       <td
                         key={`${cfg.key}-${col.dateStr}`}
                         title={
                           isOverLimit
-                            ? `Duplikat di ${col.dateStr}: ${count} orang (seharusnya maks 1)`
+                            ? `Bentrok shift di ${col.dateStr}: ${matchedCodes.join(', ')}`
                             : undefined
                         }
                         className={`border border-slate-200 dark:border-slate-700 px-1 py-1 text-center font-bold transition-colors ${
