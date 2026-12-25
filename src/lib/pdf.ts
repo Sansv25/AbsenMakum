@@ -8,6 +8,7 @@ export interface PdfAttendanceItem {
   work_date: string;
   shift_type: ShiftType;
   job_type?: JobType;
+  is_holiday?: boolean;
   author_id?: string;
   author_name?: string;
   author_roles?: AppRole[];

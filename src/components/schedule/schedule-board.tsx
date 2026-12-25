@@ -53,6 +53,7 @@ import {
   ShiftCodeMeta,
   SHIFT_OPTIONS,
   SHIFT_LEGEND_SETTING_KEY,
+  SHIFT_TIMES_SETTING_KEY,
   buildScheduleColumns,
   doShiftsConflictOnSameDay,
   extractRosterFromSchedule,
@@ -63,6 +64,7 @@ import {
   getShiftCategory,
   getShiftCategoryLabel,
   getShiftMeta,
+  isAllowedShiftCode,
   mergeScheduleWithRoster,
   parseRosterSetting,
   parseShiftLegendSetting,
@@ -181,7 +183,7 @@ export function ScheduleBoard({
     rows: ScheduleMember[];
   } | null>(null);
   const suppressNextClickRef = useRef(false);
-  const [customCode, setCustomCode] = useState('');
+  const shiftTimesRef = useRef<unknown>(null);
 
   // Row drag-and-drop reorder state (via grip handle)
   const [dragRowInfo, setDragRowInfo] = useState<{
@@ -409,7 +411,12 @@ export function ScheduleBoard({
         supabase
           .from('ticketing_settings')
           .select('key, value')
-          .in('key', [key, SCHEDULE_ROSTER_SETTING_KEY, SHIFT_LEGEND_SETTING_KEY]),
+          .in('key', [
+            key,
+            SCHEDULE_ROSTER_SETTING_KEY,
+            SHIFT_LEGEND_SETTING_KEY,
+            SHIFT_TIMES_SETTING_KEY,
+          ]),
         supabase
           .from('holidays')
           .select('holiday_date')
@@ -422,13 +429,15 @@ export function ScheduleBoard({
       const monthRow = settingsRows?.find((r) => r.key === key);
       const rosterRow = settingsRows?.find((r) => r.key === SCHEDULE_ROSTER_SETTING_KEY);
       const legendRow = settingsRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY);
+      const shiftTimesRow = settingsRows?.find((r) => r.key === SHIFT_TIMES_SETTING_KEY);
       const dbHolidayDates = ((holidaysRows ?? []) as Array<{ holiday_date: string }>).map(
         (h) => h.holiday_date
       );
 
-      if (legendRow?.value) {
-        setShiftLegend(parseShiftLegendSetting(legendRow.value));
+      if (shiftTimesRow?.value) {
+        shiftTimesRef.current = shiftTimesRow.value;
       }
+      setShiftLegend(parseShiftLegendSetting(legendRow?.value, shiftTimesRow?.value ?? shiftTimesRef.current));
 
       const fallback = createDefaultScheduleForMonth(ym);
       const parsedMonth =
@@ -576,7 +585,7 @@ export function ScheduleBoard({
         void syncKnownScheduleVersion();
 
         if (p.type === 'legend' && p.shiftLegend) {
-          setShiftLegend(parseShiftLegendSetting(p.shiftLegend));
+          setShiftLegend(parseShiftLegendSetting(p.shiftLegend, shiftTimesRef.current));
           setSaveNotice('Legenda warna diperbarui');
           setTimeout(() => setSaveNotice(null), 2500);
           return;
@@ -643,7 +652,7 @@ export function ScheduleBoard({
       if (!canEdit) return;
       setSaving(true);
       setErrorMsg(null);
-      const cleaned = parseShiftLegendSetting(nextLegend);
+      const cleaned = parseShiftLegendSetting(nextLegend, shiftTimesRef.current);
       setShiftLegend(cleaned);
       try {
         const res = await fetch('/api/schedule/board', {
@@ -694,8 +703,8 @@ export function ScheduleBoard({
     e.preventDefault();
     if (!legendEditor || !editUnlocked) return;
     const cleanCode = legendEditor.item.code.trim().toUpperCase().slice(0, 12);
-    if (!cleanCode) {
-      setErrorMsg('Kode shift tidak boleh kosong.');
+    if (!cleanCode || !isAllowedShiftCode(cleanCode, 'freelance')) {
+      setErrorMsg('Kode shift harus menggunakan kode baku (M1, M2, M1-2, Q1, Q2, Q1-2, T1, T2, T1-2, L).');
       return;
     }
 
@@ -710,32 +719,18 @@ export function ScheduleBoard({
       ...legendEditor.item,
       code: cleanCode,
       label: legendEditor.item.label.trim() || `Kode ${cleanCode}`,
-      shortDesc: legendEditor.item.shortDesc.trim(),
       bgColor: normalizedBg,
       textColor: normalizedText,
       excelFillHex: normalizedBg.replace('#', ''),
       excelFontHex: normalizedText.replace('#', ''),
     };
 
-    const nextList = [...shiftLegend];
-    if (legendEditor.index !== null && nextList[legendEditor.index]) {
-      nextList[legendEditor.index] = updatedItem;
-    } else {
-      const existingIdx = nextList.findIndex((x) => x.code.toUpperCase() === cleanCode);
-      if (existingIdx >= 0) nextList[existingIdx] = updatedItem;
-      else nextList.push(updatedItem);
-    }
+    const nextList = shiftLegend.map((item) =>
+      item.code.toUpperCase() === cleanCode ? updatedItem : item
+    );
 
     setLegendEditor(null);
-    await persistShiftLegend(nextList, `Warna & kode ${cleanCode} disimpan`);
-  };
-
-  const handleDeleteLegendItem = async (idx: number) => {
-    if (!editUnlocked || shiftLegend.length <= 1) return;
-    const target = shiftLegend[idx];
-    const nextList = shiftLegend.filter((_, i) => i !== idx);
-    setLegendEditor(null);
-    await persistShiftLegend(nextList, `Kode ${target?.code || ''} dihapus dari legenda`);
+    await persistShiftLegend(nextList, `Warna & label ${cleanCode} disimpan`);
   };
 
   const persistSchedule = useCallback(
@@ -940,6 +935,21 @@ export function ScheduleBoard({
     const code = rawCode.trim().toUpperCase();
     setErrorMsg(null);
 
+    if (code) {
+      if (!isAllowedShiftCode(code, 'freelance')) {
+        setErrorMsg(
+          `Kode "${code}" tidak valid. Gunakan kode baku: M1, M2, M1-2, Q1, Q2, Q1-2, T1, T2, T1-2, atau L (khusus Freelance).`
+        );
+        return;
+      }
+      if (code === 'L' && targets.some((t) => t.section === 'magang')) {
+        setErrorMsg(
+          'Kode L (Libur) hanya tersedia untuk tabel Freelance. Untuk anggota Magang, silakan kosongkan sel.'
+        );
+        return;
+      }
+    }
+
     const clearUpdatesMagang = new Map<string, Set<string>>();
     const clearUpdatesFreelance = new Map<string, Set<string>>();
     let transferNotice: string | null = null;
@@ -1071,7 +1081,6 @@ export function ScheduleBoard({
 
     setPickerTargets([]);
     setSelectedCells({});
-    setCustomCode('');
 
     const notice =
       transferNotice ||
@@ -1545,7 +1554,7 @@ export function ScheduleBoard({
         ? [
             {
               key: 'sum-m2',
-              label: 'Jumlah M2 (Piket Marketer) per hari',
+              label: 'Jumlah Marketer (M1/M2/M1-2) per hari',
               textColor: 'text-purple-700 dark:text-purple-300',
               codes: new Set(['M1', 'M2', 'M1-2']),
               sourceRows: data.magangRows,
@@ -1553,15 +1562,15 @@ export function ScheduleBoard({
             },
             {
               key: 'sum-q2',
-              label: 'Jumlah Q2 (Piket Qontak) per hari',
+              label: 'Jumlah Qontak (Q1/Q2/Q1-2) per hari',
               textColor: 'text-blue-800 dark:text-blue-300',
-              codes: new Set(['Q2', 'Q1-2']),
+              codes: new Set(['Q1', 'Q2', 'Q1-2']),
               sourceRows: data.magangRows,
               maxOnePerDay: true,
             },
             {
               key: 'sum-t2',
-              label: 'Jumlah T2 (Piket Ticket) per hari',
+              label: 'Jumlah Ticket (T1/T2/T1-2) per hari',
               textColor: 'text-emerald-700 dark:text-emerald-300',
               codes: new Set(['T1', 'T2', 'T1-2']),
               sourceRows: data.magangRows,
@@ -1579,7 +1588,7 @@ export function ScheduleBoard({
             },
             {
               key: 'sum-ft',
-              label: 'Jumlah Ticket (T1-2/T2) per hari',
+              label: 'Jumlah Ticket (T1/T2/T1-2) per hari',
               textColor: 'text-emerald-700 dark:text-emerald-300',
               codes: new Set(['T1', 'T2', 'T1-2']),
               sourceRows: data.freelanceRows,
@@ -1692,21 +1701,24 @@ export function ScheduleBoard({
                   <>
                     <th
                       rowSpan={3}
+                      title="Total tugas Marketer (M1, M2, M1-2)"
                       className="border border-slate-200 dark:border-slate-700 px-2 py-1 min-w-[44px] text-center font-bold bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-200"
                     >
-                      M2
+                      M
                     </th>
                     <th
                       rowSpan={3}
+                      title="Total tugas Qontak (Q1, Q2, Q1-2)"
                       className="border border-slate-200 dark:border-slate-700 px-2 py-1 min-w-[44px] text-center font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200"
                     >
-                      Q2
+                      Q
                     </th>
                     <th
                       rowSpan={3}
+                      title="Total tugas Ticket (T1, T2, T1-2)"
                       className="border border-slate-200 dark:border-slate-700 px-2 py-1 min-w-[44px] text-center font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200"
                     >
-                      T2
+                      T
                     </th>
                     <th
                       rowSpan={3}
@@ -2085,7 +2097,6 @@ export function ScheduleBoard({
                               setSelectionAnchor({ section, rowIdx: idx, colIdx });
                               setSelectedCells({});
                               setPickerTargets([targetObj]);
-                              setCustomCode(code);
                             }}
                             title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'}${isDuplicate ? ' • DUPLIKAT di tanggal ini (maks 1 orang/tugas/hari)' : ''} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
                             style={
@@ -2498,7 +2509,6 @@ export function ScheduleBoard({
                             currentCode: code,
                           },
                         ]);
-                        setCustomCode(code);
                       }}
                       style={
                         meta
@@ -3054,7 +3064,7 @@ export function ScheduleBoard({
         <div className="space-y-5">
           {viewMode === 'weekly' && renderWeeklyBar()}
           {(sectionFilter === 'all' || sectionFilter === 'magang') &&
-            renderMatrixTable('magang', 'D. PIKET SORE ANAK MAGANG', filteredMagang)}
+            renderMatrixTable('magang', 'D. PIKET ANAK MAGANG', filteredMagang)}
 
           {(sectionFilter === 'all' || sectionFilter === 'freelance') &&
             renderMatrixTable('freelance', 'E. FREELANCE', filteredFreelance)}
@@ -3097,37 +3107,26 @@ export function ScheduleBoard({
 
             {editUnlocked && (
               <div className={`${showMobileLegend ? 'flex' : 'hidden sm:flex'} items-center gap-2`}>
-              <button
-                type="button"
-                onClick={() => persistShiftLegend(SHIFT_OPTIONS, 'Warna legenda direset ke bawaan')}
-                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
-              >
-                Reset Warna
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setLegendEditor({
-                    index: null,
-                    item: {
-                      code: '',
-                      label: '',
-                      shortDesc: '',
-                      bgColor: '#2563EB',
-                      textColor: '#FFFFFF',
-                      excelFillHex: '2563EB',
-                      excelFontHex: 'FFFFFF',
-                      category: 'other',
-                    },
-                  })
-                }
-                className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1 rounded-lg transition inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Tambah Kode</span>
-              </button>
-            </div>
-          )}
+                <Link
+                  href="/pengaturan"
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition"
+                >
+                  Atur Jam Shift →
+                </Link>
+                <button
+                  type="button"
+                  onClick={() =>
+                    persistShiftLegend(
+                      parseShiftLegendSetting(SHIFT_OPTIONS, shiftTimesRef.current),
+                      'Warna legenda direset ke bawaan'
+                    )
+                  }
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  Reset Warna
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -3383,7 +3382,12 @@ export function ScheduleBoard({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            {shiftLegend.slice(0, 5).map((opt) => (
+            {shiftLegend
+              .filter(
+                (opt) => opt.code !== 'L' || !selectedList.some((t) => t.section === 'magang')
+              )
+              .slice(0, 5)
+              .map((opt) => (
               <button
                 key={opt.code}
                 type="button"
@@ -3397,7 +3401,6 @@ export function ScheduleBoard({
             <button
               type="button"
               onClick={() => {
-                setCustomCode('');
                 setPickerTargets(selectedList);
               }}
               className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition cursor-pointer"
@@ -3494,7 +3497,11 @@ export function ScheduleBoard({
                       }
                     }
                   }
-                  return shiftLegend.map((opt) => {
+                  const allowOffCode = pickerTargets.every((t) => t.section === 'freelance');
+                  const availableCodes = shiftLegend.filter(
+                    (opt) => opt.code !== 'L' || allowOffCode
+                  );
+                  return availableCodes.map((opt) => {
                     const isCurrent =
                       singleTarget !== null && singleTarget.currentCode === opt.code;
                     const conflictingEntry = dayEntries.find((e) =>
@@ -3540,28 +3547,17 @@ export function ScheduleBoard({
                 })()}
               </div>
 
-              {/* Input Kode Custom + Hapus Sel */}
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
-                <input
-                  type="text"
-                  value={customCode}
-                  onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-                  placeholder="Kode custom (misal: OB, FO, N)..."
-                  maxLength={12}
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => applyCodeToTargets(pickerTargets, customCode)}
-                  disabled={!customCode.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-                >
-                  Pakai
-                </button>
+              {/* Hapus / Kosongkan Sel */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">
+                  {pickerTargets.every((t) => t.section === 'freelance')
+                    ? 'Kode baku: Q, M, T (1, 2, 1-2) & L (Libur)'
+                    : 'Kode baku Magang: Q, M, T (1, 2, 1-2)'}
+                </span>
                 <button
                   type="button"
                   onClick={() => applyCodeToTargets(pickerTargets, '')}
-                  className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-bold transition cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-bold transition cursor-pointer"
                 >
                   Kosongkan
                 </button>
@@ -3714,39 +3710,33 @@ export function ScheduleBoard({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Kode Shift
+                    Kode Shift (Terkunci)
                   </label>
                   <input
                     type="text"
-                    required
-                    maxLength={12}
+                    readOnly
+                    disabled
                     value={legendEditor.item.code}
-                    onChange={(e) =>
-                      setLegendEditor((prev) =>
-                        prev
-                          ? { ...prev, item: { ...prev.item, code: e.target.value.toUpperCase() } }
-                          : null
-                      )
-                    }
-                    placeholder="Contoh: M2, OB"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 text-xs font-bold uppercase text-slate-500 dark:text-slate-400 cursor-not-allowed"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Jam / Catatan
+                    Jam Shift (Otomatis)
                   </label>
                   <input
                     type="text"
-                    value={legendEditor.item.shortDesc}
-                    onChange={(e) =>
-                      setLegendEditor((prev) =>
-                        prev ? { ...prev, item: { ...prev.item, shortDesc: e.target.value } } : null
-                      )
-                    }
-                    placeholder="14:00 - 22:00"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    readOnly
+                    disabled
+                    value={legendEditor.item.shortDesc || 'Otomatis dari Pengaturan'}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 text-xs text-slate-500 dark:text-slate-400 cursor-not-allowed"
                   />
+                  <Link
+                    href="/pengaturan"
+                    className="inline-block mt-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Ubah jam di Pengaturan →
+                  </Link>
                 </div>
               </div>
 
@@ -3883,34 +3873,20 @@ export function ScheduleBoard({
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900/70">
-              {legendEditor.index !== null && shiftLegend.length > 1 ? (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteLegendItem(legendEditor.index!)}
-                  className="px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Hapus</span>
-                </button>
-              ) : (
-                <div />
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLegendEditor(null)}
-                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  Simpan Warna
-                </button>
-              </div>
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/70 dark:bg-slate-900/70">
+              <button
+                type="button"
+                onClick={() => setLegendEditor(null)}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Simpan Warna
+              </button>
             </div>
           </form>
         </div>

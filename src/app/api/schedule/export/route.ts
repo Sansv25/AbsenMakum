@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
+import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import {
+  SHIFT_LEGEND_SETTING_KEY,
+  SHIFT_TIMES_SETTING_KEY,
   buildScheduleColumns,
   formatMonthTitleID,
+  getShiftCategory,
   getShiftMeta,
   parseShiftLegendSetting,
   type MonthlyScheduleData,
@@ -77,7 +81,7 @@ function addSectionTable(
   const summaryStart = dateStartCol + cols.length;
   const summaryTitles =
     mode === 'magang'
-      ? ['M2', 'Q2', 'T2', 'Total']
+      ? ['M', 'Q', 'T', 'Total']
       : ['Total Hari', 'Akhir Pekan / Libur', 'Hari Kerja'];
 
   summaryTitles.forEach((title, idx) => {
@@ -139,9 +143,10 @@ function addSectionTable(
       }
 
       if (col.dateStr.startsWith(`${yearMonth}-`) && code) {
-        if (code === 'M2') m2Count++;
-        if (code === 'Q2') q2Count++;
-        if (code === 'T2') t2Count++;
+        const cat = getShiftCategory(code, shiftLegend);
+        if (cat === 'marketer') m2Count++;
+        if (cat === 'qontak') q2Count++;
+        if (cat === 'ticket') t2Count++;
         if (code !== 'L') {
           totalWorkDays++;
           if (col.isRedDate) weekendOrRedDays++;
@@ -170,16 +175,16 @@ function addSectionTable(
     mode === 'magang'
       ? [
           {
-            label: 'Jumlah M2 (Piket Marketer) per hari',
-            match: (code: string) => code === 'M2',
+            label: 'Jumlah Marketer (M1/M2/M1-2) per hari',
+            match: (code: string) => code === 'M1' || code === 'M2' || code === 'M1-2',
           },
           {
-            label: 'Jumlah Q2 (Piket Qontak) per hari',
-            match: (code: string) => code === 'Q2',
+            label: 'Jumlah Qontak (Q1/Q2/Q1-2) per hari',
+            match: (code: string) => code === 'Q1' || code === 'Q2' || code === 'Q1-2',
           },
           {
-            label: 'Jumlah T2 (Piket Ticket) per hari',
-            match: (code: string) => code === 'T2',
+            label: 'Jumlah Ticket (T1/T2/T1-2) per hari',
+            match: (code: string) => code === 'T1' || code === 'T2' || code === 'T1-2',
           },
         ]
       : [
@@ -188,7 +193,7 @@ function addSectionTable(
             match: (code: string) => code === 'Q1' || code === 'Q2' || code === 'Q1-2',
           },
           {
-            label: 'Jumlah Ticket (T1-2/T2) per hari',
+            label: 'Jumlah Ticket (T1/T2/T1-2) per hari',
             match: (code: string) => code === 'T1' || code === 'T2' || code === 'T1-2',
           },
         ];
@@ -232,7 +237,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Format bulan tidak valid.' }, { status: 400 });
     }
 
-    const customLegend = body.shiftLegend ? parseShiftLegendSetting(body.shiftLegend) : undefined;
+    const supabase = await createClient();
+    const { data: settingsRows } = await supabase
+      .from('ticketing_settings')
+      .select('key, value')
+      .in('key', [SHIFT_LEGEND_SETTING_KEY, SHIFT_TIMES_SETTING_KEY]);
+
+    const timesVal = settingsRows?.find((r) => r.key === SHIFT_TIMES_SETTING_KEY)?.value;
+    const legendVal = settingsRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY)?.value;
+    const customLegend = parseShiftLegendSetting(body.shiftLegend ?? legendVal, timesVal);
     const cols = buildScheduleColumns(body.month, body.redDates || [], false);
 
     const wb = new ExcelJS.Workbook();
@@ -261,7 +274,7 @@ export async function POST(request: NextRequest) {
     let nextRow = addSectionTable(
       ws,
       3,
-      'D. PIKET SORE ANAK MAGANG — M2 = Piket Marketer, Q2 = Piket Qontak',
+      'D. PIKET ANAK MAGANG — Marketer (M1/M2/M1-2), Qontak (Q1/Q2/Q1-2), Ticket (T1/T2/T1-2)',
       cols,
       body.magangRows || [],
       body.month,
@@ -274,7 +287,7 @@ export async function POST(request: NextRequest) {
     addSectionTable(
       ws,
       nextRow,
-      'E. FREELANCE — Marketer (M1-2), Qontak (Q1 / Q2 / Q1-2), Ticket (T1-2 / T2)',
+      'E. FREELANCE — Marketer (M1/M2/M1-2), Qontak (Q1/Q2/Q1-2), Ticket (T1/T2/T1-2), L (Libur)',
       cols,
       body.freelanceRows || [],
       body.month,

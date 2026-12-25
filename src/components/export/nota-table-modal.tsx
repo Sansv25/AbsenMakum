@@ -23,6 +23,7 @@ import {
   type NotaPdfConfig,
 } from '@/lib/pdf';
 import { jobLabel, shiftNumber } from '@/lib/shifts';
+import { HOLIDAY_INCENTIVE_RATE, WEEKDAY_INCENTIVE_RATE } from '@/lib/riwayat-incentive';
 import { showAlert } from '@/lib/swal';
 
 interface NotaTableModalProps {
@@ -56,6 +57,14 @@ function createRowId(): string {
   return `row_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function isItemHolidayOrWeekend(item: PdfAttendanceItem): boolean {
+  if (item.is_holiday) return true;
+  const [y, m, d] = (item.work_date || '').split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
 function buildInitialTables(attendances: PdfAttendanceItem[]): {
   magangRows: NotaTableRow[];
   freelanceRows: NotaTableRow[];
@@ -68,7 +77,9 @@ function buildInitialTables(attendances: PdfAttendanceItem[]): {
     isFreelance: boolean;
     walletNumber: string;
     walletProvider: string;
-    jobs: Map<string, Set<number>>;
+    jobs: Map<string, { shifts: Set<number>; count: number }>;
+    seenSlots: Set<string>;
+    totalNominal: number;
   }
 
   const groups = new Map<string, OfficerGroup>();
@@ -87,6 +98,8 @@ function buildInitialTables(attendances: PdfAttendanceItem[]): {
         walletNumber: item.author_wallet_number?.trim() || '',
         walletProvider: item.author_wallet_provider?.trim() || '',
         jobs: new Map(),
+        seenSlots: new Set(),
+        totalNominal: 0,
       });
     }
 
@@ -103,10 +116,20 @@ function buildInitialTables(attendances: PdfAttendanceItem[]): {
 
     const jLabel = item.job_type ? jobLabel(item.job_type) : 'Operasional';
     const sNum = shiftNumber(item.shift_type);
-    if (!g.jobs.has(jLabel)) {
-      g.jobs.set(jLabel, new Set());
+    const slotKey = `${item.work_date}::${item.shift_type}::${item.job_type || 'operasional'}`;
+    if (!g.seenSlots.has(slotKey)) {
+      g.seenSlots.add(slotKey);
+      g.totalNominal += isItemHolidayOrWeekend(item)
+        ? HOLIDAY_INCENTIVE_RATE
+        : WEEKDAY_INCENTIVE_RATE;
+
+      if (!g.jobs.has(jLabel)) {
+        g.jobs.set(jLabel, { shifts: new Set(), count: 0 });
+      }
+      const jInfo = g.jobs.get(jLabel)!;
+      jInfo.shifts.add(sNum);
+      jInfo.count += 1;
     }
-    g.jobs.get(jLabel)!.add(sNum);
   }
 
   const magangRows: NotaTableRow[] = [];
@@ -114,13 +137,13 @@ function buildInitialTables(attendances: PdfAttendanceItem[]): {
 
   for (const g of groups.values()) {
     const activityParts: string[] = [];
-    for (const [jName, shiftSet] of g.jobs.entries()) {
-      const nums = Array.from(shiftSet).sort((a, b) => a - b);
-      if (nums.length === 2 && nums[0] === 1 && nums[1] === 2) {
-        activityParts.push(`${jName} Shift 1 dan 2`);
-      } else {
-        activityParts.push(`${jName} Shift ${nums.join(', ')}`);
-      }
+    for (const [jName, info] of g.jobs.entries()) {
+      const nums = Array.from(info.shifts).sort((a, b) => a - b);
+      const shiftText =
+        nums.length === 2 && nums[0] === 1 && nums[1] === 2
+          ? 'Shift 1 dan 2'
+          : `Shift ${nums.join(', ')}`;
+      activityParts.push(info.count > 1 ? `${jName} ${shiftText} (${info.count}x)` : `${jName} ${shiftText}`);
     }
 
     const row: NotaTableRow = {
@@ -130,12 +153,12 @@ function buildInitialTables(attendances: PdfAttendanceItem[]): {
       no: '',
       tglProses: defaultDate,
       namaPenerima: g.name,
-      kegiatan: activityParts.join(' dan ') || 'Piket Operasional',
+      kegiatan: activityParts.join(', ') || 'Piket Operasional',
       noRek: g.walletNumber,
       namaBank: g.walletProvider,
       buktiTf: '',
       buktiTfImageUrl: null,
-      nominal: 0,
+      nominal: g.totalNominal,
     };
 
     if (g.isFreelance) {

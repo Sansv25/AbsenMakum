@@ -1,4 +1,11 @@
 import { getRequiredShifts } from './shifts';
+import {
+  ALLOWED_FREELANCE_SHIFT_CODES,
+  ALLOWED_MAGANG_SHIFT_CODES,
+  isAllowedShiftCode,
+  parseShiftLegendSetting,
+} from './schedule/types';
+import { buildIncentiveRecapText } from './riwayat-incentive';
 
 function assertEqual(actual: unknown, expected: unknown, testName: string) {
   const actualStr = JSON.stringify(actual);
@@ -31,4 +38,72 @@ assertEqual(getRequiredShifts(sunday, new Set()), ['pagi', 'malam'], 'Minggu');
 const holidaysWithWed = new Set([wednesday]);
 assertEqual(getRequiredShifts(wednesday, holidaysWithWed), ['pagi', 'malam'], 'Rabu tanggal merah');
 
-console.log('Semua uji shift logic sukses!');
+// Test 5: Validasi kode shift baku Magang vs Freelance
+assertEqual(ALLOWED_MAGANG_SHIFT_CODES.length, 9, 'Jumlah kode baku Magang (Q/M/T x 1,2,1-2)');
+assertEqual(ALLOWED_FREELANCE_SHIFT_CODES.length, 10, 'Jumlah kode baku Freelance (+ L)');
+assertEqual(isAllowedShiftCode('L', 'magang'), false, 'Kode L dilarang untuk Magang');
+assertEqual(isAllowedShiftCode('L', 'freelance'), true, 'Kode L diizinkan untuk Freelance');
+assertEqual(isAllowedShiftCode('CUSTOM1', 'freelance'), false, 'Kode custom liar ditolak');
+assertEqual(isAllowedShiftCode('Q1-2', 'magang'), true, 'Kode Q1-2 diizinkan untuk Magang');
+
+// Test 6: Sinkronisasi jam legenda dari Pengaturan Jam Shift & pembersihan kode liar
+const syncedLegend = parseShiftLegendSetting(
+  [
+    { code: 'OB', label: 'Liar', bgColor: '#000000', textColor: '#FFFFFF' },
+    { code: 'M2', label: 'Marketer Sore Custom', bgColor: '#112233', textColor: '#FFFFFF' },
+  ],
+  { pagi: { start: '09:00', end: '16:30' }, malam: { start: '17:30', end: '21:30' } }
+);
+assertEqual(syncedLegend.length, 10, 'Legenda selalu hanya memuat 10 kode baku');
+assertEqual(syncedLegend.find((x) => x.code === 'M1')?.shortDesc, '09:00 - 16:30', 'Jam M1 ikut shift pagi');
+assertEqual(syncedLegend.find((x) => x.code === 'M2')?.shortDesc, '17:30 - 21:30', 'Jam M2 ikut shift malam');
+assertEqual(syncedLegend.find((x) => x.code === 'M2')?.label, 'Marketer Sore Custom', 'Label custom kode baku tetap terjaga');
+assertEqual(syncedLegend.find((x) => x.code === 'T1-2')?.shortDesc, '09:00 - 21:30', 'Jam T1-2 gabung pagi-malam');
+
+// Test 7: Rekap Insentif mengabaikan shift Sebagian secara default & menghitung tarif hari kerja vs libur
+const recapDefault = buildIncentiveRecapText([
+  {
+    work_date: '2026-12-23', // Rabu (Weekday: 50rb)
+    shift_type: 'malam',
+    isHoliday: false,
+    jobs: {
+      marketer: { job_type: 'marketer', status: 'lengkap', userName: 'Davi', isFreelance: false },
+      qontak: { job_type: 'qontak', status: 'sebagian', userName: 'Widi', isFreelance: false },
+      tiket: { job_type: 'tiket', status: 'lengkap', userName: 'Degus', isFreelance: true },
+    },
+  },
+  {
+    work_date: '2026-12-25', // Jumat Tanggal Merah (Holiday: 75rb)
+    shift_type: 'pagi',
+    isHoliday: true,
+    jobs: {
+      marketer: { job_type: 'marketer', status: 'lengkap', userName: 'Davi', isFreelance: false },
+      qontak: { job_type: 'qontak', status: 'kosong', userName: null, isFreelance: false },
+      tiket: { job_type: 'tiket', status: 'lengkap', userName: 'Yoga', isFreelance: true },
+    },
+  },
+]);
+assertEqual(recapDefault.magangTotal, 125000, 'Total Magang hanya shift Lengkap (50rb + 75rb)');
+assertEqual(recapDefault.freelanceTotal, 125000, 'Total Freelance (50rb + 75rb)');
+assertEqual(recapDefault.skippedPartialCount, 1, '1 shift Sebagian tidak ikut dihitung');
+
+const recapWithPartial = buildIncentiveRecapText(
+  [
+    {
+      work_date: '2026-12-23',
+      shift_type: 'malam',
+      isHoliday: false,
+      jobs: {
+        marketer: { job_type: 'marketer', status: 'lengkap', userName: 'Davi', isFreelance: false },
+        qontak: { job_type: 'qontak', status: 'sebagian', userName: 'Widi', isFreelance: false },
+        tiket: { job_type: 'tiket', status: 'kosong', userName: null, isFreelance: false },
+      },
+    },
+  ],
+  undefined,
+  undefined,
+  { includePartial: true }
+);
+assertEqual(recapWithPartial.magangTotal, 100000, 'Opsi includePartial=true menyertakan shift Sebagian');
+
+console.log('Semua uji shift, legenda & insentif sukses!');

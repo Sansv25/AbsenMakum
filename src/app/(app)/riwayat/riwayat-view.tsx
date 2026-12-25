@@ -160,6 +160,7 @@ export function RiwayatView({
   const [lightboxSlides, setLightboxSlides] = useState<{ src: string; title?: string }[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [copiedRecap, setCopiedRecap] = useState(false);
+  const [includePartialIncentive, setIncludePartialIncentive] = useState(false);
 
   // Lock body scroll when drawer is open
   useEffect(() => {
@@ -252,10 +253,14 @@ export function RiwayatView({
       : filtered.slice(startIndex, startIndex + pageSize);
   const endIndex = startIndex + paginatedItems.length;
 
+  const hasActiveFilter =
+    shiftFilter !== 'all' || statusFilter !== 'all' || searchName.trim() !== '';
+
   const incentiveRecap = buildIncentiveRecapText(
     paginatedItems,
     activeWeek?.monStr,
-    activeWeek?.sunStr
+    activeWeek?.sunStr,
+    { includePartial: includePartialIncentive }
   );
 
   async function handleCopyIncentiveRecap() {
@@ -689,8 +694,20 @@ export function RiwayatView({
               <span>Rekap Insentif Periode {incentiveRecap.periodLabel}</span>
             </h2>
             <p className="text-[11px] text-gray-500 dark:text-slate-400">
-              Hari biasa Rp 50.000/shift &bull; Sabtu/Minggu/Libur Rp 75.000/shift. Mengikuti periode &amp; filter di atas.
+              Hari biasa Rp 50.000/shift &bull; Sabtu/Minggu/Libur Rp 75.000/shift.{' '}
+              {includePartialIncentive
+                ? 'Menyertakan shift lengkap & sebagian.'
+                : 'Hanya menghitung shift Lengkap.'}
             </p>
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-gray-600 dark:text-slate-300 cursor-pointer pt-0.5 select-none">
+              <input
+                type="checkbox"
+                checked={includePartialIncentive}
+                onChange={(e) => setIncludePartialIncentive(e.target.checked)}
+                className="rounded border-gray-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Sertakan shift belum lengkap (Sebagian)</span>
+            </label>
           </div>
 
           <button
@@ -716,6 +733,18 @@ export function RiwayatView({
             )}
           </button>
         </div>
+
+        {hasActiveFilter && (
+          <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+            Filter daftar sedang aktif — rekap insentif hanya menghitung item yang tampil. Kosongkan filter di atas jika ingin merekap semua petugas.
+          </div>
+        )}
+
+        {incentiveRecap.skippedPartialCount > 0 && !includePartialIncentive && (
+          <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+            <strong>{incentiveRecap.skippedPartialCount}</strong> tugas berstatus <strong>Sebagian</strong> (foto belum lengkap) tidak ikut dihitung insentif.
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-2 text-center">
           {[

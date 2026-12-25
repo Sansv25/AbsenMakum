@@ -5,8 +5,10 @@ import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 import {
   SCHEDULE_ROSTER_SETTING_KEY,
   SHIFT_LEGEND_SETTING_KEY,
+  SHIFT_TIMES_SETTING_KEY,
   extractRosterFromSchedule,
   getScheduleSettingKey,
+  isAllowedShiftCode,
   parseShiftLegendSetting,
   type MonthlyScheduleData,
   type ScheduleMember,
@@ -24,13 +26,19 @@ import {
 
 const PIKET_WA_REMINDER_SETTING_KEY = 'piket_wa_reminder_settings';
 
-function sanitizeMemberRow(raw: ScheduleMember, month: string): ScheduleMember {
+function sanitizeMemberRow(
+  raw: ScheduleMember,
+  month: string,
+  section: 'magang' | 'freelance'
+): ScheduleMember {
   const monthPrefix = `${month}-`;
   const cleanCells: Record<string, string> = {};
   for (const [dateStr, val] of Object.entries(raw.cells || {})) {
     if (!dateStr.startsWith(monthPrefix)) continue;
     const code = String(val || '').trim().toUpperCase().slice(0, 12);
-    if (code) cleanCells[dateStr] = code;
+    if (isAllowedShiftCode(code, section)) {
+      cleanCells[dateStr] = code;
+    }
   }
   return {
     id: String(raw.id || '').trim(),
@@ -126,10 +134,10 @@ export async function POST(request: Request) {
         )
       ).sort(),
       magangRows: (Array.isArray(body.schedule.magangRows) ? body.schedule.magangRows : [])
-        .map((r) => sanitizeMemberRow(r, month))
+        .map((r) => sanitizeMemberRow(r, month, 'magang'))
         .filter((r) => r.id && r.name),
       freelanceRows: (Array.isArray(body.schedule.freelanceRows) ? body.schedule.freelanceRows : [])
-        .map((r) => sanitizeMemberRow(r, month))
+        .map((r) => sanitizeMemberRow(r, month, 'freelance'))
         .filter((r) => r.id && r.name),
       updatedAt: nowIso,
       updatedBy: actorName,
@@ -194,7 +202,13 @@ export async function POST(request: Request) {
   }
 
   if (body.action === 'save_legend') {
-    const cleaned = parseShiftLegendSetting(body.shiftLegend);
+    const { data: timesRow } = await supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', SHIFT_TIMES_SETTING_KEY)
+      .maybeSingle();
+
+    const cleaned = parseShiftLegendSetting(body.shiftLegend, timesRow?.value);
     const nowIso = new Date().toISOString();
     const { error } = await supabase.from('ticketing_settings').upsert({
       key: SHIFT_LEGEND_SETTING_KEY,

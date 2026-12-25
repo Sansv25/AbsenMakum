@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import type { MonthlyScheduleData, ScheduleMember } from '@/lib/schedule/types';
+import { isAllowedShiftCode, type MonthlyScheduleData, type ScheduleMember } from '@/lib/schedule/types';
 
 function cellToText(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
@@ -102,7 +102,9 @@ function parseSectionRows(
     const cells: Record<string, string> = {};
     for (const [colIdx, dateStr] of dateMap.entries()) {
       const code = cellToText(row.getCell(colIdx).value).toUpperCase();
-      if (code) cells[dateStr] = code;
+      if (isAllowedShiftCode(code, prefix)) {
+        cells[dateStr] = code;
+      }
     }
 
     members.push({

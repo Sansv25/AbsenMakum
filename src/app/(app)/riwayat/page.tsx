@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import { todayWITA, getMonSunWeekDatesForMonth, toYearMonth } from '@/lib/dates';
 import { getRequiredShifts, JOB_TYPES, type JobType } from '@/lib/shifts';
+import { getScheduleSettingKey } from '@/lib/schedule/types';
 import { RiwayatView, type RiwayatShiftGroup, type RiwayatJobDetail } from './riwayat-view';
 import type { Holiday, Attendance, Attachment, ShiftStatus } from '@/lib/supabase/types';
 
@@ -39,20 +40,41 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const dates = getMonSunWeekDatesForMonth(currentMonth, today);
   const newestDate = dates[0];
   const oldestDate = dates[dates.length - 1];
+  const coveredScheduleKeys = Array.from(
+    new Set(dates.map((d) => getScheduleSettingKey(d.slice(0, 7))))
+  );
 
-  // Holidays (dibatasi rentang tanggal minggu yang ditampilkan)
-  const { data: holidaysData } =
+  // Holidays (dibatasi rentang tanggal minggu yang ditampilkan) + redDates jadwal piket
+  const [{ data: holidaysData }, { data: scheduleRows }] =
     dates.length > 0
-      ? await supabase
-          .from('holidays')
-          .select('holiday_date, name')
-          .gte('holiday_date', oldestDate)
-          .lte('holiday_date', newestDate)
-      : { data: [] };
+      ? await Promise.all([
+          supabase
+            .from('holidays')
+            .select('holiday_date, name')
+            .gte('holiday_date', oldestDate)
+            .lte('holiday_date', newestDate),
+          supabase
+            .from('ticketing_settings')
+            .select('value')
+            .in('key', coveredScheduleKeys),
+        ])
+      : [{ data: [] }, { data: [] }];
 
   const holidays = (holidaysData ?? []) as Pick<Holiday, 'holiday_date' | 'name'>[];
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
   const holidayMap = new Map(holidays.map((h) => [h.holiday_date, h.name]));
+  for (const row of (scheduleRows ?? []) as Array<{ value?: { redDates?: unknown } }>) {
+    const redDates = Array.isArray(row?.value?.redDates) ? row.value.redDates : [];
+    for (const rd of redDates) {
+      const ds = String(rd || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(ds)) {
+        holidaySet.add(ds);
+        if (!holidayMap.has(ds)) {
+          holidayMap.set(ds, 'Tanggal Merah (Jadwal Piket)');
+        }
+      }
+    }
+  }
 
   // Attendances untuk seluruh minggu dalam bulan ini (termasuk overflow Senin–Sabtu bulan sebelumnya jika Minggunya di bulan ini)
   const { data: attendancesData } =
@@ -172,10 +194,27 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
           partiallyFilled = true;
         }
 
-        // Prioritaskan user_id dari pengunggah foto sebenarnya jika ada
-        const actualOfficerUserId = attList.length > 0
-          ? (attList.find((a) => a.user_id)?.user_id || att?.user_id)
-          : att?.user_id;
+        // Tentukan petugas utama: prioritaskan pemilik shift (att.user_id) jika ada foto darinya,
+        // jika tidak ada gunakan pengunggah dengan jumlah foto terbanyak
+        let actualOfficerUserId = att?.user_id || undefined;
+        if (attList.length > 0) {
+          const uploaderIds = attList
+            .map((a) => a.user_id)
+            .filter((id): id is string => Boolean(id));
+          if (uploaderIds.length > 0) {
+            if (att?.user_id && uploaderIds.includes(att.user_id)) {
+              actualOfficerUserId = att.user_id;
+            } else {
+              const counts = new Map<string, number>();
+              for (const uid of uploaderIds) {
+                counts.set(uid, (counts.get(uid) || 0) + 1);
+              }
+              actualOfficerUserId = [...uploaderIds].sort(
+                (a, b) => (counts.get(b) || 0) - (counts.get(a) || 0)
+              )[0];
+            }
+          }
+        }
 
         // Nama petugas HANYA diambil jika shift pekerjaan ini tidak kosong (sudah ada yang mengisi)
         const userName = (status !== 'kosong' && actualOfficerUserId) ? (profileMap.get(actualOfficerUserId) ?? null) : null;

@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import { isMissingWalletColumnError, readFallbackWalletsMap } from '@/lib/data/wallet-store';
+import { getScheduleSettingKey } from '@/lib/schedule/types';
 import type { ShiftType, AppRole } from '@/lib/supabase/types';
 import type { PdfAttendanceItem } from '@/lib/pdf';
 
@@ -50,16 +51,43 @@ export async function fetchExportData(
   }
 
   const attendanceIds = attendances.map((a) => a.id);
+  const coveredScheduleKeys = Array.from(
+    new Set(attendances.map((a) => getScheduleSettingKey(a.work_date.slice(0, 7))))
+  );
 
-  // Fetch attachments
-  const { data: attachments, error: attachError } = await supabase
-    .from('attachments')
-    .select('*')
-    .in('attendance_id', attendanceIds)
-    .order('sort_order', { ascending: true });
+  // Fetch attachments + holidays + redDates jadwal piket untuk penentuan tarif hari libur
+  const [{ data: attachments, error: attachError }, { data: holidaysData }, { data: scheduleRows }] =
+    await Promise.all([
+      supabase
+        .from('attachments')
+        .select('*')
+        .in('attendance_id', attendanceIds)
+        .order('sort_order', { ascending: true }),
+      supabase
+        .from('holidays')
+        .select('holiday_date')
+        .gte('holiday_date', startDate)
+        .lte('holiday_date', endDate),
+      coveredScheduleKeys.length > 0
+        ? supabase.from('ticketing_settings').select('value').in('key', coveredScheduleKeys)
+        : Promise.resolve({ data: [] }),
+    ]);
 
   if (attachError) {
     return { data: [], error: attachError.message };
+  }
+
+  const holidayDateSet = new Set<string>(
+    ((holidaysData ?? []) as Array<{ holiday_date: string }>).map((h) => h.holiday_date)
+  );
+  for (const row of (scheduleRows ?? []) as Array<{ value?: { redDates?: unknown } }>) {
+    const redDates = Array.isArray(row?.value?.redDates) ? row.value.redDates : [];
+    for (const rd of redDates) {
+      const ds = String(rd || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(ds)) {
+        holidayDateSet.add(ds);
+      }
+    }
   }
 
   // Pre-generate signed URLs for all attachments
@@ -187,37 +215,37 @@ export async function fetchExportData(
       if (!hasAnyPhoto) continue;
     }
 
-    // Prioritize actual attachment uploaders, then fall back to attendance.user_id
-    const uploaderUserIds = Array.from(
-      new Set(list.map((a) => a.user_id).filter((id): id is string => !!id))
-    );
-    const officerIds =
-      uploaderUserIds.length > 0
-        ? uploaderUserIds
-        : att.user_id
-          ? [att.user_id]
-          : [];
-    const officerNames = Array.from(
-      new Set(
-        officerIds
-          .map((id) => profileMap.get(id)?.name)
-          .filter((name): name is string => !!name)
-      )
-    );
-    const authorName = officerNames.length > 0 ? officerNames.join(', ') : undefined;
-    const primaryAuthorId = officerIds[0];
-    const authorRoles = Array.from(
-      new Set(
-        officerIds.flatMap((id) => profileMap.get(id)?.roles ?? [])
-      )
-    );
+    // Tentukan petugas utama secara konsisten:
+    // prioritaskan att.user_id jika ikut mengunggah foto, jika tidak gunakan pengunggah terbanyak
+    const uploaderUserIds = list.map((a) => a.user_id).filter((id): id is string => !!id);
+    let primaryAuthorId: string | undefined = att.user_id || undefined;
+    if (uploaderUserIds.length > 0) {
+      if (att.user_id && uploaderUserIds.includes(att.user_id)) {
+        primaryAuthorId = att.user_id;
+      } else {
+        const counts = new Map<string, number>();
+        for (const uid of uploaderUserIds) {
+          counts.set(uid, (counts.get(uid) || 0) + 1);
+        }
+        primaryAuthorId = [...uploaderUserIds].sort(
+          (a, b) => (counts.get(b) || 0) - (counts.get(a) || 0)
+        )[0];
+      }
+    }
 
     const primaryProfile = primaryAuthorId ? profileMap.get(primaryAuthorId) : undefined;
+    const authorName = primaryProfile?.name;
+    const authorRoles = primaryProfile?.roles ?? [];
+
+    const [wy, wm, wd] = att.work_date.split('-').map(Number);
+    const dow = new Date(Date.UTC(wy, wm - 1, wd)).getUTCDay();
+    const isHolidayOrWeekend = dow === 0 || dow === 6 || holidayDateSet.has(att.work_date);
 
     result.push({
       work_date: att.work_date,
       shift_type: att.shift_type as ShiftType,
       job_type: att.job_type,
+      is_holiday: isHolidayOrWeekend,
       note: att.note,
       author_id: primaryAuthorId,
       author_name: authorName,

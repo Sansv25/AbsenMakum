@@ -25,6 +25,7 @@ export interface IncentiveRecapResult {
   freelanceTotal: number;
   grandTotal: number;
   entryCount: number;
+  skippedPartialCount: number;
 }
 
 const MONTH_NAMES_ID = [
@@ -95,8 +96,10 @@ interface DailyOfficerBucket {
 export function buildIncentiveRecapText(
   items: IncentiveShiftGroup[],
   rangeStart?: string,
-  rangeEnd?: string
+  rangeEnd?: string,
+  options?: { includePartial?: boolean }
 ): IncentiveRecapResult {
+  const includePartial = Boolean(options?.includePartial);
   const validItems = [...items].sort((a, b) => {
     if (a.work_date !== b.work_date) return a.work_date.localeCompare(b.work_date);
     return a.shift_type === 'pagi' ? -1 : 1;
@@ -108,6 +111,7 @@ export function buildIncentiveRecapText(
 
   // Agregasi per (tanggal, petugas, pekerjaan) agar shift pagi+malam di hari sama jadi "2 shift"
   const buckets = new Map<string, DailyOfficerBucket>();
+  let skippedPartialCount = 0;
 
   for (const shiftGroup of validItems) {
     const off = isOffDay(shiftGroup.work_date, shiftGroup.isHoliday);
@@ -116,6 +120,10 @@ export function buildIncentiveRecapText(
     for (const jt of JOB_TYPES) {
       const job = shiftGroup.jobs[jt];
       if (!job || job.status === 'kosong' || !job.userName) continue;
+      if (!includePartial && job.status !== 'lengkap') {
+        skippedPartialCount += 1;
+        continue;
+      }
 
       const cleanName = job.userName.trim();
       const key = `${shiftGroup.work_date}::${job.isFreelance ? 'F' : 'M'}::${cleanName.toLowerCase()}::${jt}`;
@@ -279,5 +287,6 @@ export function buildIncentiveRecapText(
     freelanceTotal,
     grandTotal: magangTotal + freelanceTotal,
     entryCount: allBuckets.length,
+    skippedPartialCount,
   };
 }

@@ -39,6 +39,43 @@ export interface ShiftCodeMeta {
 
 export const SHIFT_LEGEND_SETTING_KEY = 'piket_schedule_shift_legend';
 export const SCHEDULE_ROSTER_SETTING_KEY = 'piket_schedule_roster';
+export const SHIFT_TIMES_SETTING_KEY = 'piket_shift_times';
+
+export interface ScheduleShiftTimes {
+  pagi: { start: string; end: string };
+  malam: { start: string; end: string };
+}
+
+export const ALLOWED_MAGANG_SHIFT_CODES = [
+  'M1',
+  'M2',
+  'M1-2',
+  'Q1',
+  'Q2',
+  'Q1-2',
+  'T1',
+  'T2',
+  'T1-2',
+] as const;
+
+export const ALLOWED_FREELANCE_SHIFT_CODES = [
+  ...ALLOWED_MAGANG_SHIFT_CODES,
+  'L',
+] as const;
+
+const ALLOWED_MAGANG_SET = new Set<string>(ALLOWED_MAGANG_SHIFT_CODES);
+const ALLOWED_FREELANCE_SET = new Set<string>(ALLOWED_FREELANCE_SHIFT_CODES);
+
+export function isAllowedShiftCode(
+  rawCode?: string | null,
+  section: 'magang' | 'freelance' = 'freelance'
+): boolean {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return false;
+  return section === 'magang'
+    ? ALLOWED_MAGANG_SET.has(code)
+    : ALLOWED_FREELANCE_SET.has(code);
+}
 
 export interface ScheduleRosterMember {
   id: string;
@@ -58,22 +95,22 @@ export interface ScheduleRosterSetting {
 
 export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   {
-    code: 'M2',
-    label: 'Piket Marketer Sore',
-    shortDesc: '18:00 - 22:00',
-    bgColor: '#9333EA',
-    textColor: '#FFFFFF',
-    excelFillHex: '9333EA',
-    excelFontHex: 'FFFFFF',
-    category: 'marketer',
-  },
-  {
     code: 'M1',
     label: 'Marketer Pagi',
     shortDesc: '08:00 - 17:00',
     bgColor: '#1D4ED8',
     textColor: '#FFFFFF',
     excelFillHex: '1D4ED8',
+    excelFontHex: 'FFFFFF',
+    category: 'marketer',
+  },
+  {
+    code: 'M2',
+    label: 'Piket Marketer Sore',
+    shortDesc: '18:00 - 22:00',
+    bgColor: '#9333EA',
+    textColor: '#FFFFFF',
+    excelFillHex: '9333EA',
     excelFontHex: 'FFFFFF',
     category: 'marketer',
   },
@@ -149,7 +186,7 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   },
   {
     code: 'L',
-    label: 'Libur / Off',
+    label: 'Libur / Off (Freelance)',
     shortDesc: 'Tidak bertugas',
     bgColor: '#475569',
     textColor: '#FFFFFF',
@@ -159,6 +196,45 @@ export const SHIFT_OPTIONS: ShiftCodeMeta[] = [
   },
 ];
 
+function formatShiftHhMm(raw?: string | null, fallback = '08:00'): string {
+  const match = String(raw || '').match(/(\d{2}:\d{2})/);
+  return match ? match[1] : fallback;
+}
+
+export function parseScheduleShiftTimes(raw: unknown): ScheduleShiftTimes {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const pagiObj = obj?.pagi && typeof obj.pagi === 'object' ? (obj.pagi as Record<string, unknown>) : null;
+  const malamObj = obj?.malam && typeof obj.malam === 'object' ? (obj.malam as Record<string, unknown>) : null;
+
+  return {
+    pagi: {
+      start: formatShiftHhMm(typeof pagiObj?.start === 'string' ? pagiObj.start : null, '08:00'),
+      end: formatShiftHhMm(typeof pagiObj?.end === 'string' ? pagiObj.end : null, '17:00'),
+    },
+    malam: {
+      start: formatShiftHhMm(typeof malamObj?.start === 'string' ? malamObj.start : null, '18:00'),
+      end: formatShiftHhMm(typeof malamObj?.end === 'string' ? malamObj.end : null, '22:00'),
+    },
+  };
+}
+
+export function resolveShiftShortDesc(code: string, shiftTimes: ScheduleShiftTimes): string {
+  const upper = code.trim().toUpperCase();
+  if (upper === 'M1' || upper === 'Q1' || upper === 'T1') {
+    return `${shiftTimes.pagi.start} - ${shiftTimes.pagi.end}`;
+  }
+  if (upper === 'M2' || upper === 'Q2' || upper === 'T2') {
+    return `${shiftTimes.malam.start} - ${shiftTimes.malam.end}`;
+  }
+  if (upper === 'M1-2' || upper === 'Q1-2' || upper === 'T1-2') {
+    return `${shiftTimes.pagi.start} - ${shiftTimes.malam.end}`;
+  }
+  if (upper === 'L') {
+    return 'Tidak bertugas';
+  }
+  return '';
+}
+
 function normalizeHex(hex: unknown, fallback: string): string {
   const s = String(hex || '').trim().toUpperCase();
   if (/^#[0-9A-F]{6}$/.test(s)) return s;
@@ -166,34 +242,50 @@ function normalizeHex(hex: unknown, fallback: string): string {
   return fallback;
 }
 
-export function parseShiftLegendSetting(raw: unknown): ShiftCodeMeta[] {
-  if (!Array.isArray(raw) || raw.length === 0) return SHIFT_OPTIONS;
-  const cleaned: ShiftCodeMeta[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const code = String(obj.code || '').trim().toUpperCase().slice(0, 12);
-    if (!code || seen.has(code)) continue;
-    seen.add(code);
-    const bgColor = normalizeHex(obj.bgColor || obj.excelFillHex, '#D97706');
-    const textColor = normalizeHex(obj.textColor || obj.excelFontHex, '#FFFFFF');
-    const catRaw = String(obj.category || 'other');
-    const category = (['marketer', 'qontak', 'ticket', 'off', 'other'].includes(catRaw)
-      ? catRaw
-      : 'other') as ShiftCodeMeta['category'];
-    cleaned.push({
-      code,
-      label: String(obj.label || `Kode ${code}`).trim() || `Kode ${code}`,
-      shortDesc: String(obj.shortDesc || '').trim(),
+/**
+ * Menormalkan legenda kode shift agar selalu mengikuti 10 kode baku (Q/M/T 1,2,1-2 + L),
+ * sambil tetap mempertahankan custom label/warna per kode dan menyinkronkan jam dari Pengaturan.
+ */
+export function parseShiftLegendSetting(raw: unknown, shiftTimesRaw?: unknown): ShiftCodeMeta[] {
+  const shiftTimes = parseScheduleShiftTimes(shiftTimesRaw);
+  const customByCode = new Map<string, Record<string, unknown>>();
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const code = String(obj.code || '').trim().toUpperCase().slice(0, 12);
+      if (!code || !ALLOWED_FREELANCE_SET.has(code) || customByCode.has(code)) continue;
+      customByCode.set(code, obj);
+    }
+  }
+
+  return SHIFT_OPTIONS.map((def) => {
+    const custom = customByCode.get(def.code);
+    const bgColor = custom
+      ? normalizeHex(custom.bgColor || custom.excelFillHex, def.bgColor)
+      : def.bgColor;
+    const textColor = custom
+      ? normalizeHex(custom.textColor || custom.excelFontHex, def.textColor)
+      : def.textColor;
+    const label = custom
+      ? String(custom.label || def.label).trim() || def.label
+      : def.label;
+    const shortDesc = shiftTimesRaw
+      ? resolveShiftShortDesc(def.code, shiftTimes)
+      : (custom ? String(custom.shortDesc || '').trim() : '') || resolveShiftShortDesc(def.code, shiftTimes);
+
+    return {
+      code: def.code,
+      label,
+      shortDesc,
       bgColor,
       textColor,
       excelFillHex: bgColor.slice(1),
       excelFontHex: textColor.slice(1),
-      category,
-    });
-  }
-  return cleaned.length > 0 ? cleaned : SHIFT_OPTIONS;
+      category: def.category,
+    };
+  });
 }
 
 export function getShiftMeta(

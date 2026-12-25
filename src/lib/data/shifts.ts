@@ -1,9 +1,14 @@
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
-import { SHIFT_LEGEND_SETTING_KEY, parseShiftLegendSetting } from '@/lib/schedule/types';
+import {
+  SHIFT_LEGEND_SETTING_KEY,
+  SHIFT_TIMES_SETTING_KEY,
+  parseShiftLegendSetting,
+} from '@/lib/schedule/types';
+import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
 import type { ShiftSetting, ShiftType } from '@/lib/supabase/types';
 
-export const SHIFT_TIMES_SETTING_KEY = 'piket_shift_times';
+export { SHIFT_TIMES_SETTING_KEY };
 
 export interface GlobalShiftTimes {
   pagi: { start: string; end: string };
@@ -139,20 +144,7 @@ export async function updateShiftSetting(
   nextGlobal[shift_type] = { start: cleanStart, end: cleanEnd };
 
   const legendRaw = settingRows?.find((r) => r.key === SHIFT_LEGEND_SETTING_KEY)?.value;
-  const currentLegend = parseShiftLegendSetting(legendRaw);
-  const nextLegend = currentLegend.map((item) => {
-    const code = String(item.code || '').toUpperCase();
-    if (code === 'M1' || code === 'Q1' || code === 'T1') {
-      return { ...item, shortDesc: `${nextGlobal.pagi.start} - ${nextGlobal.pagi.end}` };
-    }
-    if (code === 'M2' || code === 'Q2' || code === 'T2') {
-      return { ...item, shortDesc: `${nextGlobal.malam.start} - ${nextGlobal.malam.end}` };
-    }
-    if (code === 'M1-2' || code === 'Q1-2' || code === 'T1-2') {
-      return { ...item, shortDesc: `${nextGlobal.pagi.start} - ${nextGlobal.malam.end}` };
-    }
-    return item;
-  });
+  const nextLegend = parseShiftLegendSetting(legendRaw, nextGlobal);
 
   await supabase.from('ticketing_settings').upsert(
     [
@@ -169,6 +161,8 @@ export async function updateShiftSetting(
     ],
     { onConflict: 'key' }
   );
+
+  await wakeBotGate({ bumpSchedule: true, reason: 'shift_times_updated' }).catch(() => {});
 
   return { success: true };
 }
