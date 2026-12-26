@@ -66,15 +66,46 @@ export const ALLOWED_FREELANCE_SHIFT_CODES = [
 const ALLOWED_MAGANG_SET = new Set<string>(ALLOWED_MAGANG_SHIFT_CODES);
 const ALLOWED_FREELANCE_SET = new Set<string>(ALLOWED_FREELANCE_SHIFT_CODES);
 
+export function splitScheduleCellCodes(rawCode?: string | null): string[] {
+  return String(rawCode || '')
+    .split('/')
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean)
+    .slice(0, 2);
+}
+
+export function formatSplitScheduleCode(codes: string[]): string {
+  const unique: string[] = [];
+  for (const raw of codes) {
+    const clean = String(raw || '').trim().toUpperCase();
+    if (!clean || unique.includes(clean)) continue;
+    unique.push(clean);
+    if (unique.length >= 2) break;
+  }
+  return unique.join('/');
+}
+
 export function isAllowedShiftCode(
   rawCode?: string | null,
   section: 'magang' | 'freelance' = 'freelance'
 ): boolean {
-  const code = String(rawCode || '').trim().toUpperCase();
-  if (!code) return false;
-  return section === 'magang'
-    ? ALLOWED_MAGANG_SET.has(code)
-    : ALLOWED_FREELANCE_SET.has(code);
+  const trimmed = String(rawCode || '').trim().toUpperCase();
+  if (!trimmed) return false;
+  const rawParts = trimmed.split('/').map((p) => p.trim());
+  if (rawParts.some((p) => !p) || rawParts.length > 2) return false;
+
+  if (rawParts.length === 1) {
+    return section === 'magang'
+      ? ALLOWED_MAGANG_SET.has(rawParts[0])
+      : ALLOWED_FREELANCE_SET.has(rawParts[0]);
+  }
+
+  const [first, second] = rawParts;
+  if (!ALLOWED_MAGANG_SET.has(first) || !ALLOWED_MAGANG_SET.has(second)) {
+    return false;
+  }
+  if (first === second) return false;
+  return !doSingleShiftsConflictOnSameDay(first, second);
 }
 
 export interface ScheduleRosterMember {
@@ -288,12 +319,10 @@ export function parseShiftLegendSetting(raw: unknown, shiftTimesRaw?: unknown): 
   });
 }
 
-export function getShiftMeta(
-  rawCode?: string | null,
+function getSingleShiftMeta(
+  code: string,
   customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
-): ShiftCodeMeta | null {
-  const code = String(rawCode || '').trim().toUpperCase();
-  if (!code) return null;
+): ShiftCodeMeta {
   const known =
     customLegend.find((opt) => opt.code.toUpperCase() === code) ||
     SHIFT_OPTIONS.find((opt) => opt.code.toUpperCase() === code);
@@ -307,6 +336,37 @@ export function getShiftMeta(
     excelFillHex: 'D97706',
     excelFontHex: 'FFFFFF',
     category: 'other',
+  };
+}
+
+export function getSplitShiftMetas(
+  rawCode?: string | null,
+  customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
+): ShiftCodeMeta[] {
+  return splitScheduleCellCodes(rawCode).map((code) =>
+    getSingleShiftMeta(code, customLegend)
+  );
+}
+
+export function getShiftMeta(
+  rawCode?: string | null,
+  customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
+): ShiftCodeMeta | null {
+  const parts = splitScheduleCellCodes(rawCode);
+  if (parts.length === 0) return null;
+  if (parts.length === 1) {
+    return getSingleShiftMeta(parts[0], customLegend);
+  }
+  const metas = parts.map((p) => getSingleShiftMeta(p, customLegend));
+  return {
+    code: `${metas[0].code}/${metas[1].code}`,
+    label: `${metas[0].label} + ${metas[1].label}`,
+    shortDesc: [metas[0].shortDesc, metas[1].shortDesc].filter(Boolean).join(' • '),
+    bgColor: metas[0].bgColor,
+    textColor: metas[0].textColor,
+    excelFillHex: metas[0].excelFillHex,
+    excelFontHex: metas[0].excelFontHex,
+    category: metas[0].category,
   };
 }
 
@@ -574,12 +634,7 @@ function getCodeShiftSlots(rawCode: string): { pagi: boolean; malam: boolean } {
   return { pagi: false, malam: true };
 }
 
-/**
- * Returns true if two shift codes overlap on the same shift slot for the same job category on the same day.
- * - Different shift slots (e.g. T1 Pagi vs T2 Sore, M1 vs M2, Q1 vs Q2) do NOT conflict.
- * - Same shift slot (e.g. T1 vs T1, T2 vs T2) or Full (*1-2) vs *1/*2 DO conflict.
- */
-export function doShiftsConflictOnSameDay(
+function doSingleShiftsConflictOnSameDay(
   codeA: string,
   codeB: string,
   customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
@@ -596,4 +651,29 @@ export function doShiftsConflictOnSameDay(
   const slotsA = getCodeShiftSlots(a);
   const slotsB = getCodeShiftSlots(b);
   return (slotsA.pagi && slotsB.pagi) || (slotsA.malam && slotsB.malam);
+}
+
+/**
+ * Returns true if two shift codes (including split-cell codes like "T1/M2") overlap
+ * on the same shift slot for the same job category on the same day.
+ * - Different shift slots (e.g. T1 Pagi vs T2 Sore, M1 vs M2, Q1 vs Q2) do NOT conflict.
+ * - Same shift slot (e.g. T1 vs T1, T2 vs T2) or Full (*1-2) vs *1/*2 DO conflict.
+ */
+export function doShiftsConflictOnSameDay(
+  codeA: string,
+  codeB: string,
+  customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
+): boolean {
+  const partsA = splitScheduleCellCodes(codeA);
+  const partsB = splitScheduleCellCodes(codeB);
+  if (partsA.length === 0 || partsB.length === 0) return false;
+
+  for (const a of partsA) {
+    for (const b of partsB) {
+      if (doSingleShiftsConflictOnSameDay(a, b, customLegend)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

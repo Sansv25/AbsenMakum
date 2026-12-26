@@ -14,6 +14,7 @@ import {
   mergeScheduleWithRoster,
   parseRosterSetting,
   parseShiftLegendSetting,
+  splitScheduleCellCodes,
 } from '@/lib/schedule/types';
 import type { JobType, ShiftType } from '@/lib/supabase/types';
 
@@ -165,11 +166,10 @@ export interface ScheduleSlotAccess {
   blockReason: string | null;
 }
 
-export function mapScheduleCodeToJobAndShifts(
-  rawCode: string,
+function mapSingleScheduleCode(
+  code: string,
   legend: ShiftCodeMeta[]
-): { jobType: JobType; shifts: ShiftType[]; meta: ShiftCodeMeta | null } | null {
-  const code = String(rawCode || '').trim().toUpperCase();
+): { code: string; jobType: JobType; shifts: ShiftType[]; meta: ShiftCodeMeta | null } | null {
   if (!code || code === 'L') return null;
 
   const meta = getShiftMeta(code, legend);
@@ -196,7 +196,29 @@ export function mapScheduleCodeToJobAndShifts(
     shifts = ['malam'];
   }
 
-  return { jobType, shifts, meta };
+  return { code, jobType, shifts, meta };
+}
+
+export function mapScheduleCodeToAssignments(
+  rawCode: string,
+  legend: ShiftCodeMeta[]
+): Array<{ code: string; jobType: JobType; shifts: ShiftType[]; meta: ShiftCodeMeta | null }> {
+  const parts = splitScheduleCellCodes(rawCode);
+  const out: Array<{ code: string; jobType: JobType; shifts: ShiftType[]; meta: ShiftCodeMeta | null }> = [];
+  for (const part of parts) {
+    const mapped = mapSingleScheduleCode(part, legend);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+export function mapScheduleCodeToJobAndShifts(
+  rawCode: string,
+  legend: ShiftCodeMeta[]
+): { jobType: JobType; shifts: ShiftType[]; meta: ShiftCodeMeta | null } | null {
+  const first = mapScheduleCodeToAssignments(rawCode, legend)[0];
+  if (!first) return null;
+  return { jobType: first.jobType, shifts: first.shifts, meta: first.meta };
 }
 
 function normalizeCustomPhonesMap(raw: unknown): Record<string, string> {
@@ -471,10 +493,13 @@ export async function getScheduleAccessForSlots(
             .toUpperCase();
           if (!code || code === 'L') continue;
 
-          const mapped = mapScheduleCodeToJobAndShifts(code, legend);
-          if (!mapped) continue;
-          if (mapped.jobType !== slot.jobType) continue;
-          if (!mapped.shifts.includes(slot.shiftType)) continue;
+          const assignments = mapScheduleCodeToAssignments(code, legend);
+          if (assignments.length === 0) continue;
+
+          const matchedAssignments = assignments.filter(
+            (m) => m.jobType === slot.jobType && m.shifts.includes(slot.shiftType)
+          );
+          if (matchedAssignments.length === 0) continue;
 
           const match = matchScheduleMemberToProfile(member, profiles, customPhones);
           const isMe = isUserMatchedToMember(member, match.matchedUserId, currentUser, customPhones);
@@ -483,8 +508,8 @@ export async function getScheduleAccessForSlots(
             section,
             memberId: member.id,
             memberName: member.name,
-            shiftCode: code,
-            shiftLabel: mapped.meta?.label || code,
+            shiftCode: matchedAssignments.map((m) => m.code).join('/'),
+            shiftLabel: matchedAssignments.map((m) => m.meta?.label || m.code).join(' + '),
             matchedUserId: match.matchedUserId,
             matchedProfileName: match.matchedProfileName,
             isCurrentUser: isMe,
@@ -836,15 +861,8 @@ export async function getUpcomingScheduleForUser(
       const isMe = isUserMatchedToMember(member, match.matchedUserId, currentUser, customPhones);
       if (!isMe) continue;
 
-      const mapped = mapScheduleCodeToJobAndShifts(code, legend);
-      if (!mapped) continue;
-
-      const statuses = mapped.shifts.map(
-        (sh) => attBySlot.get(`${dateStr}__${sh}__${mapped.jobType}`) ?? 'kosong'
-      );
-      let status: 'kosong' | 'sebagian' | 'lengkap' = 'kosong';
-      if (statuses.every((s) => s === 'lengkap')) status = 'lengkap';
-      else if (statuses.some((s) => s !== 'kosong')) status = 'sebagian';
+      const assignments = mapScheduleCodeToAssignments(code, legend);
+      if (assignments.length === 0) continue;
 
       const [yy, mm, dd] = dateStr.split('-').map(Number);
       const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
@@ -853,16 +871,25 @@ export async function getUpcomingScheduleForUser(
         holidayName || dow === 0 || dow === 6 || sched.redDates.includes(dateStr)
       );
 
-      items.push({
-        dateStr,
-        shiftCode: code,
-        shiftLabel: mapped.meta?.label || code,
-        jobType: mapped.jobType,
-        shifts: mapped.shifts,
-        status,
-        isHoliday,
-        holidayName,
-      });
+      for (const mapped of assignments) {
+        const statuses = mapped.shifts.map(
+          (sh) => attBySlot.get(`${dateStr}__${sh}__${mapped.jobType}`) ?? 'kosong'
+        );
+        let status: 'kosong' | 'sebagian' | 'lengkap' = 'kosong';
+        if (statuses.every((s) => s === 'lengkap')) status = 'lengkap';
+        else if (statuses.some((s) => s !== 'kosong')) status = 'sebagian';
+
+        items.push({
+          dateStr,
+          shiftCode: mapped.code,
+          shiftLabel: mapped.meta?.label || mapped.code,
+          jobType: mapped.jobType,
+          shifts: mapped.shifts,
+          status,
+          isHoliday,
+          holidayName,
+        });
+      }
     }
   }
 
@@ -976,19 +1003,21 @@ export async function getSchedulePlanVsRealization(
         if (!dateStr.startsWith(`${yearMonth}-`)) continue;
         const code = String(rawCode || '').trim().toUpperCase();
         if (!code || code === 'L') continue;
-        const mapped = mapScheduleCodeToJobAndShifts(code, legend);
-        if (!mapped) continue;
+        const assignments = mapScheduleCodeToAssignments(code, legend);
+        if (assignments.length === 0) continue;
 
-        for (const shiftType of mapped.shifts) {
-          if (dateStr > todayStr) {
-            upcomingRemaining += 1;
-            continue;
+        for (const mapped of assignments) {
+          for (const shiftType of mapped.shifts) {
+            if (dateStr > todayStr) {
+              upcomingRemaining += 1;
+              continue;
+            }
+            plannedToDate += 1;
+            const st = slotStatusMap.get(`${dateStr}__${shiftType}__${mapped.jobType}`) ?? 'kosong';
+            if (st === 'lengkap') completedFull += 1;
+            else if (st === 'sebagian') completedPartial += 1;
+            else missedToDate += 1;
           }
-          plannedToDate += 1;
-          const st = slotStatusMap.get(`${dateStr}__${shiftType}__${mapped.jobType}`) ?? 'kosong';
-          if (st === 'lengkap') completedFull += 1;
-          else if (st === 'sebagian') completedPartial += 1;
-          else missedToDate += 1;
         }
       }
 
@@ -1202,18 +1231,20 @@ export function evaluateInvalidScheduleAttendances(params: {
         if (!dateStr.startsWith(monthPrefix)) continue;
         const code = String(rawCode || '').trim().toUpperCase();
         if (!code || code === 'L') continue;
-        const mapped = mapScheduleCodeToJobAndShifts(code, legend);
-        if (!mapped) continue;
+        const assignments = mapScheduleCodeToAssignments(code, legend);
+        if (assignments.length === 0) continue;
 
-        for (const shiftType of mapped.shifts) {
-          const slotKey = buildSlotAccessKey(dateStr, shiftType, mapped.jobType);
-          if (!slotOfficersMap.has(slotKey)) slotOfficersMap.set(slotKey, []);
-          slotOfficersMap.get(slotKey)!.push({
-            member,
-            section,
-            shiftCode: code,
-            matchedUserId: match.matchedUserId,
-          });
+        for (const mapped of assignments) {
+          for (const shiftType of mapped.shifts) {
+            const slotKey = buildSlotAccessKey(dateStr, shiftType, mapped.jobType);
+            if (!slotOfficersMap.has(slotKey)) slotOfficersMap.set(slotKey, []);
+            slotOfficersMap.get(slotKey)!.push({
+              member,
+              section,
+              shiftCode: mapped.code,
+              matchedUserId: match.matchedUserId,
+            });
+          }
         }
       }
     }

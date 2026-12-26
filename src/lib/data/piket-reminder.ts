@@ -18,6 +18,7 @@ import {
   mergeScheduleWithRoster,
   parseRosterSetting,
   parseShiftLegendSetting,
+  splitScheduleCellCodes,
 } from '@/lib/schedule/types';
 import type { JobType, ShiftType } from '@/lib/supabase/types';
 
@@ -302,11 +303,10 @@ export async function savePiketWaReminderSettings(
   return { success: true, settings: normalized };
 }
 
-function mapCodeToJobAndShifts(
-  rawCode: string,
+function mapSingleCodeToJobAndShifts(
+  code: string,
   legend: ShiftCodeMeta[]
-): { jobType: JobType; jobLabelText: string; shifts: ShiftType[]; meta: ShiftCodeMeta | null } | null {
-  const code = rawCode.trim().toUpperCase();
+): { code: string; jobType: JobType; jobLabelText: string; shifts: ShiftType[]; meta: ShiftCodeMeta | null } | null {
   if (!code || code === 'L') return null;
 
   const meta = getShiftMeta(code, legend);
@@ -336,7 +336,20 @@ function mapCodeToJobAndShifts(
     shifts = ['malam'];
   }
 
-  return { jobType, jobLabelText, shifts, meta };
+  return { code, jobType, jobLabelText, shifts, meta };
+}
+
+function mapCodeToAssignments(
+  rawCode: string,
+  legend: ShiftCodeMeta[]
+): Array<{ code: string; jobType: JobType; jobLabelText: string; shifts: ShiftType[]; meta: ShiftCodeMeta | null }> {
+  const parts = splitScheduleCellCodes(rawCode);
+  const out: Array<{ code: string; jobType: JobType; jobLabelText: string; shifts: ShiftType[]; meta: ShiftCodeMeta | null }> = [];
+  for (const part of parts) {
+    const mapped = mapSingleCodeToJobAndShifts(part, legend);
+    if (mapped) out.push(mapped);
+  }
+  return out;
 }
 
 export function isUsableWaNumber(waNum: string): boolean {
@@ -603,58 +616,60 @@ export async function evaluateTodayPiketReminders(
       const cellCode = (member.cells?.[dateStr] || '').trim().toUpperCase();
       if (!cellCode || cellCode === 'L') continue;
 
-      const mapped = mapCodeToJobAndShifts(cellCode, legend);
-      if (!mapped) continue;
+      const assignments = mapCodeToAssignments(cellCode, legend);
+      if (assignments.length === 0) continue;
 
       const match = matchMemberToPhone(member, profiles, settings.customPhones);
       if (!match.waTarget) {
         unmatchedSet.add(member.name);
       }
 
-      for (const shiftType of mapped.shifts) {
-        const attState = attByShiftJob.get(`${shiftType}_${mapped.jobType}`);
-        const attendanceStatus = attState?.status ?? 'belum_absen';
-        const hasMulai = attState?.hasMulai ?? false;
-        const hasSelesai = attState?.hasSelesai ?? false;
+      for (const mapped of assignments) {
+        for (const shiftType of mapped.shifts) {
+          const attState = attByShiftJob.get(`${shiftType}_${mapped.jobType}`);
+          const attendanceStatus = attState?.status ?? 'belum_absen';
+          const hasMulai = attState?.hasMulai ?? false;
+          const hasSelesai = attState?.hasSelesai ?? false;
 
-        const reminderTimeStr =
-          shiftType === 'pagi' ? settings.pagiReminderTime : settings.malamReminderTime;
-        const targetMin = shiftType === 'pagi' ? pagiTargetMin : malamTargetMin;
-        const reminderTimeReached = minutesOfDay >= targetMin;
+          const reminderTimeStr =
+            shiftType === 'pagi' ? settings.pagiReminderTime : settings.malamReminderTime;
+          const targetMin = shiftType === 'pagi' ? pagiTargetMin : malamTargetMin;
+          const reminderTimeReached = minutesOfDay >= targetMin;
 
-        const dedupeKey = `${dateStr}_${shiftType}_${mapped.jobType}_${member.id}`;
-        const lastSentAt = settings.lastSentDates[dedupeKey] || null;
-        const alreadySentToday = Boolean(lastSentAt);
+          const dedupeKey = `${dateStr}_${shiftType}_${mapped.jobType}_${member.id}`;
+          const lastSentAt = settings.lastSentDates[dedupeKey] || null;
+          const alreadySentToday = Boolean(lastSentAt);
 
-        const defaultScheduleTime =
-          shiftType === 'pagi' ? pagiScheduleLabel : malamScheduleLabel;
+          const defaultScheduleTime =
+            shiftType === 'pagi' ? pagiScheduleLabel : malamScheduleLabel;
 
-        candidates.push({
-          key: dedupeKey,
-          memberId: member.id,
-          memberName: member.name,
-          section,
-          shiftCode: cellCode,
-          shiftLabelText: shiftType === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)',
-          scheduleTime: defaultScheduleTime,
-          shiftType,
-          jobType: mapped.jobType,
-          jobLabelText: mapped.jobLabelText,
-          attendanceStatus,
-          hasMulai,
-          hasSelesai,
-          matchedProfileId: match.matchedProfileId,
-          matchedProfileName: match.matchedProfileName,
-          rawPhone: match.rawPhone,
-          waTarget: match.waTarget,
-          reminderTimeStr,
-          reminderTimeReached,
-          alreadySentToday,
-          lastSentAt,
-          waActivated: Boolean(
-            match.waTarget && settings.waActivatedPhones[match.waTarget]
-          ),
-        });
+          candidates.push({
+            key: dedupeKey,
+            memberId: member.id,
+            memberName: member.name,
+            section,
+            shiftCode: mapped.code,
+            shiftLabelText: shiftType === 'pagi' ? 'Shift 1 (Pagi)' : 'Shift 2 (Malam)',
+            scheduleTime: defaultScheduleTime,
+            shiftType,
+            jobType: mapped.jobType,
+            jobLabelText: mapped.jobLabelText,
+            attendanceStatus,
+            hasMulai,
+            hasSelesai,
+            matchedProfileId: match.matchedProfileId,
+            matchedProfileName: match.matchedProfileName,
+            rawPhone: match.rawPhone,
+            waTarget: match.waTarget,
+            reminderTimeStr,
+            reminderTimeReached,
+            alreadySentToday,
+            lastSentAt,
+            waActivated: Boolean(
+              match.waTarget && settings.waActivatedPhones[match.waTarget]
+            ),
+          });
+        }
       }
     }
   };

@@ -64,10 +64,12 @@ import {
   getShiftCategory,
   getShiftCategoryLabel,
   getShiftMeta,
+  getSplitShiftMetas,
   isAllowedShiftCode,
   mergeScheduleWithRoster,
   parseRosterSetting,
   parseShiftLegendSetting,
+  splitScheduleCellCodes,
 } from '@/lib/schedule/types';
 import { createDefaultScheduleForMonth } from '@/lib/schedule/defaults';
 import { showConfirm } from '@/lib/swal';
@@ -168,6 +170,9 @@ export function ScheduleBoard({
 
   // Single & multi-cell selection + drag select state
   const [pickerTargets, setPickerTargets] = useState<ActiveCellTarget[]>([]);
+  const [pickerSplitMode, setPickerSplitMode] = useState(false);
+  const [splitSlots, setSplitSlots] = useState<[string, string]>(['', '']);
+  const [activeSplitSlot, setActiveSplitSlot] = useState<0 | 1>(0);
   const [selectedCells, setSelectedCells] = useState<Record<string, ActiveCellTarget>>({});
   const [selectionAnchor, setSelectionAnchor] = useState<{
     section: 'magang' | 'freelance';
@@ -930,6 +935,22 @@ export function ScheduleBoard({
 
   const selectedList = Object.values(selectedCells);
 
+  const openCellPicker = useCallback((targets: ActiveCellTarget[]) => {
+    setPickerTargets(targets);
+    const singleCode = targets.length === 1 ? targets[0].currentCode.trim().toUpperCase() : '';
+    const parts = splitScheduleCellCodes(singleCode);
+    if (parts.length >= 2) {
+      setPickerSplitMode(true);
+      setSplitSlots([parts[0], parts[1]]);
+      setActiveSplitSlot(0);
+    } else {
+      setPickerSplitMode(false);
+      const firstPrefill = parts[0] && parts[0] !== 'L' ? parts[0] : '';
+      setSplitSlots([firstPrefill, '']);
+      setActiveSplitSlot(firstPrefill ? 1 : 0);
+    }
+  }, []);
+
   const applyCodeToTargets = async (targets: ActiveCellTarget[], rawCode: string) => {
     if (!editUnlocked || targets.length === 0) return;
     const code = rawCode.trim().toUpperCase();
@@ -938,7 +959,7 @@ export function ScheduleBoard({
     if (code) {
       if (!isAllowedShiftCode(code, 'freelance')) {
         setErrorMsg(
-          `Kode "${code}" tidak valid. Gunakan kode baku: M1, M2, M1-2, Q1, Q2, Q1-2, T1, T2, T1-2, atau L (khusus Freelance).`
+          `Kode "${code}" tidak valid atau slot shift bertabrakan. Gunakan kode baku M/Q/T (1, 2, 1-2) atau L (khusus Freelance).`
         );
         return;
       }
@@ -956,7 +977,13 @@ export function ScheduleBoard({
 
     if (code && code !== 'L') {
       // 1. Tolak jika dalam satu kali pilih ada >= 2 orang pada tanggal yang sama (gabungan Magang + Freelance)
-      const jobLabel = getShiftCategoryLabel(getShiftCategory(code, shiftLegend), code);
+      const jobLabel = Array.from(
+        new Set(
+          splitScheduleCellCodes(code).map((sub) =>
+            getShiftCategoryLabel(getShiftCategory(sub, shiftLegend), sub)
+          )
+        )
+      ).join(' & ');
       const pickedPerDate = new Map<string, { dateStr: string; memberKeys: Set<string> }>();
       for (const t of targets) {
         if (!pickedPerDate.has(t.dateStr)) {
@@ -1393,17 +1420,20 @@ export function ScheduleBoard({
         if (!c || c === 'L') continue;
 
         filledSummary.push({ name: item.row.name, code: c });
-        const cat = getShiftCategory(c, shiftLegend);
-        if (cat === 'marketer') hasMarketer = true;
-        else if (cat === 'qontak') hasQontak = true;
-        else if (cat === 'ticket') hasTicket = true;
+        const subCodes = splitScheduleCellCodes(c);
+        for (const sub of subCodes) {
+          const cat = getShiftCategory(sub, shiftLegend);
+          if (cat === 'marketer') hasMarketer = true;
+          else if (cat === 'qontak') hasQontak = true;
+          else if (cat === 'ticket') hasTicket = true;
 
-        dayEntries.push({
-          key: makeCellKey(item.section, item.row.id, col.dateStr),
-          name: item.row.name,
-          code: c,
-          cat,
-        });
+          dayEntries.push({
+            key: makeCellKey(item.section, item.row.id, col.dateStr),
+            name: item.row.name,
+            code: sub,
+            cat,
+          });
+        }
       }
 
       const conflictBuckets = new Map<string, Array<{ key: string; label: string }>>();
@@ -1851,10 +1881,12 @@ export function ScheduleBoard({
                   columns.forEach((col) => {
                     const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
                     if (col.dateStr.startsWith(`${selectedMonth}-`) && code) {
-                      const cat = getShiftCategory(code, shiftLegend);
-                      if (cat === 'marketer') m2Count++;
-                      if (cat === 'qontak') q2Count++;
-                      if (cat === 'ticket') t2Count++;
+                      for (const sub of splitScheduleCellCodes(code)) {
+                        const cat = getShiftCategory(sub, shiftLegend);
+                        if (cat === 'marketer') m2Count++;
+                        if (cat === 'qontak') q2Count++;
+                        if (cat === 'ticket') t2Count++;
+                      }
                       if (code !== 'L') {
                         totalWorkDays++;
                         if (col.isRedDate) weekendOrRedDays++;
@@ -1993,6 +2025,8 @@ export function ScheduleBoard({
                       {visibleColumns.map((col) => {
                         const colIdx = columns.findIndex((c) => c.dateStr === col.dateStr);
                         const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
+                        const splitMetas = getSplitShiftMetas(code, shiftLegend);
+                        const isSplitCell = splitMetas.length >= 2;
                         const meta = getShiftMeta(code, shiftLegend);
                         const key = makeCellKey(section, member.id, col.dateStr);
                         const isMultiSelected = Boolean(selectedCells[key]);
@@ -2096,11 +2130,15 @@ export function ScheduleBoard({
                               // Klik normal -> ingat titik anchor untuk Shift+Klik berikutnya & buka picker 1 kotak
                               setSelectionAnchor({ section, rowIdx: idx, colIdx });
                               setSelectedCells({});
-                              setPickerTargets([targetObj]);
+                              openCellPicker([targetObj]);
                             }}
                             title={`${member.name} • ${col.dateStr}${meta ? ` • ${meta.code} (${meta.label})` : ' • Kosong'}${isDuplicate ? ' • BENTROK di shift yang sama pada tanggal ini' : ''} (Klik = pilih, Shift+Klik / Drag = pilih banyak)`}
                             style={
-                              meta
+                              isSplitCell
+                                ? {
+                                    backgroundImage: `linear-gradient(to bottom right, ${splitMetas[0].bgColor} 48.5%, rgba(255,255,255,0.72) 49.3%, rgba(255,255,255,0.72) 50.7%, ${splitMetas[1].bgColor} 51.5%)`,
+                                  }
+                                : meta
                                 ? { backgroundColor: meta.bgColor, color: meta.textColor }
                                 : undefined
                             }
@@ -2130,7 +2168,22 @@ export function ScheduleBoard({
                                 : ''
                             }`}
                           >
-                            {meta ? (
+                            {isSplitCell ? (
+                              <span className="relative block w-full min-h-[32px] sm:min-h-[28px] overflow-hidden select-none">
+                                <span
+                                  style={{ color: splitMetas[0].textColor }}
+                                  className="absolute top-[2px] left-[3px] font-extrabold text-[8px] sm:text-[8.5px] leading-none tracking-tight"
+                                >
+                                  {splitMetas[0].code}
+                                </span>
+                                <span
+                                  style={{ color: splitMetas[1].textColor }}
+                                  className="absolute bottom-[2px] right-[3px] font-extrabold text-[8px] sm:text-[8.5px] leading-none tracking-tight"
+                                >
+                                  {splitMetas[1].code}
+                                </span>
+                              </span>
+                            ) : meta ? (
                               <span className="inline-flex items-center justify-center w-full min-h-[32px] sm:min-h-[26px] px-1 font-extrabold text-[10px] whitespace-nowrap tracking-tight">
                                 {meta.code}
                               </span>
@@ -2244,9 +2297,11 @@ export function ScheduleBoard({
                     {isMobileViewport ? cfg.label.replace(' per hari', '') : cfg.label}
                   </td>
                   {visibleColumns.map((col) => {
-                    const matchedCodes = cfg.sourceRows
-                      .map((r) => (r.cells[col.dateStr] || '').trim().toUpperCase())
-                      .filter((c) => cfg.codes.has(c));
+                    const matchedCodes = cfg.sourceRows.flatMap((r) =>
+                      splitScheduleCellCodes(r.cells[col.dateStr]).filter((sub) =>
+                        cfg.codes.has(sub)
+                      )
+                    );
                     const count = matchedCodes.length;
                     let hasShiftClash = false;
                     if (cfg.maxOnePerDay && count > 1) {
@@ -2438,6 +2493,8 @@ export function ScheduleBoard({
           ) : (
             rows.map((member, idx) => {
               const code = (member.cells[activeDateStr] || '').trim().toUpperCase();
+              const splitMetas = getSplitShiftMetas(code, shiftLegend);
+              const isSplitCell = splitMetas.length >= 2;
               const meta = getShiftMeta(code, shiftLegend);
               const cellKey = makeCellKey(section, member.id, activeDateStr);
               const isDuplicate = duplicateCellKeys.has(cellKey);
@@ -2449,10 +2506,12 @@ export function ScheduleBoard({
               columns.forEach((col) => {
                 const c = (member.cells[col.dateStr] || '').trim().toUpperCase();
                 if (!col.dateStr.startsWith(`${selectedMonth}-`) || !c) return;
-                const cat = getShiftCategory(c, shiftLegend);
-                if (cat === 'marketer') m2Count++;
-                if (cat === 'qontak') q2Count++;
-                if (cat === 'ticket') t2Count++;
+                for (const sub of splitScheduleCellCodes(c)) {
+                  const cat = getShiftCategory(sub, shiftLegend);
+                  if (cat === 'marketer') m2Count++;
+                  if (cat === 'qontak') q2Count++;
+                  if (cat === 'ticket') t2Count++;
+                }
                 if (c !== 'L') workDays++;
               });
 
@@ -2506,7 +2565,7 @@ export function ScheduleBoard({
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {section === 'magang'
-                          ? `Bulan ini: M2=${m2Count} • Q2=${q2Count} • T2=${t2Count}`
+                          ? `Bulan ini: M=${m2Count} • Q=${q2Count} • T=${t2Count}`
                           : `Bulan ini: ${workDays} hari kerja`}
                       </p>
                     </div>
@@ -2518,7 +2577,7 @@ export function ScheduleBoard({
                       disabled={!editUnlocked}
                       onClick={() => {
                         if (!editUnlocked) return;
-                        setPickerTargets([
+                        openCellPicker([
                           {
                             section,
                             memberId: member.id,
@@ -2529,11 +2588,17 @@ export function ScheduleBoard({
                         ]);
                       }}
                       style={
-                        meta
+                        isSplitCell
+                          ? {
+                              backgroundImage: `linear-gradient(to bottom right, ${splitMetas[0].bgColor} 48.5%, rgba(255,255,255,0.72) 49.3%, rgba(255,255,255,0.72) 50.7%, ${splitMetas[1].bgColor} 51.5%)`,
+                            }
+                          : meta
                           ? { backgroundColor: meta.bgColor, color: meta.textColor }
                           : undefined
                       }
-                      className={`min-w-[82px] min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center justify-center gap-1 ${
+                      className={`min-w-[82px] min-h-[38px] rounded-xl text-xs font-extrabold border transition flex items-center justify-center overflow-hidden ${
+                        isSplitCell ? 'relative p-0' : 'px-3 py-1.5 gap-1'
+                      } ${
                         isDuplicate
                           ? 'ring-2 ring-rose-500 border-rose-500'
                           : meta
@@ -2542,7 +2607,24 @@ export function ScheduleBoard({
                       } ${editUnlocked ? 'cursor-pointer active:scale-95' : 'cursor-default opacity-90'}`}
                       title={editUnlocked ? `Ketuk untuk pilih shift ${member.name}` : member.name}
                     >
-                      <span>{meta ? meta.code : editUnlocked ? '+ Shift' : '-'}</span>
+                      {isSplitCell ? (
+                        <span className="relative block w-[82px] h-[38px]">
+                          <span
+                            style={{ color: splitMetas[0].textColor }}
+                            className="absolute top-[4px] left-[7px] text-[10px] font-extrabold leading-none"
+                          >
+                            {splitMetas[0].code}
+                          </span>
+                          <span
+                            style={{ color: splitMetas[1].textColor }}
+                            className="absolute bottom-[4px] right-[7px] text-[10px] font-extrabold leading-none"
+                          >
+                            {splitMetas[1].code}
+                          </span>
+                        </span>
+                      ) : (
+                        <span>{meta ? meta.code : editUnlocked ? '+ Shift' : '-'}</span>
+                      )}
                     </button>
 
                     {editUnlocked && (
@@ -3419,7 +3501,7 @@ export function ScheduleBoard({
             <button
               type="button"
               onClick={() => {
-                setPickerTargets(selectedList);
+                openCellPicker(selectedList);
               }}
               className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition cursor-pointer"
             >
@@ -3491,8 +3573,125 @@ export function ScheduleBoard({
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto pr-0.5">
+            <div className="p-5 space-y-3.5">
+              {/* Toggle Mode 1 Shift vs Bagi 2 Diagonal */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPickerSplitMode(false)}
+                  className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    !pickerSplitMode
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  1 Shift (Penuh)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerSplitMode(true)}
+                  className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    pickerSplitMode
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Bagi 2 (Diagonal ½)
+                </button>
+              </div>
+
+              {pickerSplitMode && (() => {
+                const m1 = splitSlots[0] ? getShiftMeta(splitSlots[0], shiftLegend) : null;
+                const m2 = splitSlots[1] ? getShiftMeta(splitSlots[1], shiftLegend) : null;
+                const c1 = m1?.bgColor || '#1E293B';
+                const c2 = m2?.bgColor || '#0F172A';
+                const combinedValid =
+                  Boolean(splitSlots[0] && splitSlots[1]) &&
+                  isAllowedShiftCode(`${splitSlots[0]}/${splitSlots[1]}`, 'freelance');
+                return (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex-1 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveSplitSlot(0)}
+                          className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
+                            activeSplitSlot === 0
+                              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40 ring-2 ring-blue-500/25'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                          }`}
+                        >
+                          <span className="text-[10px] font-semibold text-slate-400 block">
+                            1. Kiri Atas
+                          </span>
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            {splitSlots[0] || 'Pilih...'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSplitSlot(1)}
+                          className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
+                            activeSplitSlot === 1
+                              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40 ring-2 ring-blue-500/25'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                          }`}
+                        >
+                          <span className="text-[10px] font-semibold text-slate-400 block">
+                            2. Kanan Bawah
+                          </span>
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            {splitSlots[1] || 'Pilih...'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Live Preview Kotak Bagi 2 */}
+                      <div
+                        className="relative w-14 h-10 rounded-lg border border-slate-300 dark:border-slate-600 shrink-0 overflow-hidden shadow-2xs"
+                        style={{
+                          backgroundImage: `linear-gradient(to bottom right, ${c1} 48.5%, rgba(255,255,255,0.72) 49.3%, rgba(255,255,255,0.72) 50.7%, ${c2} 51.5%)`,
+                        }}
+                      >
+                        <span
+                          style={{ color: m1?.textColor || '#94A3B8' }}
+                          className="absolute top-[3px] left-[4px] text-[9px] font-extrabold leading-none"
+                        >
+                          {splitSlots[0] || '?'}
+                        </span>
+                        <span
+                          style={{ color: m2?.textColor || '#94A3B8' }}
+                          className="absolute bottom-[3px] right-[4px] text-[9px] font-extrabold leading-none"
+                        >
+                          {splitSlots[1] || '?'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Klik kode di bawah untuk isi bagian{' '}
+                        <strong>{activeSplitSlot === 0 ? 'Kiri Atas' : 'Kanan Bawah'}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!combinedValid}
+                        onClick={() =>
+                          applyCodeToTargets(
+                            pickerTargets,
+                            `${splitSlots[0]}/${splitSlots[1]}`
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer shrink-0"
+                      >
+                        Simpan {splitSlots[0] && splitSlots[1] ? `${splitSlots[0]}/${splitSlots[1]}` : ''}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-2 max-h-[44vh] overflow-y-auto pr-0.5">
                 {(() => {
                   const singleTarget = pickerTargets.length === 1 ? pickerTargets[0] : null;
                   const dayEntries: Array<{ label: string; code: string }> = [];
@@ -3515,13 +3714,23 @@ export function ScheduleBoard({
                       }
                     }
                   }
-                  const allowOffCode = pickerTargets.every((t) => t.section === 'freelance');
+                  const allowOffCode =
+                    !pickerSplitMode && pickerTargets.every((t) => t.section === 'freelance');
                   const availableCodes = shiftLegend.filter(
                     (opt) => opt.code !== 'L' || allowOffCode
                   );
+                  const otherSplitCode = pickerSplitMode
+                    ? splitSlots[activeSplitSlot === 0 ? 1 : 0]
+                    : '';
                   return availableCodes.map((opt) => {
-                    const isCurrent =
-                      singleTarget !== null && singleTarget.currentCode === opt.code;
+                    const isCurrent = pickerSplitMode
+                      ? splitSlots[activeSplitSlot] === opt.code
+                      : singleTarget !== null && singleTarget.currentCode === opt.code;
+                    const overlapsOtherSlot =
+                      pickerSplitMode &&
+                      Boolean(otherSplitCode) &&
+                      (otherSplitCode === opt.code ||
+                        doShiftsConflictOnSameDay(otherSplitCode, opt.code, shiftLegend));
                     const conflictingEntry = dayEntries.find((e) =>
                       doShiftsConflictOnSameDay(e.code, opt.code, shiftLegend)
                     );
@@ -3530,8 +3739,22 @@ export function ScheduleBoard({
                       <button
                         key={opt.code}
                         type="button"
-                        onClick={() => applyCodeToTargets(pickerTargets, opt.code)}
-                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                        disabled={overlapsOtherSlot}
+                        onClick={() => {
+                          if (pickerSplitMode) {
+                            setSplitSlots((prev) => {
+                              const next: [string, string] = [...prev] as [string, string];
+                              next[activeSplitSlot] = opt.code;
+                              return next;
+                            });
+                            if (activeSplitSlot === 0) {
+                              setActiveSplitSlot(1);
+                            }
+                          } else {
+                            applyCodeToTargets(pickerTargets, opt.code);
+                          }
+                        }}
+                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                           isCurrent
                             ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 ring-2 ring-blue-500/30'
                             : takenBy
@@ -3551,12 +3774,18 @@ export function ScheduleBoard({
                           </span>
                           <span
                             className={`text-[10px] block truncate ${
-                              takenBy
+                              overlapsOtherSlot
+                                ? 'text-rose-500 font-semibold'
+                                : takenBy
                                 ? 'text-amber-700 dark:text-amber-300 font-semibold'
                                 : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {takenBy ? `Sudah: ${takenBy}` : opt.shortDesc}
+                            {overlapsOtherSlot
+                              ? `Bentrok dg ${otherSplitCode}`
+                              : takenBy
+                              ? `Sudah: ${takenBy}`
+                              : opt.shortDesc}
                           </span>
                         </div>
                       </button>

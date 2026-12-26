@@ -15,7 +15,11 @@ import {
   UserCheck,
 } from 'lucide-react';
 import type { MonthlyScheduleData, ScheduleMember, ShiftCodeMeta } from '@/lib/schedule/types';
-import { doShiftsConflictOnSameDay, getShiftMeta } from '@/lib/schedule/types';
+import {
+  doShiftsConflictOnSameDay,
+  getShiftMeta,
+  getSplitShiftMetas,
+} from '@/lib/schedule/types';
 import type { ScheduleSwapRequest } from '@/lib/schedule/attendance-lock';
 import { showConfirm, showToast } from '@/lib/swal';
 
@@ -558,7 +562,33 @@ export function SwapSchedulePanel({
 
   const renderCodeBadge = (code: string) => {
     const clean = code.trim().toUpperCase() || 'L';
-    const meta = getShiftMeta(clean, shiftLegend);
+    const metas = getSplitShiftMetas(clean, shiftLegend);
+    if (metas.length >= 2) {
+      const [m1, m2] = metas;
+      return (
+        <span
+          className="relative inline-flex items-center justify-center w-12 h-7 rounded-md shadow-2xs overflow-hidden shrink-0"
+          style={{
+            backgroundImage: `linear-gradient(to bottom right, ${m1.bgColor} 48.5%, rgba(255,255,255,0.65) 49.3%, rgba(255,255,255,0.65) 50.7%, ${m2.bgColor} 51.5%)`,
+          }}
+          title={`${m1.code} + ${m2.code}`}
+        >
+          <span
+            style={{ color: m1.textColor }}
+            className="absolute top-[2px] left-[3px] text-[9px] font-extrabold leading-none"
+          >
+            {m1.code}
+          </span>
+          <span
+            style={{ color: m2.textColor }}
+            className="absolute bottom-[2px] right-[3px] text-[9px] font-extrabold leading-none"
+          >
+            {m2.code}
+          </span>
+        </span>
+      );
+    }
+    const meta = metas[0] || getShiftMeta(clean, shiftLegend);
     return (
       <span
         className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-extrabold shadow-2xs"

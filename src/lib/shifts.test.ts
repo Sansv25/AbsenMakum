@@ -2,10 +2,15 @@ import { getRequiredShifts } from './shifts';
 import {
   ALLOWED_FREELANCE_SHIFT_CODES,
   ALLOWED_MAGANG_SHIFT_CODES,
+  SHIFT_OPTIONS,
   doShiftsConflictOnSameDay,
+  getShiftMeta,
+  getSplitShiftMetas,
   isAllowedShiftCode,
   parseShiftLegendSetting,
+  splitScheduleCellCodes,
 } from './schedule/types';
+import { mapScheduleCodeToAssignments } from './schedule/attendance-lock';
 import { buildIncentiveRecapText } from './riwayat-incentive';
 
 function assertEqual(actual: unknown, expected: unknown, testName: string) {
@@ -114,5 +119,31 @@ assertEqual(doShiftsConflictOnSameDay('Q1', 'Q2'), false, 'Q1 dan Q2 oleh orang 
 assertEqual(doShiftsConflictOnSameDay('T1', 'T1'), true, 'T1 dan T1 bentrok (slot pagi sama)');
 assertEqual(doShiftsConflictOnSameDay('T1', 'T1-2'), true, 'T1 dan T1-2 bentrok');
 assertEqual(doShiftsConflictOnSameDay('T2', 'T1-2'), true, 'T2 dan T1-2 bentrok');
+
+// Test 9: Split Cell (1 kotak dibagi 2 diagonal, contoh T1/T2 dan T1/M2)
+assertEqual(isAllowedShiftCode('T1/T2', 'magang'), true, 'Split cell T1/T2 diizinkan di Magang');
+assertEqual(isAllowedShiftCode('T1/M2', 'freelance'), true, 'Split cell T1/M2 diizinkan di Freelance');
+assertEqual(isAllowedShiftCode('T1/M1', 'magang'), true, 'Split cell T1/M1 diizinkan');
+assertEqual(isAllowedShiftCode('T1/T1', 'magang'), false, 'Split cell T1/T1 identik ditolak');
+assertEqual(isAllowedShiftCode('T1/T1-2', 'magang'), false, 'Split cell T1/T1-2 overlap ditolak');
+assertEqual(isAllowedShiftCode('T1/L', 'freelance'), false, 'Split cell dengan L ditolak');
+assertEqual(splitScheduleCellCodes('t1 / m2'), ['T1', 'M2'], 'Split code parse T1/M2');
+assertEqual(getSplitShiftMetas('T1/M2', SHIFT_OPTIONS).map((m) => m.code), ['T1', 'M2'], 'Split metas T1/M2');
+assertEqual(getShiftMeta('T1/M2', SHIFT_OPTIONS)?.code, 'T1/M2', 'Combined meta T1/M2');
+assertEqual(doShiftsConflictOnSameDay('T1/M2', 'T2'), false, 'T1/M2 milik A tidak bentrok dengan T2 milik B');
+assertEqual(doShiftsConflictOnSameDay('T1/M2', 'T1'), true, 'T1/M2 milik A bentrok dengan T1 milik B');
+assertEqual(doShiftsConflictOnSameDay('T1/M2', 'M2'), true, 'T1/M2 milik A bentrok dengan M2 milik B');
+assertEqual(
+  mapScheduleCodeToAssignments('T1/M2', SHIFT_OPTIONS).map((a) => ({
+    code: a.code,
+    jobType: a.jobType,
+    shifts: a.shifts,
+  })),
+  [
+    { code: 'T1', jobType: 'tiket', shifts: ['pagi'] },
+    { code: 'M2', jobType: 'marketer', shifts: ['malam'] },
+  ],
+  'Attendance lock membaca kedua shift dari split cell T1/M2'
+);
 
 console.log('Semua uji shift, legenda & insentif sukses!');

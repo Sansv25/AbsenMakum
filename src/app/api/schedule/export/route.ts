@@ -10,6 +10,7 @@ import {
   getShiftCategory,
   getShiftMeta,
   parseShiftLegendSetting,
+  splitScheduleCellCodes,
   type MonthlyScheduleData,
   type ScheduleDayColumn,
   type ShiftCodeMeta,
@@ -143,10 +144,13 @@ function addSectionTable(
       }
 
       if (col.dateStr.startsWith(`${yearMonth}-`) && code) {
-        const cat = getShiftCategory(code, shiftLegend);
-        if (cat === 'marketer') m2Count++;
-        if (cat === 'qontak') q2Count++;
-        if (cat === 'ticket') t2Count++;
+        const subCodes = splitScheduleCellCodes(code);
+        for (const sub of subCodes) {
+          const cat = getShiftCategory(sub, shiftLegend);
+          if (cat === 'marketer') m2Count++;
+          if (cat === 'qontak') q2Count++;
+          if (cat === 'ticket') t2Count++;
+        }
         if (code !== 'L') {
           totalWorkDays++;
           if (col.isRedDate) weekendOrRedDays++;
@@ -208,8 +212,8 @@ function addSectionTable(
     cols.forEach((col, i) => {
       let count = 0;
       for (const member of rows) {
-        const code = (member.cells[col.dateStr] || '').trim().toUpperCase();
-        if (f.match(code)) count++;
+        const subCodes = splitScheduleCellCodes(member.cells[col.dateStr]);
+        count += subCodes.filter((sub) => f.match(sub)).length;
       }
       const c = ws.getCell(r, dateStartCol + i);
       c.value = count > 0 ? count : '';
