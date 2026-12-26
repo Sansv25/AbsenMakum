@@ -30,11 +30,15 @@ export async function GET(request: Request) {
   // Rekonsiliasi profil lama berdasarkan email terverifikasi (mis. akun Google lama di Supabase)
   await supabase.rpc('reconcile_neon_profile').then(() => {}, () => {});
 
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('phone, is_approved, role')
     .eq('id', user.id)
     .maybeSingle();
+
+  if (profileError) {
+    return NextResponse.redirect(`${redirectBase}${next}`);
+  }
 
   const isMaster =
     profile?.role === 'master' ||

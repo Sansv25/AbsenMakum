@@ -84,9 +84,21 @@ export function normalizeNeonUser(
   };
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function getServerNeonSession() {
   const neonAuth = getNeonAuth();
-  const res = await neonAuth.getSession();
+  let res = await neonAuth.getSession();
+
+  if (res?.error) {
+    await sleep(150);
+    res = await neonAuth.getSession();
+  }
+
+  if (res?.error) {
+    throw new Error(res.error.message || 'Gagal membaca sesi Neon Auth');
+  }
+
   const data = res?.data;
   if (!data?.session || !data?.user) {
     return { session: null, user: null };
@@ -100,10 +112,31 @@ export async function getServerNeonSession() {
 export async function getServerNeonJwt(): Promise<string | null> {
   try {
     const neonAuth = getNeonAuth();
-    const res = await neonAuth.token();
+    let res = await neonAuth.token();
     if (res?.data?.token) {
       return res.data.token;
     }
+
+    // Pastikan apakah user sebenarnya punya sesi aktif; JANGAN pernah fallback ke token anonymous saat user sudah login
+    let hasActiveSession = false;
+    try {
+      const sessionRes = await neonAuth.getSession();
+      hasActiveSession = Boolean(sessionRes?.data?.session && sessionRes?.data?.user);
+    } catch {
+      // Jika getSession gagal sementara, anggap berpotensi punya sesi dan coba retry token dulu
+      hasActiveSession = true;
+    }
+
+    if (res?.error || hasActiveSession) {
+      await sleep(150);
+      res = await neonAuth.token();
+      if (res?.data?.token) {
+        return res.data.token;
+      }
+      // Saat user sedang login / terjadi error token sementara, kembalikan null agar cache token direset & error DB tertangkap
+      return null;
+    }
+
     const anonRes = await neonAuth.getAnonymousToken();
     return anonRes?.data?.token ?? null;
   } catch {

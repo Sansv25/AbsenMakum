@@ -3,9 +3,14 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { logout } from '@/app/(auth)/login/actions';
 import { Clock, ShieldAlert, User, Mail, Phone, RefreshCw, LogOut } from 'lucide-react';
 import Link from 'next/link';
+import { ProfileRetryCard } from '@/components/ui/profile-retry-card';
 
 export default async function PendingApprovalPage() {
   const profile = await getCurrentUserProfile();
+
+  if (profile.loadError) {
+    return <ProfileRetryCard />;
+  }
 
   // Jika belum login, redirect ke login
   if (!profile.userId) {

@@ -127,6 +127,7 @@ export function ScheduleBoard({
     left: number;
     top: number;
   } | null>(null);
+  const hideDateTooltipTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Filters & view controls (edit hanya diizinkan untuk Admin & Owner)
   const [editUnlockedState, setEditUnlockedState] = useState(canEdit);
@@ -1546,11 +1547,19 @@ export function ScheduleBoard({
     return map;
   }, [auditLogs]);
 
+  const cancelHideDateHeaderTooltip = useCallback(() => {
+    if (hideDateTooltipTimeoutRef.current) {
+      clearTimeout(hideDateTooltipTimeoutRef.current);
+      hideDateTooltipTimeoutRef.current = null;
+    }
+  }, []);
+
   const showDateHeaderTooltip = useCallback(
     (
       col: { dateStr: string; shortDay: string; dayNum: number; isRedDate: boolean },
       el: HTMLElement
     ) => {
+      cancelHideDateHeaderTooltip();
       const rect = el.getBoundingClientRect();
       setHoveredDateTooltip({
         dateStr: col.dateStr,
@@ -1558,14 +1567,29 @@ export function ScheduleBoard({
         dayNum: col.dayNum,
         isRedDate: col.isRedDate,
         left: rect.left + rect.width / 2,
-        top: rect.bottom + 8,
+        top: rect.bottom,
       });
     },
-    []
+    [cancelHideDateHeaderTooltip]
   );
 
-  const hideDateHeaderTooltip = useCallback((dateStr: string) => {
-    setHoveredDateTooltip((prev) => (prev?.dateStr === dateStr ? null : prev));
+  const hideDateHeaderTooltip = useCallback(
+    (dateStr: string) => {
+      cancelHideDateHeaderTooltip();
+      hideDateTooltipTimeoutRef.current = setTimeout(() => {
+        setHoveredDateTooltip((prev) => (prev?.dateStr === dateStr ? null : prev));
+        hideDateTooltipTimeoutRef.current = null;
+      }, 180);
+    },
+    [cancelHideDateHeaderTooltip]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hideDateTooltipTimeoutRef.current) {
+        clearTimeout(hideDateTooltipTimeoutRef.current);
+      }
+    };
   }, []);
 
   const renderMatrixTable = (
@@ -4475,90 +4499,98 @@ export function ScheduleBoard({
       {hoveredDateTooltip &&
         (() => {
           const entries = auditByDateMap.get(hoveredDateTooltip.dateStr) ?? [];
-          const maxLeft = Math.max(155, Math.min(hoveredDateTooltip.left, viewportWidth - 155));
+          const maxLeft = Math.max(162, Math.min(hoveredDateTooltip.left, viewportWidth - 162));
           return (
             <div
               style={{ left: `${maxLeft}px`, top: `${hoveredDateTooltip.top}px` }}
-              className="fixed -translate-x-1/2 z-50 w-[304px] max-w-[92vw] pointer-events-none rounded-2xl bg-slate-950/95 text-white border border-slate-700/80 shadow-2xl p-3 space-y-2 backdrop-blur-xs"
+              onMouseEnter={cancelHideDateHeaderTooltip}
+              onMouseLeave={() => hideDateHeaderTooltip(hoveredDateTooltip.dateStr)}
+              onWheel={(e) => e.stopPropagation()}
+              className="fixed -translate-x-1/2 z-50 w-[316px] max-w-[92vw] pt-1.5 pointer-events-auto"
             >
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
-                <div className="min-w-0">
-                  <p className="text-xs font-extrabold capitalize truncate">
-                    {hoveredDateTooltip.shortDay}, {hoveredDateTooltip.dayNum}{' '}
-                    {formatMonthTitleID(selectedMonth)}
-                  </p>
-                  <p className="text-[10px] text-slate-400 font-mono">{hoveredDateTooltip.dateStr}</p>
+              <div className="rounded-2xl bg-slate-950/95 text-white border border-slate-700/80 shadow-2xl p-3 space-y-2 backdrop-blur-xs">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold capitalize truncate">
+                      {hoveredDateTooltip.shortDay}, {hoveredDateTooltip.dayNum}{' '}
+                      {formatMonthTitleID(selectedMonth)}
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {hoveredDateTooltip.dateStr}
+                      {entries.length > 0 ? ` • ${entries.length} riwayat` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {hoveredDateTooltip.isRedDate && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold uppercase">
+                        Tanggal Merah
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setHoveredDateTooltip(null)}
+                      aria-label="Tutup riwayat tanggal"
+                      className="w-5 h-5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-xs leading-none flex items-center justify-center cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
-                {hoveredDateTooltip.isRedDate && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold uppercase shrink-0">
-                    Tanggal Merah
-                  </span>
+
+                {entries.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    Belum ada riwayat perubahan jadwal tercatat pada tanggal ini.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto overscroll-contain pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(148,163,184,0.45)_transparent]">
+                    {entries.map((entry) => (
+                      <div
+                        key={`hover-${hoveredDateTooltip.dateStr}-${entry.id}`}
+                        className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-bold text-sky-300 truncate">{entry.actorName}</span>
+                          <span className="text-slate-400 shrink-0">
+                            {new Date(entry.createdAt).toLocaleString('id-ID', {
+                              timeZone: 'Asia/Makassar',
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+
+                        {entry.dateChanges.length > 0 ? (
+                          <ul className="space-y-0.5">
+                            {entry.dateChanges.map((ch, idx) => (
+                              <li
+                                key={`dch-${entry.id}-${idx}`}
+                                className="text-[11px] text-slate-200 flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate">{ch.memberName}</span>
+                                <span className="font-mono text-[10px] shrink-0">
+                                  <span className="text-slate-400">{ch.fromCode}</span>
+                                  <span className="mx-1 text-slate-500">→</span>
+                                  <span className="font-bold text-amber-300">{ch.toCode}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] text-slate-200 leading-snug">{entry.summary}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {editUnlocked && (
+                  <p className="text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
+                    Klik angka tanggal untuk ubah status tanggal merah.
+                  </p>
                 )}
               </div>
-
-              {entries.length === 0 ? (
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  Belum ada riwayat perubahan jadwal tercatat pada tanggal ini.
-                </p>
-              ) : (
-                <div className="space-y-1.5 max-h-56 overflow-hidden">
-                  {entries.slice(0, 4).map((entry) => (
-                    <div
-                      key={`hover-${hoveredDateTooltip.dateStr}-${entry.id}`}
-                      className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="font-bold text-sky-300 truncate">{entry.actorName}</span>
-                        <span className="text-slate-400 shrink-0">
-                          {new Date(entry.createdAt).toLocaleString('id-ID', {
-                            timeZone: 'Asia/Makassar',
-                            day: '2-digit',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
-                      </div>
-
-                      {entry.dateChanges.length > 0 ? (
-                        <ul className="space-y-0.5">
-                          {entry.dateChanges.slice(0, 4).map((ch, idx) => (
-                            <li
-                              key={`dch-${entry.id}-${idx}`}
-                              className="text-[11px] text-slate-200 flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate">{ch.memberName}</span>
-                              <span className="font-mono text-[10px] shrink-0">
-                                <span className="text-slate-400">{ch.fromCode}</span>
-                                <span className="mx-1 text-slate-500">→</span>
-                                <span className="font-bold text-amber-300">{ch.toCode}</span>
-                              </span>
-                            </li>
-                          ))}
-                          {entry.dateChanges.length > 4 && (
-                            <li className="text-[10px] text-slate-400">
-                              +{entry.dateChanges.length - 4} perubahan lain
-                            </li>
-                          )}
-                        </ul>
-                      ) : (
-                        <p className="text-[11px] text-slate-200 leading-snug">{entry.summary}</p>
-                      )}
-                    </div>
-                  ))}
-                  {entries.length > 4 && (
-                    <p className="text-[10px] text-slate-400 text-center">
-                      +{entries.length - 4} aktivitas lain — lihat Log Aktivitas
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {editUnlocked && (
-                <p className="text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
-                  Klik angka tanggal untuk ubah status tanggal merah.
-                </p>
-              )}
             </div>
           );
         })()}

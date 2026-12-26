@@ -4,6 +4,7 @@ import { getScheduleSwaps } from '@/lib/schedule/attendance-lock';
 import { AppNavigation } from '@/components/ui/nav';
 import { NavigationProgress } from '@/components/ui/navigation-progress';
 import { AutoRecapWatcher } from '@/components/recap/auto-recap-watcher';
+import { ProfileRetryCard } from '@/components/ui/profile-retry-card';
 
 export default async function AppLayout({
   children,
@@ -11,6 +12,14 @@ export default async function AppLayout({
   children: React.ReactNode;
 }) {
   const profile = await getCurrentUserProfile();
+
+  if (profile.loadError) {
+    return <ProfileRetryCard />;
+  }
+
+  if (!profile.userId) {
+    redirect('/login');
+  }
 
   if (!profile.phone || profile.phone.trim() === '') {
     redirect('/complete-profile');

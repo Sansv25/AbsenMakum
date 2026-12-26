@@ -4,9 +4,14 @@ import { createClient } from '@/lib/supabase/server';
 import { logout } from '@/app/(auth)/login/actions';
 import { CompleteProfileForm } from './complete-profile-form';
 import { IconnetLogo } from '@/components/ui/iconnet-logo';
+import { ProfileRetryCard } from '@/components/ui/profile-retry-card';
 
 export default async function CompleteProfilePage() {
   const profile = await getCurrentUserProfile();
+
+  if (profile.loadError) {
+    return <ProfileRetryCard />;
+  }
 
   // Jika belum login sama sekali, lempar ke login
   if (!profile.userId) {

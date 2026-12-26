@@ -34,7 +34,10 @@ export interface UserProfileInfo {
   walletProvider: string | null;
   walletNumber: string | null;
   isApproved: boolean;
+  loadError?: boolean;
 }
+
+const waitRetry = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Mengambil profil dan role pengguna yang sedang login dengan dukungan Multi-Role.
@@ -43,6 +46,7 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
   const supabase = await createClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
 
   if (!user) {
@@ -71,22 +75,38 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
       walletProvider: null,
       walletNumber: null,
       isApproved: false,
+      loadError: Boolean(authError),
     };
   }
 
   const isMasterEmail = user.email?.toLowerCase() === MASTER_EMAIL.toLowerCase();
 
   // Ambil profil dari tabel public.profiles
-  let { data: profile } = await supabase
+  const firstRes = await supabase
     .from('profiles')
     .select('*')
     .eq('id', user.id)
     .maybeSingle();
+  let profile = firstRes.data;
+  let profileError = firstRes.error;
+
+  // Jika query error sementara (mis. Neon cold start atau JWT hiccup), retry sekali dengan client baru
+  if (profileError && !profile) {
+    await waitRetry(150);
+    const retryClient = await createClient();
+    const retryRes = await retryClient
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+    profile = retryRes.data;
+    profileError = retryRes.error;
+  }
 
   // Rekonsiliasi profil lama berdasarkan email terverifikasi (atau sinkronisasi role admin Neon Auth)
   const needsAdminRoleSync =
     isMasterEmail && (user as { role?: string | null }).role !== 'admin';
-  if (!profile || needsAdminRoleSync) {
+  if ((!profile && !profileError) || needsAdminRoleSync) {
     try {
       await supabase.rpc('reconcile_neon_profile');
       if (!profile) {
@@ -96,10 +116,43 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
           .eq('id', user.id)
           .maybeSingle();
         profile = res.data;
+        profileError = res.error;
       }
     } catch {
       // Abaikan jika fungsi belum terpasang dan lanjutkan ke fallback
     }
+  }
+
+  // Jika membaca tabel profiles gagal karena error sementara, JANGAN jalankan fallback phone: null
+  if (profileError && !profile) {
+    const fallbackRoles: AppRole[] = isMasterEmail ? ['owner', 'magang'] : ['magang'];
+    return {
+      userId: user.id,
+      email: user.email ?? null,
+      role: isMasterEmail ? 'master' : 'user',
+      roles: fallbackRoles,
+      isOwner: isMasterEmail,
+      isAdmin: false,
+      isSenior: false,
+      isPiket: false,
+      isFreelance: false,
+      isMagang: true,
+      isTiket: false,
+      isMaster: isMasterEmail,
+      canManageSettings: isMasterEmail,
+      canManageAdvanced: isMasterEmail,
+      canCreateTicket: isMasterEmail,
+      canAccessPiket: isMasterEmail,
+      canAccessRekapHarian: isMasterEmail,
+      fullName: (user.user_metadata?.full_name || user.user_metadata?.name || null) as string | null,
+      phone: null,
+      description: null,
+      walletType: null,
+      walletProvider: null,
+      walletNumber: null,
+      isApproved: isMasterEmail,
+      loadError: true,
+    };
   }
 
   if (profile) {
@@ -210,8 +263,9 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
   const metaPhone = (user.user_metadata?.phone || user.user_metadata?.phone_number || '') as string;
   const isApproved = isMasterEmail;
 
+  let upsertFailed = false;
   try {
-    await supabase.from('profiles').upsert({
+    const upsertRes = await supabase.from('profiles').upsert({
       id: user.id,
       email: user.email ?? '',
       role: defaultRole,
@@ -221,16 +275,26 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
       is_approved: isApproved,
       exclude_from_recap: (!defaultRoles.includes('magang') && !defaultRoles.includes('piket') && !defaultRoles.includes('freelance')),
     });
+    if (upsertRes.error) {
+      upsertFailed = true;
+    }
   } catch {
     // Fallback jika roles belum ada
-    await supabase.from('profiles').upsert({
-      id: user.id,
-      email: user.email ?? '',
-      role: defaultRole,
-      full_name: metaFullName || null,
-      phone: metaPhone || null,
-      is_approved: isApproved,
-    });
+    try {
+      const fallbackUpsertRes = await supabase.from('profiles').upsert({
+        id: user.id,
+        email: user.email ?? '',
+        role: defaultRole,
+        full_name: metaFullName || null,
+        phone: metaPhone || null,
+        is_approved: isApproved,
+      });
+      if (fallbackUpsertRes.error) {
+        upsertFailed = true;
+      }
+    } catch {
+      upsertFailed = true;
+    }
   }
 
   const isOwner = defaultRoles.includes('owner') || isMasterEmail;
@@ -269,6 +333,7 @@ export async function getCurrentUserProfile(): Promise<UserProfileInfo> {
     walletProvider: null,
     walletNumber: null,
     isApproved,
+    loadError: upsertFailed,
   };
 }
 
