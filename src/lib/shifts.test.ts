@@ -5,6 +5,7 @@ import {
   SHIFT_OPTIONS,
   doShiftsConflictOnSameDay,
   getShiftMeta,
+  getShiftScoreWeight,
   getSplitShiftMetas,
   isAllowedShiftCode,
   parseShiftLegendSetting,
@@ -148,5 +149,14 @@ assertEqual(
   ],
   'Attendance lock membaca kedua shift dari split cell T1/M2'
 );
+
+// Test 10: Bobot skor penjumlahan kanan (M1/M2 = 1, M1-2/Q1-2/T1-2 = 2, T1/M2 = 2, L = 0)
+assertEqual(getShiftScoreWeight('M1'), 1, 'Skor M1 = 1');
+assertEqual(getShiftScoreWeight('M2'), 1, 'Skor M2 = 1');
+assertEqual(getShiftScoreWeight('M1-2'), 2, 'Skor M1-2 = 2');
+assertEqual(getShiftScoreWeight('Q1-2'), 2, 'Skor Q1-2 = 2');
+assertEqual(getShiftScoreWeight('T1-2'), 2, 'Skor T1-2 = 2');
+assertEqual(getShiftScoreWeight('T1/M2'), 2, 'Skor split T1/M2 = 2');
+assertEqual(getShiftScoreWeight('L'), 0, 'Skor L = 0');
 
 console.log('Semua uji shift, legenda & insentif sukses!');

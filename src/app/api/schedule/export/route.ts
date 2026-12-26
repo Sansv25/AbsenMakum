@@ -9,6 +9,7 @@ import {
   formatMonthTitleID,
   getShiftCategory,
   getShiftMeta,
+  getShiftScoreWeight,
   parseShiftLegendSetting,
   splitScheduleCellCodes,
   type MonthlyScheduleData,
@@ -147,9 +148,10 @@ function addSectionTable(
         const subCodes = splitScheduleCellCodes(code);
         for (const sub of subCodes) {
           const cat = getShiftCategory(sub, shiftLegend);
-          if (cat === 'marketer') m2Count++;
-          if (cat === 'qontak') q2Count++;
-          if (cat === 'ticket') t2Count++;
+          const weight = getShiftScoreWeight(sub);
+          if (cat === 'marketer') m2Count += weight;
+          if (cat === 'qontak') q2Count += weight;
+          if (cat === 'ticket') t2Count += weight;
         }
         if (code !== 'L') {
           totalWorkDays++;

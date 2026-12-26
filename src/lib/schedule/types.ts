@@ -639,6 +639,18 @@ function getCodeShiftSlots(rawCode: string): { pagi: boolean; malam: boolean } {
   return { pagi: false, malam: true };
 }
 
+/**
+ * Menghitung bobot skor shift dari kode jadwal (M1/M2 = 1, M1-2/Q1-2/T1-2 = 2, L = 0).
+ */
+export function getShiftScoreWeight(rawCode?: string | null): number {
+  let total = 0;
+  for (const part of splitScheduleCellCodes(rawCode)) {
+    const slots = getCodeShiftSlots(part);
+    total += (slots.pagi ? 1 : 0) + (slots.malam ? 1 : 0);
+  }
+  return total;
+}
+
 function doSingleShiftsConflictOnSameDay(
   codeA: string,
   codeB: string,

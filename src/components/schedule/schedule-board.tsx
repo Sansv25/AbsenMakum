@@ -64,6 +64,7 @@ import {
   getShiftCategory,
   getShiftCategoryLabel,
   getShiftMeta,
+  getShiftScoreWeight,
   getSplitShiftMetas,
   isAllowedShiftCode,
   mergeScheduleWithRoster,
@@ -1909,9 +1910,10 @@ export function ScheduleBoard({
                     if (col.dateStr.startsWith(`${selectedMonth}-`) && code) {
                       for (const sub of splitScheduleCellCodes(code)) {
                         const cat = getShiftCategory(sub, shiftLegend);
-                        if (cat === 'marketer') m2Count++;
-                        if (cat === 'qontak') q2Count++;
-                        if (cat === 'ticket') t2Count++;
+                        const weight = getShiftScoreWeight(sub);
+                        if (cat === 'marketer') m2Count += weight;
+                        if (cat === 'qontak') q2Count += weight;
+                        if (cat === 'ticket') t2Count += weight;
                       }
                       if (code !== 'L') {
                         totalWorkDays++;
@@ -2534,9 +2536,10 @@ export function ScheduleBoard({
                 if (!col.dateStr.startsWith(`${selectedMonth}-`) || !c) return;
                 for (const sub of splitScheduleCellCodes(c)) {
                   const cat = getShiftCategory(sub, shiftLegend);
-                  if (cat === 'marketer') m2Count++;
-                  if (cat === 'qontak') q2Count++;
-                  if (cat === 'ticket') t2Count++;
+                  const weight = getShiftScoreWeight(sub);
+                  if (cat === 'marketer') m2Count += weight;
+                  if (cat === 'qontak') q2Count += weight;
+                  if (cat === 'ticket') t2Count += weight;
                 }
                 if (c !== 'L') workDays++;
               });
