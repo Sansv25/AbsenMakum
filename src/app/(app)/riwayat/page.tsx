@@ -4,6 +4,7 @@ import { getCurrentUserProfile } from '@/lib/data/profile';
 import { todayWITA, getMonSunWeekDatesForMonth, toYearMonth } from '@/lib/dates';
 import { getRequiredShifts, JOB_TYPES, type JobType } from '@/lib/shifts';
 import { getScheduleSettingKey } from '@/lib/schedule/types';
+import { normalizeMonthlyScheduleRow } from '@/lib/schedule/attendance-lock';
 import { RiwayatView, type RiwayatShiftGroup, type RiwayatJobDetail } from './riwayat-view';
 import type { Holiday, Attendance, Attachment, ShiftStatus } from '@/lib/supabase/types';
 
@@ -40,9 +41,8 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const dates = getMonSunWeekDatesForMonth(currentMonth, today);
   const newestDate = dates[0];
   const oldestDate = dates[dates.length - 1];
-  const coveredScheduleKeys = Array.from(
-    new Set(dates.map((d) => getScheduleSettingKey(d.slice(0, 7))))
-  );
+  const coveredMonths = Array.from(new Set(dates.map((d) => d.slice(0, 7))));
+  const coveredScheduleKeys = coveredMonths.map((m) => getScheduleSettingKey(m));
 
   // Holidays (dibatasi rentang tanggal minggu yang ditampilkan) + redDates jadwal piket
   const [{ data: holidaysData }, { data: scheduleRows }] =
@@ -55,7 +55,7 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
             .lte('holiday_date', newestDate),
           supabase
             .from('ticketing_settings')
-            .select('value')
+            .select('key, value')
             .in('key', coveredScheduleKeys),
         ])
       : [{ data: [] }, { data: [] }];
@@ -63,15 +63,15 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const holidays = (holidaysData ?? []) as Pick<Holiday, 'holiday_date' | 'name'>[];
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
   const holidayMap = new Map(holidays.map((h) => [h.holiday_date, h.name]));
-  for (const row of (scheduleRows ?? []) as Array<{ value?: { redDates?: unknown } }>) {
-    const redDates = Array.isArray(row?.value?.redDates) ? row.value.redDates : [];
-    for (const rd of redDates) {
-      const ds = String(rd || '').trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(ds)) {
-        holidaySet.add(ds);
-        if (!holidayMap.has(ds)) {
-          holidayMap.set(ds, 'Tanggal Merah (Jadwal Piket)');
-        }
+  const schedByKey = new Map(
+    ((scheduleRows ?? []) as Array<{ key: string; value?: unknown }>).map((r) => [r.key, r.value])
+  );
+  for (const ym of coveredMonths) {
+    const monthSched = normalizeMonthlyScheduleRow(ym, schedByKey.get(getScheduleSettingKey(ym)), null);
+    for (const rd of monthSched.redDates) {
+      holidaySet.add(rd);
+      if (!holidayMap.has(rd)) {
+        holidayMap.set(rd, 'Tanggal Merah (Jadwal Piket)');
       }
     }
   }
@@ -163,7 +163,11 @@ export default async function RiwayatPage({ searchParams }: RiwayatPageProps) {
   const items: RiwayatShiftGroup[] = [];
 
   for (const date of dates) {
-    const requiredShifts = getRequiredShifts(date, holidaySet);
+    const baseShifts = getRequiredShifts(date, holidaySet);
+    const hasWeekdayPagiAttendance =
+      !baseShifts.includes('pagi') &&
+      JOB_TYPES.some((jt) => attendanceByDateShiftJob.has(`${date}-pagi-${jt}`));
+    const requiredShifts = hasWeekdayPagiAttendance ? (['pagi', ...baseShifts] as typeof baseShifts) : baseShifts;
     const isHoliday = holidaySet.has(date);
     const holidayName = holidayMap.get(date);
 

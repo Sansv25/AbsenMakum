@@ -26,6 +26,7 @@ import {
   getScheduleAccessForSlots,
   getSchedulePlanVsRealization,
   getUpcomingScheduleForUser,
+  normalizeMonthlyScheduleRow,
   normalizeScheduleSwaps,
 } from '@/lib/schedule/attendance-lock';
 import {
@@ -202,7 +203,6 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   const myUniqueDatesCount = new Set(myAttendances.map((a) => a.work_date)).size;
 
   // Hari ini data — muat ticketing_settings sekali dan reuse hasil query bulan ini
-  const requiredShiftsToday = getRequiredShifts(today, holidaySet);
   const settingKeysNeeded = Array.from(
     new Set([
       SHIFT_LEGEND_SETTING_KEY,
@@ -225,6 +225,23 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
       r.value,
     ])
   );
+
+  // Gabungkan redDates dari Jadwal Piket agar tanggal merah di jadwal juga membuka Shift Pagi di Dashboard & Kalender
+  for (const ym of Array.from(new Set([currentMonth, toYearMonth(today)]))) {
+    const monthSched = normalizeMonthlyScheduleRow(
+      ym,
+      sharedSettingsMap.get(getScheduleSettingKey(ym)),
+      null
+    );
+    for (const rd of monthSched.redDates) {
+      holidaySet.add(rd);
+      if (!holidayMap.has(rd)) {
+        holidayMap.set(rd, 'Tanggal Merah (Jadwal Piket)');
+      }
+    }
+  }
+
+  const baseRequiredShiftsToday = getRequiredShifts(today, holidaySet);
 
   const prefetchedSchedule = {
     settingsMap: sharedSettingsMap,
@@ -253,7 +270,7 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
     scheduleRealization,
   ] = await Promise.all([
     getScheduleAccessForSlots(
-      requiredShiftsToday.flatMap((shift) =>
+      (['pagi', 'malam'] as const).flatMap((shift) =>
         JOB_TYPES.map((job) => ({ workDate: today, shiftType: shift, jobType: job }))
       ),
       profile,
@@ -263,6 +280,14 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
     getUpcomingScheduleForUser(profile, today, 7, supabase, prefetchedSchedule),
     getSchedulePlanVsRealization(currentMonth, today, supabase, prefetchedSchedule),
   ]);
+
+  const hasScheduledPagiToday = JOB_TYPES.some(
+    (job) => scheduleAccessTodayMap.get(buildSlotAccessKey(today, 'pagi', job))?.hasScheduleAssignment
+  );
+  const requiredShiftsToday =
+    hasScheduledPagiToday && !baseRequiredShiftsToday.includes('pagi')
+      ? (['pagi', ...baseRequiredShiftsToday] as ShiftType[])
+      : baseRequiredShiftsToday;
   const allSwaps = normalizeScheduleSwaps(sharedSettingsMap.get(SCHEDULE_SWAPS_SETTING_KEY));
   const openSwapsCount = allSwaps.filter((s) => s.status === 'open').length;
   const pendingAdminSwapsCount = allSwaps.filter((s) => s.status === 'pending').length;

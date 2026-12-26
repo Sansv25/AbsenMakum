@@ -11,7 +11,9 @@ import { AttendanceOfficerCard } from '@/components/attendance/attendance-office
 import {
   buildSlotAccessKey,
   getScheduleAccessForSlots,
+  normalizeMonthlyScheduleRow,
 } from '@/lib/schedule/attendance-lock';
+import { getScheduleSettingKey } from '@/lib/schedule/types';
 import type { ShiftType } from '@/lib/supabase/types';
 import { ArrowLeft, AlertCircle, ShieldAlert, Sun, Moon, Lock } from 'lucide-react';
 
@@ -58,14 +60,38 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
 
   const today = todayWITA();
 
-  // Fetch holidays for date
+  // Fetch holidays + redDates Jadwal Piket + akses jadwal shift pada tanggal ini
   const year = Number(date.split('-')[0]);
-  const holidays = await getHolidays(year);
+  const dateMonth = date.slice(0, 7);
+  const [holidays, { data: scheduleSettingRow }, scheduleAccessMap] = await Promise.all([
+    getHolidays(year),
+    supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', getScheduleSettingKey(dateMonth))
+      .maybeSingle(),
+    getScheduleAccessForSlots(
+      JOB_TYPES.map((jt) => ({ workDate: date, shiftType, jobType: jt })),
+      profile,
+      supabase
+    ),
+  ]);
+
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
   const holiday = holidays.find((h) => h.holiday_date === date);
+  const monthSchedule = normalizeMonthlyScheduleRow(dateMonth, scheduleSettingRow?.value, null);
+  for (const rd of monthSchedule.redDates) {
+    holidaySet.add(rd);
+  }
+
+  const holidayLabel =
+    holiday?.name || (holidaySet.has(date) ? 'Tanggal Merah (Jadwal Piket)' : null);
 
   const requiredShifts = getRequiredShifts(date, holidaySet);
   const isRequired = requiredShifts.includes(shiftType);
+  const hasScheduleOnShift = Array.from(scheduleAccessMap.values()).some(
+    (a) => a.hasScheduleAssignment
+  );
 
   // Fetch attendance record for this date, shift, and job
   const { attendance, error } = await getAttendanceWithAttachments(date, shiftType, jobType);
@@ -90,8 +116,8 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
 
   const hasExistingData = attendance.attachments.length > 0 || !!attendance.note;
 
-  // Guard: if not required and no existing data, deny access
-  if (!isRequired && !hasExistingData) {
+  // Guard: izinkan bila wajib, sudah ada data, atau memang dijadwalkan pada Jadwal Piket
+  if (!isRequired && !hasExistingData && !hasScheduleOnShift) {
     return (
       <div className="max-w-2xl mx-auto p-4 md:p-6">
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-4 shadow-sm">
@@ -165,11 +191,6 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
   const jobStatusMap = new Map<JobType, 'lengkap' | 'sebagian' | 'kosong'>();
   JOB_TYPES.forEach((jt) => jobStatusMap.set(jt, 'kosong'));
 
-  const scheduleAccessMap = await getScheduleAccessForSlots(
-    JOB_TYPES.map((jt) => ({ workDate: date, shiftType, jobType: jt })),
-    profile,
-    supabase
-  );
   const currentSlotAccess = scheduleAccessMap.get(buildSlotAccessKey(date, shiftType, jobType));
 
   for (const a of allShiftAttendances ?? []) {
@@ -213,11 +234,15 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
           >
             <ArrowLeft className="h-4 w-4" /> Kembali ke Dashboard
           </Link>
-          {!isRequired && hasExistingData && (
+          {!isRequired && hasScheduleOnShift ? (
+            <span className="text-xs font-medium text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-2.5 py-0.5 rounded-full">
+              Sesuai Jadwal Piket
+            </span>
+          ) : !isRequired && hasExistingData ? (
             <span className="text-xs font-medium text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-2.5 py-0.5 rounded-full">
               Di luar jadwal wajib
             </span>
-          )}
+          ) : null}
         </div>
 
         {/* Tanggal & Badge Libur Tunggal (Tanpa Duplikasi) */}
@@ -226,23 +251,23 @@ export default async function AbsenPage({ params, searchParams }: PageProps) {
             <h1 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-slate-100">
               {formatIndonesia(date)}
             </h1>
-            {!(requiredShifts.length > 1 || Boolean(holiday)) && (
+            {!(requiredShifts.length > 1 || Boolean(holidayLabel) || hasScheduleOnShift) && (
               <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
                 {shiftLabel(shiftType)}
               </p>
             )}
           </div>
 
-          {holiday && (
+          {holidayLabel && (
             <span className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/80 px-2.5 py-1 rounded-full">
-              Libur: {holiday.name}
+              Libur: {holidayLabel}
             </span>
           )}
         </div>
       </div>
 
-      {/* Navigasi Pilihan Shift Piket (Pagi / Malam) - Khusus Hari Libur & Akhir Pekan */}
-      {(requiredShifts.length > 1 || Boolean(holiday)) && (
+      {/* Navigasi Pilihan Shift Piket (Pagi / Malam) - Hari Libur, Akhir Pekan, atau Ada Jadwal Shift 1 */}
+      {(requiredShifts.length > 1 || Boolean(holidayLabel) || hasScheduleOnShift || shiftType === 'pagi') && (
         <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-slate-800/80 rounded-xl border border-gray-200/60 dark:border-slate-700/60">
           <Link
             href={`/absen/${date}/pagi?job=${jobType}`}
