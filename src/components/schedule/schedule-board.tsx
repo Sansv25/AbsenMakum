@@ -959,7 +959,9 @@ export function ScheduleBoard({
     if (code) {
       if (!isAllowedShiftCode(code, 'freelance')) {
         setErrorMsg(
-          `Kode "${code}" tidak valid atau slot shift bertabrakan. Gunakan kode baku M/Q/T (1, 2, 1-2) atau L (khusus Freelance).`
+          code.includes('/')
+            ? 'Pembagian 2 shift (split) hanya untuk kombinasi tugas berbeda (misal T1/M2). Jika tugasnya sama di Shift 1 & 2, gunakan M1-2, Q1-2, atau T1-2.'
+            : `Kode "${code}" tidak valid. Gunakan kode baku M/Q/T (1, 2, 1-2) atau L (khusus Freelance).`
         );
         return;
       }
@@ -3722,15 +3724,20 @@ export function ScheduleBoard({
                   const otherSplitCode = pickerSplitMode
                     ? splitSlots[activeSplitSlot === 0 ? 1 : 0]
                     : '';
+                  const otherSplitCat = otherSplitCode
+                    ? getShiftCategory(otherSplitCode, shiftLegend)
+                    : null;
                   return availableCodes.map((opt) => {
                     const isCurrent = pickerSplitMode
                       ? splitSlots[activeSplitSlot] === opt.code
                       : singleTarget !== null && singleTarget.currentCode === opt.code;
-                    const overlapsOtherSlot =
+                    const optCat = getShiftCategory(opt.code, shiftLegend);
+                    const sameCategoryAsOther =
                       pickerSplitMode &&
-                      Boolean(otherSplitCode) &&
-                      (otherSplitCode === opt.code ||
-                        doShiftsConflictOnSameDay(otherSplitCode, opt.code, shiftLegend));
+                      Boolean(otherSplitCat) &&
+                      optCat === otherSplitCat;
+                    const fullSuggestion =
+                      optCat === 'marketer' ? 'M1-2' : optCat === 'qontak' ? 'Q1-2' : 'T1-2';
                     const conflictingEntry = dayEntries.find((e) =>
                       doShiftsConflictOnSameDay(e.code, opt.code, shiftLegend)
                     );
@@ -3739,7 +3746,7 @@ export function ScheduleBoard({
                       <button
                         key={opt.code}
                         type="button"
-                        disabled={overlapsOtherSlot}
+                        disabled={sameCategoryAsOther}
                         onClick={() => {
                           if (pickerSplitMode) {
                             setSplitSlots((prev) => {
@@ -3774,15 +3781,15 @@ export function ScheduleBoard({
                           </span>
                           <span
                             className={`text-[10px] block truncate ${
-                              overlapsOtherSlot
+                              sameCategoryAsOther
                                 ? 'text-rose-500 font-semibold'
                                 : takenBy
                                 ? 'text-amber-700 dark:text-amber-300 font-semibold'
                                 : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {overlapsOtherSlot
-                              ? `Bentrok dg ${otherSplitCode}`
+                            {sameCategoryAsOther
+                              ? `Tugas sama — pakai ${fullSuggestion}`
                               : takenBy
                               ? `Sudah: ${takenBy}`
                               : opt.shortDesc}

@@ -105,7 +105,12 @@ export function isAllowedShiftCode(
     return false;
   }
   if (first === second) return false;
-  return !doSingleShiftsConflictOnSameDay(first, second);
+  const catFirst = getShiftCategory(first);
+  const catSecond = getShiftCategory(second);
+  if (!catFirst || !catSecond || catFirst === catSecond) {
+    return false;
+  }
+  return true;
 }
 
 export interface ScheduleRosterMember {

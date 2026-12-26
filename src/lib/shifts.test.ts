@@ -120,10 +120,13 @@ assertEqual(doShiftsConflictOnSameDay('T1', 'T1'), true, 'T1 dan T1 bentrok (slo
 assertEqual(doShiftsConflictOnSameDay('T1', 'T1-2'), true, 'T1 dan T1-2 bentrok');
 assertEqual(doShiftsConflictOnSameDay('T2', 'T1-2'), true, 'T2 dan T1-2 bentrok');
 
-// Test 9: Split Cell (1 kotak dibagi 2 diagonal, contoh T1/T2 dan T1/M2)
-assertEqual(isAllowedShiftCode('T1/T2', 'magang'), true, 'Split cell T1/T2 diizinkan di Magang');
+// Test 9: Split Cell (1 kotak dibagi 2 diagonal hanya untuk job BERBEDA, misal T1/M2; T1+T2 harus pakai T1-2)
+assertEqual(isAllowedShiftCode('T1/T2', 'magang'), false, 'Split cell T1/T2 ditolak (gunakan T1-2)');
+assertEqual(isAllowedShiftCode('M1/M2', 'magang'), false, 'Split cell M1/M2 ditolak (gunakan M1-2)');
+assertEqual(isAllowedShiftCode('Q1/Q2', 'freelance'), false, 'Split cell Q1/Q2 ditolak (gunakan Q1-2)');
+assertEqual(isAllowedShiftCode('T1/M2', 'magang'), true, 'Split cell T1/M2 diizinkan di Magang');
 assertEqual(isAllowedShiftCode('T1/M2', 'freelance'), true, 'Split cell T1/M2 diizinkan di Freelance');
-assertEqual(isAllowedShiftCode('T1/M1', 'magang'), true, 'Split cell T1/M1 diizinkan');
+assertEqual(isAllowedShiftCode('T1/M1', 'magang'), true, 'Split cell T1/M1 beda job diizinkan');
 assertEqual(isAllowedShiftCode('T1/T1', 'magang'), false, 'Split cell T1/T1 identik ditolak');
 assertEqual(isAllowedShiftCode('T1/T1-2', 'magang'), false, 'Split cell T1/T1-2 overlap ditolak');
 assertEqual(isAllowedShiftCode('T1/L', 'freelance'), false, 'Split cell dengan L ditolak');
