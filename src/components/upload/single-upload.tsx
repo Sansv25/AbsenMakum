@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, useEffect } from 'react';
-import { Camera, Upload, Trash2, Loader2, CheckCircle2, Lock, ZoomIn, HardDrive, Eye } from 'lucide-react';
+import { Camera, Upload, Trash2, Loader2, CheckCircle2, Lock, ZoomIn, HardDrive, Eye, Clipboard } from 'lucide-react';
 import { CameraModal } from './camera-modal';
 import { ImageLightbox, formatFileSize, fetchImageMeta } from '@/components/ui/image-lightbox';
 import { compressImage, isImageFile } from '@/lib/image';
@@ -24,6 +24,7 @@ interface SingleUploadProps {
   onSaved: (attachment?: AttachmentWithUrl | null) => void;
   onAttendanceCreated?: (id: string) => void;
   canEdit?: boolean;
+  isOwner?: boolean;
   onOpenLightbox?: (url: string) => void;
   isPhotoRestricted?: boolean;
 }
@@ -41,6 +42,7 @@ export function SingleUpload({
   onSaved,
   onAttendanceCreated,
   canEdit = true,
+  isOwner = false,
   onOpenLightbox,
   isPhotoRestricted = false,
 }: SingleUploadProps) {
@@ -78,8 +80,109 @@ export function SingleUpload({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ownerQuickInputEnabled = isOwner && canEdit && !isPhotoRestricted;
+
+  async function handlePasteClipboardButton() {
+    if (!ownerQuickInputEnabled || uploading || deleting) return;
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) {
+        showAlert(
+          'Paste Gambar',
+          'Klik di dalam kartu ini lalu tekan Ctrl + V untuk menempelkan gambar.',
+          'info'
+        );
+        return;
+      }
+      setStatusMsg('Membaca clipboard...');
+      const clipboardItems = await navigator.clipboard.read();
+      for (const item of clipboardItems) {
+        for (const type of item.types) {
+          if (type.startsWith('image/')) {
+            const blob = await item.getType(type);
+            const ext = type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+            const file = new File([blob], `paste-${kind}-${Date.now()}.${ext}`, { type });
+            await handleFileProcess(file);
+            return;
+          }
+        }
+      }
+      setStatusMsg(null);
+      showAlert(
+        'Clipboard Kosong',
+        'Tidak ada gambar di clipboard. Salin gambar / screenshot terlebih dahulu lalu klik Paste lagi.',
+        'info'
+      );
+    } catch {
+      setStatusMsg(null);
+      showAlert(
+        'Akses Clipboard',
+        'Klik di dalam kartu ini lalu tekan Ctrl + V untuk menempelkan gambar langsung.',
+        'info'
+      );
+    }
+  }
+
+  function handleCardPaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    if (!ownerQuickInputEnabled || uploading || deleting) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'TEXTAREA' ||
+        (activeEl.tagName === 'INPUT' && (activeEl as HTMLInputElement).type === 'text'))
+    ) {
+      return;
+    }
+
+    let pastedFile: File | null = null;
+    if (e.clipboardData?.items) {
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.type.startsWith('image/')) {
+          pastedFile = item.getAsFile();
+          if (pastedFile) break;
+        }
+      }
+    } else if (e.clipboardData?.files?.[0] && e.clipboardData.files[0].type.startsWith('image/')) {
+      pastedFile = e.clipboardData.files[0];
+    }
+
+    if (pastedFile) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopImmediatePropagation?.();
+      void handleFileProcess(pastedFile);
+    }
+  }
+
+  function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerQuickInputEnabled || uploading || deleting) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  }
+
+  function handleDragLeave(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerQuickInputEnabled) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setIsDragging(false);
+    }
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerQuickInputEnabled || uploading || deleting) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      const imgFile = Array.from(files).find(isImageFile) || files[0];
+      if (imgFile) {
+        void handleFileProcess(imgFile);
+      }
+    }
+  }
 
   async function handleFileProcess(file: File) {
     if (!isImageFile(file)) {
@@ -215,13 +318,31 @@ export function SingleUpload({
   }
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-gray-100 dark:border-slate-800 shadow-sm space-y-3">
-      <div className="flex items-center justify-between">
+    <div
+      tabIndex={ownerQuickInputEnabled ? 0 : undefined}
+      onPaste={handleCardPaste}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`bg-white dark:bg-slate-900 rounded-2xl p-5 border shadow-sm space-y-3 transition-colors outline-none ${
+        isDragging
+          ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/40 dark:bg-blue-950/30'
+          : ownerQuickInputEnabled
+          ? 'border-gray-100 dark:border-slate-800 focus:border-blue-400 dark:focus:border-blue-600'
+          : 'border-gray-100 dark:border-slate-800'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <h3 className="font-semibold text-gray-900 dark:text-slate-100 text-sm flex items-center gap-2">
           {title}
           {attachment && (
             <span className="text-xs font-normal text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/60 border border-green-200 dark:border-green-800 px-2 py-0.5 rounded-full flex items-center gap-1">
               <CheckCircle2 className="h-3 w-3" /> Ada foto
+            </span>
+          )}
+          {ownerQuickInputEnabled && (
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+              Owner: Paste / Drag
             </span>
           )}
         </h3>
@@ -296,7 +417,19 @@ export function SingleUpload({
           </div>
 
           {canEdit && !isPhotoRestricted ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {ownerQuickInputEnabled && (
+                <button
+                  type="button"
+                  onClick={handlePasteClipboardButton}
+                  disabled={uploading || deleting}
+                  className="py-2 px-3 border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold rounded-xl transition-colors min-h-[44px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  title="Tempel gambar dari clipboard (atau fokus kartu lalu Ctrl+V / drag gambar ke kartu)"
+                >
+                  <Clipboard className="h-4 w-4" />
+                  <span>Paste</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -334,12 +467,34 @@ export function SingleUpload({
           )}
         </div>
       ) : canEdit ? (
-        <div className="border-2 border-dashed border-gray-200 dark:border-slate-700 rounded-2xl p-6 text-center space-y-4 hover:border-blue-400 dark:hover:border-blue-500 bg-gray-50/40 dark:bg-slate-800/30 transition-colors">
+        <div
+          className={`border-2 border-dashed rounded-2xl p-6 text-center space-y-4 transition-colors ${
+            isDragging
+              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+              : 'border-gray-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 bg-gray-50/40 dark:bg-slate-800/30'
+          }`}
+        >
           <p className="text-xs text-gray-500 dark:text-slate-400">
-            Ambil foto selfie di meja kerja dengan kamera atau pilih dari galeri perangkat.
+            {ownerQuickInputEnabled
+              ? isDragging
+                ? 'Lepaskan gambar di sini untuk mengunggah foto...'
+                : 'Ambil foto dengan kamera, pilih file, drag & drop gambar ke kotak ini, atau paste (Ctrl+V / tombol Paste).'
+              : 'Ambil foto selfie di meja kerja dengan kamera atau pilih dari galeri perangkat.'}
           </p>
 
-          <div className="flex flex-col sm:flex-row gap-2 justify-center">
+          <div className="flex flex-col sm:flex-row gap-2 justify-center flex-wrap">
+            {ownerQuickInputEnabled && (
+              <button
+                type="button"
+                onClick={handlePasteClipboardButton}
+                disabled={uploading}
+                className="py-2.5 px-4 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold text-xs rounded-xl transition-colors min-h-[44px] flex items-center justify-center gap-2 cursor-pointer"
+                title="Tempel screenshot/gambar langsung dari clipboard"
+              >
+                <Clipboard className="h-4 w-4" />
+                Paste Gambar
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setCameraOpen(true)}

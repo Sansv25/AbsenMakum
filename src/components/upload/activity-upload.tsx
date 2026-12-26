@@ -32,6 +32,7 @@ interface ActivityUploadProps {
   onSaved: (items?: AttachmentWithUrl[]) => void;
   onAttendanceCreated?: (id: string) => void;
   canEdit?: boolean;
+  isOwner?: boolean;
   onOpenLightbox?: (url: string) => void;
   isPhotoRestricted?: boolean;
 }
@@ -47,6 +48,7 @@ export function ActivityUpload({
   onSaved,
   onAttendanceCreated,
   canEdit = true,
+  isOwner = false,
   onOpenLightbox,
   isPhotoRestricted = false,
 }: ActivityUploadProps) {
@@ -64,8 +66,10 @@ export function ActivityUpload({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ownerDragEnabled = isOwner && canEdit && !isPhotoRestricted;
 
   const count = items.length;
   const isFulfilled = count >= 2;
@@ -167,6 +171,7 @@ export function ActivityUpload({
     if (!canEdit) return;
 
     function handleWindowPaste(e: ClipboardEvent) {
+      if (e.defaultPrevented) return;
       const activeEl = document.activeElement;
       if (
         activeEl &&
@@ -291,8 +296,42 @@ export function ActivityUpload({
     }
   }
 
+  function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerDragEnabled || uploading) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  }
+
+  function handleDragLeave(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerDragEnabled) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setIsDragging(false);
+    }
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    if (!ownerDragEnabled || uploading) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void handleFileProcess(files);
+    }
+  }
+
   return (
-    <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 sm:p-5 shadow-sm space-y-4 transition-colors ${
+        isDragging
+          ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/40 dark:bg-blue-950/30'
+          : 'border-gray-100 dark:border-slate-800'
+      }`}
+    >
       {/* Header bar */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
@@ -300,6 +339,11 @@ export function ActivityUpload({
             <h3 className="font-bold text-gray-900 dark:text-slate-100 text-sm sm:text-base">
               3. Bukti Aktivitas Piket
             </h3>
+            {ownerDragEnabled && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                Owner: Drag &amp; Paste
+              </span>
+            )}
             {isFulfilled ? (
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-400 font-semibold border border-green-200 dark:border-green-800 inline-flex items-center gap-1 whitespace-nowrap">
                 <CheckCircle2 className="h-3 w-3" /> {count} Foto (Lengkap)
@@ -315,7 +359,11 @@ export function ActivityUpload({
             )}
           </div>
           <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
-            Unggah foto dokumentasi kegiatan piket yang sedang berjalan (minimal 2 foto berbeda).
+            {ownerDragEnabled
+              ? isDragging
+                ? 'Lepaskan gambar di sini untuk mengunggah foto aktivitas...'
+                : 'Unggah foto dokumentasi kegiatan piket (minimal 2 foto). Khusus Owner: bisa drag & drop gambar langsung ke kartu ini atau paste.'
+              : 'Unggah foto dokumentasi kegiatan piket yang sedang berjalan (minimal 2 foto berbeda).'}
           </p>
         </div>
 

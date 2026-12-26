@@ -454,6 +454,7 @@ export function AttendanceFormClient({
         onSaved={handleMulaiSaved}
         onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
+        isOwner={isOwner}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
       />
@@ -473,6 +474,7 @@ export function AttendanceFormClient({
         onSaved={handleSelesaiSaved}
         onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
+        isOwner={isOwner}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
       />
@@ -490,6 +492,7 @@ export function AttendanceFormClient({
         onSaved={handleAktivitasSaved}
         onAttendanceCreated={setActiveAttendanceId}
         canEdit={canEdit}
+        isOwner={isOwner}
         onOpenLightbox={handleOpenLightbox}
         isPhotoRestricted={isPhotoRestricted}
       />
