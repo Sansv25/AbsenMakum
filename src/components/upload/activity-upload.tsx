@@ -19,7 +19,7 @@ import { createClient } from '@/lib/supabase/client';
 import { showAlert, showConfirm, showToast } from '@/lib/swal';
 import { claimDeviceAction, ensureAttendanceAction } from '@/app/(app)/absen/[date]/[shift]/actions';
 import type { AttachmentWithUrl } from '@/lib/data/attendance';
-import type { ShiftType, JobType } from '@/lib/supabase/types';
+import { MAX_ACTIVITY_PHOTOS, type ShiftType, type JobType } from '@/lib/supabase/types';
 
 interface ActivityUploadProps {
   attendanceId: string;
@@ -73,15 +73,35 @@ export function ActivityUpload({
 
   const count = items.length;
   const isFulfilled = count >= 2;
+  const isAtMax = count >= MAX_ACTIVITY_PHOTOS;
 
   async function handleFileProcess(files: FileList | File[]) {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || uploading) return;
     const fileArray = Array.from(files);
     const validFiles = fileArray.filter(isImageFile);
 
     if (validFiles.length === 0) {
       showAlert('Format Tidak Didukung', 'Harap pilih file gambar yang valid (JPG, PNG, WebP, HEIC).', 'warning');
       return;
+    }
+
+    const remainingSlots = Math.max(0, MAX_ACTIVITY_PHOTOS - items.length);
+    if (remainingSlots <= 0) {
+      showAlert(
+        'Batas Maksimal Tercapai',
+        `Foto aktivitas maksimal ${MAX_ACTIVITY_PHOTOS} foto per absensi. Hapus salah satu foto jika ingin mengganti.`,
+        'warning'
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    const filesToUpload = validFiles.slice(0, remainingSlots);
+    if (validFiles.length > remainingSlots) {
+      showToast(
+        `Maksimal ${MAX_ACTIVITY_PHOTOS} foto aktivitas. Hanya ${remainingSlots} foto pertama yang diunggah.`,
+        'info'
+      );
     }
 
     try {
@@ -97,17 +117,17 @@ export function ActivityUpload({
         onAttendanceCreated?.(targetAttendanceId);
       }
 
-      let currentOrder = items.length;
+      let currentOrder = items.reduce((max, x) => Math.max(max, x.sort_order ?? -1), -1) + 1;
 
       const newItems: AttachmentWithUrl[] = [];
 
-      for (let i = 0; i < validFiles.length; i++) {
-        const file = validFiles[i];
+      for (let i = 0; i < filesToUpload.length; i++) {
+        const file = filesToUpload[i];
 
-        setStatusMsg(`Mengompres foto ${i + 1} dari ${validFiles.length} (~2MB)...`);
+        setStatusMsg(`Mengompres foto ${i + 1} dari ${filesToUpload.length} (~2MB)...`);
         const compressed = await compressImage(file);
 
-        setStatusMsg(`Mengunggah foto ${i + 1} dari ${validFiles.length}...`);
+        setStatusMsg(`Mengunggah foto ${i + 1} dari ${filesToUpload.length}...`);
         const uuid = crypto.randomUUID();
         const storagePath = `${userId}/${workDate}/${shiftType}/aktivitas-${uuid}.jpg`;
 
@@ -132,7 +152,10 @@ export function ActivityUpload({
           .select()
           .single();
 
-        if (dbError) throw new Error(dbError.message);
+        if (dbError) {
+          await supabase.storage.from('evidence').remove([storagePath]).catch(() => {});
+          throw new Error(dbError.message);
+        }
 
         const { data: signed } = await supabase.storage
           .from('evidence')
@@ -201,14 +224,16 @@ export function ActivityUpload({
 
       if (files.length > 0) {
         e.preventDefault();
-        showToast('Screenshot terdeteksi dari clipboard!', 'info');
+        if (items.length < MAX_ACTIVITY_PHOTOS && !uploading) {
+          showToast('Screenshot terdeteksi dari clipboard!', 'info');
+        }
         handleFileProcess(files);
       }
     }
 
     window.addEventListener('paste', handleWindowPaste);
     return () => window.removeEventListener('paste', handleWindowPaste);
-  }, [canEdit, items.length, attendanceId]);
+  }, [canEdit, items.length, attendanceId, uploading]);
 
   async function handlePasteClipboard() {
     if (!canEdit || uploading) return;
@@ -346,15 +371,15 @@ export function ActivityUpload({
             )}
             {isFulfilled ? (
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-400 font-semibold border border-green-200 dark:border-green-800 inline-flex items-center gap-1 whitespace-nowrap">
-                <CheckCircle2 className="h-3 w-3" /> {count} Foto (Lengkap)
+                <CheckCircle2 className="h-3 w-3" /> {count} / {MAX_ACTIVITY_PHOTOS} Foto ({isAtMax ? 'Maksimal' : 'Lengkap'})
               </span>
             ) : count === 1 ? (
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-400 font-semibold border border-amber-300 dark:border-amber-800 inline-flex items-center gap-1 whitespace-nowrap">
-                <AlertCircle className="h-3 w-3" /> 1 / 2 Foto (Kurang 1 Foto)
+                <AlertCircle className="h-3 w-3" /> 1 / 2 Foto (Kurang 1 • Maks. {MAX_ACTIVITY_PHOTOS})
               </span>
             ) : (
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-400 font-semibold border border-red-200 dark:border-red-800 inline-flex items-center gap-1 whitespace-nowrap">
-                <AlertCircle className="h-3 w-3" /> Wajib Minimal 2 Foto
+                <AlertCircle className="h-3 w-3" /> Wajib 2–{MAX_ACTIVITY_PHOTOS} Foto
               </span>
             )}
           </div>
@@ -362,8 +387,8 @@ export function ActivityUpload({
             {ownerDragEnabled
               ? isDragging
                 ? 'Lepaskan gambar di sini untuk mengunggah foto aktivitas...'
-                : 'Unggah foto dokumentasi kegiatan piket (minimal 2 foto). Khusus Owner: bisa drag & drop gambar langsung ke kartu ini atau paste.'
-              : 'Unggah foto dokumentasi kegiatan piket yang sedang berjalan (minimal 2 foto berbeda).'}
+                : `Unggah foto dokumentasi kegiatan piket (minimal 2, maksimal ${MAX_ACTIVITY_PHOTOS} foto). Khusus Owner: bisa drag & drop gambar langsung ke kartu ini atau paste.`
+              : `Unggah foto dokumentasi kegiatan piket yang sedang berjalan (minimal 2, maksimal ${MAX_ACTIVITY_PHOTOS} foto berbeda).`}
           </p>
         </div>
 
@@ -373,9 +398,13 @@ export function ActivityUpload({
             <button
               type="button"
               onClick={handlePasteClipboard}
-              disabled={uploading}
-              className="flex-1 sm:flex-initial px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 min-h-[38px] shadow-2xs"
-              title="Paste screenshot langsung dari clipboard (atau tekan Ctrl + V)"
+              disabled={uploading || isAtMax}
+              className="flex-1 sm:flex-initial px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 disabled:cursor-not-allowed text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 min-h-[38px] shadow-2xs"
+              title={
+                isAtMax
+                  ? `Maksimal ${MAX_ACTIVITY_PHOTOS} foto aktivitas sudah tercapai`
+                  : 'Paste screenshot langsung dari clipboard (atau tekan Ctrl + V)'
+              }
             >
               <Clipboard className="h-4 w-4" />
               <span>Paste Screenshot</span>
@@ -384,9 +413,13 @@ export function ActivityUpload({
             <button
               type="button"
               onClick={() => setCameraOpen(true)}
-              disabled={uploading}
-              className="flex-1 sm:flex-initial px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-sm min-h-[38px]"
-              title="Ambil foto menggunakan kamera"
+              disabled={uploading || isAtMax}
+              className="flex-1 sm:flex-initial px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-sm min-h-[38px]"
+              title={
+                isAtMax
+                  ? `Maksimal ${MAX_ACTIVITY_PHOTOS} foto aktivitas sudah tercapai`
+                  : 'Ambil foto menggunakan kamera'
+              }
             >
               <Camera className="h-4 w-4" />
               <span>Kamera</span>
@@ -395,9 +428,13 @@ export function ActivityUpload({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-              className="flex-1 sm:flex-initial px-3 py-1.5 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 min-h-[38px]"
-              title="Pilih file foto dari galeri"
+              disabled={uploading || isAtMax}
+              className="flex-1 sm:flex-initial px-3 py-1.5 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-gray-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 min-h-[38px]"
+              title={
+                isAtMax
+                  ? `Maksimal ${MAX_ACTIVITY_PHOTOS} foto aktivitas sudah tercapai`
+                  : 'Pilih file foto dari galeri'
+              }
             >
               <Upload className="h-4 w-4" />
               <span>Galeri</span>
@@ -606,8 +643,8 @@ export function ActivityUpload({
           </div>
         )}
 
-        {/* Slot tambah foto tambahan jika sudah memenuhi minimal 2 */}
-        {count >= 2 && canEdit && (
+        {/* Slot tambah foto tambahan jika sudah memenuhi minimal 2 dan belum mencapai maksimal 5 */}
+        {count >= 2 && count < MAX_ACTIVITY_PHOTOS && canEdit && (
           <div
             onClick={() => setCameraOpen(true)}
             className="aspect-video sm:aspect-square rounded-2xl border-2 border-dashed border-gray-300 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-600 bg-gray-50/50 dark:bg-slate-800/40 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-1.5 transition-all cursor-pointer active:scale-[0.98]"
@@ -620,7 +657,7 @@ export function ActivityUpload({
               Tambah Foto
             </span>
             <span className="text-[10px] text-gray-400 dark:text-slate-500 font-medium">
-              (Opsional) • Ketuk Kamera
+              (Opsional • Maks. {MAX_ACTIVITY_PHOTOS})
             </span>
           </div>
         )}

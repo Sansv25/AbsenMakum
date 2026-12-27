@@ -5,6 +5,7 @@ export type AppRole = 'owner' | 'admin' | 'senior' | 'piket' | 'freelance' | 'ma
 export type ShiftType = 'pagi' | 'malam';
 export type JobType = 'marketer' | 'qontak' | 'tiket';
 export type AttachmentKind = 'mulai' | 'selesai' | 'ticket' | 'aktivitas';
+export const MAX_ACTIVITY_PHOTOS = 5;
 export type ShiftStatus = 'kosong' | 'sebagian' | 'lengkap';
 export type DayStatus = 'kosong' | 'sebagian' | 'lengkap' | 'belum';
 
