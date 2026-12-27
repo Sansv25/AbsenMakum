@@ -27,9 +27,11 @@ import {
   Briefcase,
   Blocks,
   CalendarDays,
+  Download,
 } from 'lucide-react';
 import { logout } from '@/app/(auth)/login/actions';
 import { IconnetLogo } from '@/components/ui/iconnet-logo';
+import { usePwaInstall } from '@/components/pwa/pwa-provider';
 import type { AppRole } from '@/lib/supabase/types';
 
 export interface NavItem {
@@ -366,6 +368,7 @@ export function AppNavigation({
     pendingSwapCount
   );
   const allNavItems = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
+  const { canInstall, promptInstall } = usePwaInstall();
   const displayName = userName || userEmail || 'Pengguna';
   const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
 
@@ -464,7 +467,17 @@ export function AppNavigation({
         </div>
 
         {/* Bottom User Card in Desktop */}
-        <div className="pt-3 border-t border-gray-100 dark:border-slate-800 mt-auto">
+        <div className="pt-3 border-t border-gray-100 dark:border-slate-800 mt-auto space-y-2">
+          {canInstall && (
+            <button
+              type="button"
+              onClick={() => void promptInstall()}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Install Aplikasi</span>
+            </button>
+          )}
           <Link
             href="/profil"
             title={`${displayName}${userEmail ? ` (${userEmail})` : ''} — Klik untuk buka Profil`}
@@ -576,8 +589,21 @@ export function AppNavigation({
               ))}
             </div>
 
-            {/* Drawer Footer: Logout */}
-            <div className="pt-3 border-t border-gray-100 dark:border-slate-800 mt-auto">
+            {/* Drawer Footer: Install PWA + Logout */}
+            <div className="pt-3 border-t border-gray-100 dark:border-slate-800 mt-auto space-y-2">
+              {canInstall && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    void promptInstall();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 rounded-xl transition-colors min-h-[42px]"
+                >
+                  <Download className="h-4 w-4" />
+                  Install Aplikasi (PWA)
+                </button>
+              )}
               <form action={logout}>
                 <button
                   type="submit"
@@ -628,6 +654,17 @@ export function AppNavigation({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {canInstall && (
+              <button
+                type="button"
+                onClick={() => void promptInstall()}
+                className="p-2 text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg transition-colors min-h-[40px] flex items-center justify-center"
+                aria-label="Install Aplikasi"
+                title="Install Aplikasi"
+              >
+                <Download className="h-4 w-4" />
+              </button>
+            )}
             <Link
               href="/profil"
               className="p-1.5 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors min-h-[40px] flex items-center justify-center"
