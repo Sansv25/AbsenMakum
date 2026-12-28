@@ -25,6 +25,7 @@ export async function middleware(request: NextRequest) {
 
   // Endpoint cron, webhook Fonnte, vCard bot, file HTML verifikasi statis, dan proxy auth tidak perlu diproses ulang oleh auth middleware
   if (
+    pathname === '/favicon.ico' ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js' ||
     pathname.startsWith('/icons/') ||
