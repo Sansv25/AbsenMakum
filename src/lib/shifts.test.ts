@@ -4,6 +4,7 @@ import {
   ALLOWED_MAGANG_SHIFT_CODES,
   SHIFT_OPTIONS,
   doShiftsConflictOnSameDay,
+  getMissingScheduleJobsForDay,
   getShiftMeta,
   getShiftScoreWeight,
   getSplitShiftMetas,
@@ -158,5 +159,27 @@ assertEqual(getShiftScoreWeight('Q1-2'), 2, 'Skor Q1-2 = 2');
 assertEqual(getShiftScoreWeight('T1-2'), 2, 'Skor T1-2 = 2');
 assertEqual(getShiftScoreWeight('T1/M2'), 2, 'Skor split T1/M2 = 2');
 assertEqual(getShiftScoreWeight('L'), 0, 'Skor L = 0');
+
+// Test 11: Deteksi shift belum lengkap untuk Hari Biasa vs Tanggal Merah / Akhir Pekan
+assertEqual(
+  getMissingScheduleJobsForDay(['M2', 'Q2', 'T2'], false),
+  [],
+  'Hari biasa dengan M2, Q2, T2 lengkap'
+);
+assertEqual(
+  getMissingScheduleJobsForDay(['M2', 'Q2', 'T1'], false),
+  ['Ticket (T2)'],
+  'Hari biasa T1 saja belum lengkap T2'
+);
+assertEqual(
+  getMissingScheduleJobsForDay(['M2', 'Q1', 'T1-2'], true),
+  ['Marketer Shift 1 (M1)', 'Qontak Shift 2 (Q2)'],
+  'Tanggal merah wajib Pagi & Malam: M2 & Q1 kurang M1 & Q2, T1-2 lengkap'
+);
+assertEqual(
+  getMissingScheduleJobsForDay(['M1-2', 'Q1', 'Q2', 'T1/M2', 'T2'], true),
+  [],
+  'Tanggal merah lengkap bila seluruh M/Q/T terisi Pagi & Malam (gabungan 1-2, terpisah, atau split)'
+);
 
 console.log('Semua uji shift, legenda & insentif sukses!');

@@ -651,6 +651,57 @@ export function getShiftScoreWeight(rawCode?: string | null): number {
   return total;
 }
 
+/**
+ * Mengecek kelengkapan slot kerja Marketer, Qontak, dan Ticket untuk 1 tanggal.
+ * - Hari biasa: wajib Shift 2 / Malam (M2, Q2, T2 atau *1-2).
+ * - Tanggal merah / akhir pekan: wajib Shift 1 (Pagi) DAN Shift 2 (Malam) untuk M, Q, T.
+ */
+export function getMissingScheduleJobsForDay(
+  daySubCodes: string[],
+  isRedDate: boolean,
+  customLegend: ShiftCodeMeta[] = SHIFT_OPTIONS
+): string[] {
+  const coverage: Record<'marketer' | 'qontak' | 'ticket', { pagi: boolean; malam: boolean }> = {
+    marketer: { pagi: false, malam: false },
+    qontak: { pagi: false, malam: false },
+    ticket: { pagi: false, malam: false },
+  };
+
+  for (const raw of daySubCodes) {
+    for (const sub of splitScheduleCellCodes(raw)) {
+      const cat = getShiftCategory(sub, customLegend);
+      if (cat !== 'marketer' && cat !== 'qontak' && cat !== 'ticket') continue;
+      const slots = getCodeShiftSlots(sub);
+      if (slots.pagi) coverage[cat].pagi = true;
+      if (slots.malam) coverage[cat].malam = true;
+    }
+  }
+
+  const jobs: Array<{ key: 'marketer' | 'qontak' | 'ticket'; label: string; prefix: string }> = [
+    { key: 'marketer', label: 'Marketer', prefix: 'M' },
+    { key: 'qontak', label: 'Qontak', prefix: 'Q' },
+    { key: 'ticket', label: 'Ticket', prefix: 'T' },
+  ];
+
+  const missing: string[] = [];
+  for (const job of jobs) {
+    const c = coverage[job.key];
+    if (isRedDate) {
+      if (!c.pagi && !c.malam) {
+        missing.push(`${job.label} (${job.prefix}1 & ${job.prefix}2)`);
+      } else if (!c.pagi) {
+        missing.push(`${job.label} Shift 1 (${job.prefix}1)`);
+      } else if (!c.malam) {
+        missing.push(`${job.label} Shift 2 (${job.prefix}2)`);
+      }
+    } else if (!c.malam) {
+      missing.push(`${job.label} (${job.prefix}2)`);
+    }
+  }
+
+  return missing;
+}
+
 function doSingleShiftsConflictOnSameDay(
   codeA: string,
   codeB: string,

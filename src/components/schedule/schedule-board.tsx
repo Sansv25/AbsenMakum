@@ -63,6 +63,7 @@ import {
   getScheduleSettingKey,
   getShiftCategory,
   getShiftCategoryLabel,
+  getMissingScheduleJobsForDay,
   getShiftMeta,
   getShiftScoreWeight,
   getSplitShiftMetas,
@@ -1408,9 +1409,6 @@ export function ScheduleBoard({
     ];
 
     for (const col of columns) {
-      let hasMarketer = false;
-      let hasQontak = false;
-      let hasTicket = false;
       const dayEntries: Array<{
         key: string;
         name: string;
@@ -1427,10 +1425,6 @@ export function ScheduleBoard({
         const subCodes = splitScheduleCellCodes(c);
         for (const sub of subCodes) {
           const cat = getShiftCategory(sub, shiftLegend);
-          if (cat === 'marketer') hasMarketer = true;
-          else if (cat === 'qontak') hasQontak = true;
-          else if (cat === 'ticket') hasTicket = true;
-
           dayEntries.push({
             key: makeCellKey(item.section, item.row.id, col.dateStr),
             name: item.row.name,
@@ -1468,10 +1462,11 @@ export function ScheduleBoard({
         owners: holders.map((h) => h.label),
       }));
 
-      const missingJobs: string[] = [];
-      if (!hasMarketer) missingJobs.push('Marketer');
-      if (!hasQontak) missingJobs.push('Qontak');
-      if (!hasTicket) missingJobs.push('Ticket');
+      const missingJobs = getMissingScheduleJobsForDay(
+        dayEntries.map((d) => d.code),
+        col.isRedDate,
+        shiftLegend
+      );
 
       if (missingJobs.length > 0 || duplicates.length > 0) {
         incompleteDays.push({
@@ -3306,7 +3301,7 @@ export function ScheduleBoard({
               <span>Hari yang Belum Lengkap Kerjaannya</span>
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Cek gabungan jadwal Magang &amp; Freelance tiap tanggal (minimal 1 Marketer, 1 Qontak, 1 Ticket).
+              Cek gabungan jadwal Magang &amp; Freelance tiap tanggal (hari biasa: M2, Q2, T2; tanggal merah/akhir pekan: wajib Shift 1 &amp; Shift 2 untuk M, Q, T).
             </p>
           </div>
 
