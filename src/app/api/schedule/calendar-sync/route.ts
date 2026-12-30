@@ -11,6 +11,7 @@ import {
   deleteGoogleCalendarTestEvents,
   getGoogleCalendarReminderSettings,
   saveGoogleCalendarReminderSettings,
+  syncScheduleMonthChunkToGoogleCalendar,
   syncScheduleMonthToGoogleCalendar,
   testGoogleCalendarConnection,
   type GoogleCalendarReminderSettings,
@@ -65,9 +66,13 @@ export async function POST(request: Request) {
       | 'test_event'
       | 'delete_test_events'
       | 'clear_month'
+      | 'sync_chunk'
       | 'sync_month';
     month?: string;
     includePastDays?: boolean;
+    chunkIndex?: number;
+    chunkSize?: number;
+    accumulated?: { created: number; updated: number; skipped: number; deleted: number };
     testEmail?: string;
     settings?: Partial<GoogleCalendarReminderSettings>;
   };
@@ -148,6 +153,41 @@ export async function POST(request: Request) {
       );
     }
     return NextResponse.json({ ...clearRes, settings: updatedSettings });
+  }
+
+  if (body.action === 'sync_chunk') {
+    const chunkIndex = Number(body.chunkIndex || 0);
+    if (chunkIndex === 0 && body.settings) {
+      await saveGoogleCalendarReminderSettings(body.settings, supabase);
+    }
+    const chunkRes = await syncScheduleMonthChunkToGoogleCalendar(
+      month,
+      {
+        chunkIndex,
+        chunkSize: body.chunkSize || 10,
+        overrideSettings: body.settings,
+        baseUrl,
+        includePastDays: Boolean(body.includePastDays),
+        accumulated: body.accumulated,
+      },
+      supabase
+    );
+    const updatedSettings = await getGoogleCalendarReminderSettings(supabase);
+    if (!chunkRes.ok) {
+      return NextResponse.json(
+        {
+          error: chunkRes.error || 'Sinkronisasi batch Google Calendar gagal.',
+          settings: updatedSettings,
+          chunkIndex: chunkRes.chunkIndex,
+          totalChunks: chunkRes.totalChunks,
+        },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({
+      ...chunkRes,
+      settings: updatedSettings,
+    });
   }
 
   if (body.action === 'sync_month') {

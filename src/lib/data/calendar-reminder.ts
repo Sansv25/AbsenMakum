@@ -1039,7 +1039,7 @@ export async function syncScheduleMonthToGoogleCalendar(
     };
   }
 
-  const chunkSize = 25;
+  const chunkSize = 12;
   const chunks: CalendarSyncEventPayload[][] = [];
   if (built.events.length === 0) {
     chunks.push([]);
@@ -1088,7 +1088,7 @@ export async function syncScheduleMonthToGoogleCalendar(
         finalizeCleanup: isLast,
         ...(isLast ? { activeKeys } : {}),
       },
-      30000
+      45000
     );
 
     if (!res.ok) {
@@ -1163,6 +1163,148 @@ export async function syncScheduleMonthToGoogleCalendar(
     skipped: totalSkipped,
     deleted: totalDeleted,
     totalEvents: built.events.length,
+    calendarName,
+  };
+}
+
+export async function syncScheduleMonthChunkToGoogleCalendar(
+  month: string,
+  options: {
+    chunkIndex: number;
+    chunkSize?: number;
+    overrideSettings?: Partial<GoogleCalendarReminderSettings>;
+    baseUrl?: string;
+    includePastDays?: boolean;
+    accumulated?: { created: number; updated: number; skipped: number; deleted: number };
+  },
+  customClient?: SupabaseClient | null
+): Promise<{
+  ok: boolean;
+  month: string;
+  chunkIndex: number;
+  totalChunks: number;
+  processedEvents: number;
+  totalEvents: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  deleted: number;
+  calendarName?: string;
+  error?: string;
+}> {
+  const supabase = customClient || (await createClient());
+  const built = await buildMonthlyCalendarEventsPayload(
+    month,
+    options.overrideSettings,
+    supabase,
+    {
+      baseUrl: options.baseUrl,
+      includePastDays: options.includePastDays,
+    }
+  );
+
+  if (!built.settings.webhookUrl) {
+    return {
+      ok: false,
+      month,
+      chunkIndex: options.chunkIndex,
+      totalChunks: 1,
+      processedEvents: 0,
+      totalEvents: built.events.length,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      deleted: 0,
+      error: 'URL Web App Google Apps Script belum diisi.',
+    };
+  }
+
+  const size = Math.max(5, Math.min(25, Math.round(options.chunkSize || 10)));
+  const totalChunks = Math.max(1, Math.ceil(built.events.length / size));
+  const safeIndex = Math.max(0, Math.min(totalChunks - 1, Math.floor(options.chunkIndex || 0)));
+  const start = safeIndex * size;
+  const slice = built.events.slice(start, start + size);
+  const isLast = safeIndex === totalChunks - 1;
+  const activeKeys = isLast ? built.events.map((e) => e.key) : undefined;
+
+  const res = await postToCalendarAppsScript(
+    built.settings,
+    {
+      action: 'sync_events',
+      month,
+      rangeStartIso: built.rangeStartIso,
+      rangeEndIso: built.rangeEndIso,
+      calendarName: built.settings.calendarName,
+      sendGuestInvites: built.settings.sendGuestInvites,
+      reminderMinutesBefore: built.settings.reminderMinutesBefore,
+      secondReminderAtStart: built.settings.secondReminderAtStart,
+      events: slice,
+      finalizeCleanup: isLast,
+      ...(activeKeys ? { activeKeys } : {}),
+    },
+    45000
+  );
+
+  if (!res.ok) {
+    const errMsg = res.error || 'Gagal menyinkronkan ke Google Calendar.';
+    await saveGoogleCalendarReminderSettings(
+      {
+        lastSyncAt: new Date().toISOString(),
+        lastSyncMonth: month,
+        lastSyncStatus: `Gagal (${safeIndex + 1}/${totalChunks}): ${errMsg}`,
+      },
+      supabase
+    ).catch(() => {});
+
+    return {
+      ok: false,
+      month,
+      chunkIndex: safeIndex,
+      totalChunks,
+      processedEvents: start,
+      totalEvents: built.events.length,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      deleted: 0,
+      error: errMsg,
+    };
+  }
+
+  const created = res.created || 0;
+  const updated = res.updated || 0;
+  const skipped = res.skipped || 0;
+  const deleted = res.deleted || 0;
+  const calendarName = res.calendarName || built.settings.calendarName;
+
+  if (isLast) {
+    const totC = (options.accumulated?.created || 0) + created;
+    const totU = (options.accumulated?.updated || 0) + updated;
+    const totS = (options.accumulated?.skipped || 0) + skipped;
+    const totD = (options.accumulated?.deleted || 0) + deleted;
+    const statusText = `Sukses (${calendarName}): +${totC} baru, ${totU} diubah, ${totS} tetap, ${totD} dihapus`;
+    await saveGoogleCalendarReminderSettings(
+      {
+        lastSyncAt: new Date().toISOString(),
+        lastSyncMonth: month,
+        lastSyncStatus: statusText,
+        lastSyncedCount: built.events.length,
+      },
+      supabase
+    ).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    month,
+    chunkIndex: safeIndex,
+    totalChunks,
+    processedEvents: Math.min(built.events.length, start + slice.length),
+    totalEvents: built.events.length,
+    created,
+    updated,
+    skipped,
+    deleted,
     calendarName,
   };
 }

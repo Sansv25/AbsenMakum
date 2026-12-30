@@ -55,8 +55,21 @@ export function CalendarReminderClient({
   const [deletingTestEvents, setDeletingTestEvents] = useState(false);
   const [clearingMonth, setClearingMonth] = useState(false);
   const [syncingMonth, setSyncingMonth] = useState(false);
+  const [syncProgressText, setSyncProgressText] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(!initialSettings.webhookUrl);
+
+  async function parseJsonSafe(res: Response) {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      const cleanSnippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+      throw new Error(
+        `Server mengembalikan respon bukan JSON (HTTP ${res.status})${cleanSnippet ? `: ${cleanSnippet}` : ''}`
+      );
+    }
+  }
 
   async function refreshMonthPreview(nextMonth = selectedMonth, past = includePastDays) {
     setLoadingPreview(true);
@@ -65,7 +78,7 @@ export function CalendarReminderClient({
         `/api/schedule/calendar-sync?month=${encodeURIComponent(nextMonth)}&includePast=${past ? '1' : '0'}`,
         { cache: 'no-store' }
       );
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Gagal memuat preview kalender');
       if (data.settings) setSettings(data.settings);
       if (data.preview) setPreview(data.preview);
@@ -90,7 +103,7 @@ export function CalendarReminderClient({
           settings: nextSettings,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Gagal menyimpan pengaturan');
       if (data.settings) setSettings(data.settings);
       if (data.preview) setPreview(data.preview);
@@ -118,7 +131,7 @@ export function CalendarReminderClient({
           settings,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Tes koneksi gagal');
       showAlert('Koneksi Berhasil', data.message || 'Google Calendar siap digunakan.', 'success');
     } catch (err: unknown) {
@@ -144,7 +157,7 @@ export function CalendarReminderClient({
           settings,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (data.settings) setSettings(data.settings);
       if (!res.ok) throw new Error(data.error || 'Gagal membuat event tes');
       showAlert(
@@ -174,7 +187,7 @@ export function CalendarReminderClient({
           settings,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (data.settings) setSettings(data.settings);
       if (!res.ok) throw new Error(data.error || 'Gagal menghapus event tes');
       showToast(data.message || 'Event tes berhasil dihapus!', 'success');
@@ -191,31 +204,59 @@ export function CalendarReminderClient({
       return;
     }
     setSyncingMonth(true);
+    setSyncProgressText('Menyiapkan...');
     try {
-      const res = await fetch('/api/schedule/calendar-sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'sync_month',
-          month: selectedMonth,
-          includePastDays,
-          settings,
-        }),
-      });
-      const data = await res.json();
-      if (data.settings) setSettings(data.settings);
-      if (data.preview) setPreview(data.preview);
-      if (!res.ok) throw new Error(data.error || 'Sinkronisasi gagal');
+      const chunkSize = 10;
+      let chunkIndex = 0;
+      let totalChunks = 1;
+      let calendarName = settings.calendarName;
+      const totals = { created: 0, updated: 0, skipped: 0, deleted: 0 };
+
+      while (chunkIndex < totalChunks) {
+        const res = await fetch('/api/schedule/calendar-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'sync_chunk',
+            month: selectedMonth,
+            includePastDays,
+            chunkIndex,
+            chunkSize,
+            accumulated: totals,
+            settings: chunkIndex === 0 ? settings : undefined,
+          }),
+        });
+        const data = await parseJsonSafe(res);
+        if (data.settings) setSettings(data.settings);
+        if (!res.ok) {
+          throw new Error(
+            `Batch ${chunkIndex + 1}/${data.totalChunks || totalChunks}: ${data.error || 'Sinkronisasi gagal'}`
+          );
+        }
+
+        totalChunks = Number(data.totalChunks || 1);
+        totals.created += Number(data.created || 0);
+        totals.updated += Number(data.updated || 0);
+        totals.skipped += Number(data.skipped || 0);
+        totals.deleted += Number(data.deleted || 0);
+        if (data.calendarName) calendarName = data.calendarName;
+
+        setSyncProgressText(`${data.processedEvents || 0}/${data.totalEvents || 0}`);
+        chunkIndex++;
+      }
+
+      await refreshMonthPreview(selectedMonth, includePastDays);
 
       showAlert(
         'Sinkronisasi Berhasil',
-        `Kalender "${data.calendarName || settings.calendarName}" diperbarui: +${data.created} baru, ${data.updated} diubah, ${data.skipped} tetap, ${data.deleted} dihapus.`,
+        `Kalender "${calendarName}" diperbarui: +${totals.created} baru, ${totals.updated} diubah, ${totals.skipped} tetap, ${totals.deleted} dihapus.`,
         'success'
       );
     } catch (err: unknown) {
       showAlert('Sinkronisasi Gagal', err instanceof Error ? err.message : 'Error sync', 'error');
     } finally {
       setSyncingMonth(false);
+      setSyncProgressText(null);
     }
   }
 
@@ -242,7 +283,7 @@ export function CalendarReminderClient({
           settings,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (data.settings) setSettings(data.settings);
       if (!res.ok) throw new Error(data.error || 'Gagal membersihkan event bulan ini');
       showAlert(
@@ -605,7 +646,11 @@ export function CalendarReminderClient({
               ) : (
                 <CalendarCheck2 className="h-3.5 w-3.5" />
               )}
-              <span>Sinkronkan Sekarang</span>
+              <span>
+                {syncingMonth
+                  ? `Menyinkronkan${syncProgressText ? ` (${syncProgressText})` : '...'}`
+                  : 'Sinkronkan Sekarang'}
+              </span>
             </button>
 
             <button
