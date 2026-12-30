@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getCurrentUserProfile } from '@/lib/data/profile';
 import { wakeBotGate } from '@/lib/cloudflare/bot-gate-client';
+import { syncScheduleMonthsIfCalendarEnabled } from '@/lib/data/calendar-reminder';
+import { resolveOriginFromHeaders } from '@/lib/url';
 import {
   SCHEDULE_ROSTER_SETTING_KEY,
   SHIFT_LEGEND_SETTING_KEY,
@@ -191,6 +193,11 @@ export async function POST(request: Request) {
     ]);
 
     await wakeBotGate({ bumpSchedule: true, reason: 'schedule_save' }).catch(() => {});
+    await syncScheduleMonthsIfCalendarEnabled(
+      [month],
+      supabase,
+      resolveOriginFromHeaders(request.headers, request.url)
+    );
 
     return NextResponse.json({
       schedule: nextSchedule,

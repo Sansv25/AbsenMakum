@@ -1,8 +1,8 @@
 import Link from 'next/link';
-import { SlidersHorizontal, Users, HardDrive, Mail, MessageCircle } from 'lucide-react';
+import { SlidersHorizontal, Users, HardDrive, Mail, MessageCircle, CalendarCheck2 } from 'lucide-react';
 
 interface SettingsTabsProps {
-  activeTab: 'shifts' | 'users' | 'monitoring' | 'rekapan' | 'pengingat-wa';
+  activeTab: 'shifts' | 'users' | 'monitoring' | 'rekapan' | 'pengingat-wa' | 'pengingat-calendar';
   isOwner?: boolean;
 }
 
@@ -27,6 +27,13 @@ export function SettingsTabs({ activeTab, isOwner = false }: SettingsTabsProps) 
       label: 'Pengingat WA (Fonnte)',
       href: '/pengaturan/pengingat-wa',
       icon: MessageCircle,
+      ownerOnly: false,
+    },
+    {
+      id: 'pengingat-calendar',
+      label: 'Google Calendar',
+      href: '/pengaturan/pengingat-calendar',
+      icon: CalendarCheck2,
       ownerOnly: false,
     },
     {
