@@ -6,6 +6,7 @@ import { todayWITA } from '@/lib/dates';
 import {
   buildGoogleCalendarAppsScriptCode,
   buildMonthlyCalendarEventsPayload,
+  clearScheduleMonthFromGoogleCalendar,
   createGoogleCalendarTestEvent,
   deleteGoogleCalendarTestEvents,
   getGoogleCalendarReminderSettings,
@@ -58,7 +59,13 @@ export async function POST(request: Request) {
   }
 
   let body: {
-    action?: 'save_settings' | 'test_connection' | 'test_event' | 'delete_test_events' | 'sync_month';
+    action?:
+      | 'save_settings'
+      | 'test_connection'
+      | 'test_event'
+      | 'delete_test_events'
+      | 'clear_month'
+      | 'sync_month';
     month?: string;
     includePastDays?: boolean;
     testEmail?: string;
@@ -122,6 +129,25 @@ export async function POST(request: Request) {
     }
     const updatedSettings = await getGoogleCalendarReminderSettings(supabase);
     return NextResponse.json({ ...res, settings: updatedSettings });
+  }
+
+  if (body.action === 'clear_month') {
+    const clearRes = await clearScheduleMonthFromGoogleCalendar(
+      month,
+      { overrideSettings: body.settings },
+      supabase
+    );
+    const updatedSettings = await getGoogleCalendarReminderSettings(supabase);
+    if (!clearRes.ok) {
+      return NextResponse.json(
+        {
+          error: clearRes.error || 'Gagal menghapus event Google Calendar bulan ini.',
+          settings: updatedSettings,
+        },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ...clearRes, settings: updatedSettings });
   }
 
   if (body.action === 'sync_month') {

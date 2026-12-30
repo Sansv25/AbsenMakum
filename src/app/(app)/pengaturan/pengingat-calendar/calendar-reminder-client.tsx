@@ -6,7 +6,7 @@ import type {
   CalendarMonthSyncPreview,
   GoogleCalendarReminderSettings,
 } from '@/lib/data/calendar-reminder';
-import { showAlert, showToast } from '@/lib/swal';
+import { showAlert, showConfirm, showToast } from '@/lib/swal';
 import {
   CalendarCheck2,
   Copy,
@@ -53,6 +53,7 @@ export function CalendarReminderClient({
   const [testingConn, setTestingConn] = useState(false);
   const [testingEvent, setTestingEvent] = useState(false);
   const [deletingTestEvents, setDeletingTestEvents] = useState(false);
+  const [clearingMonth, setClearingMonth] = useState(false);
   const [syncingMonth, setSyncingMonth] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(!initialSettings.webhookUrl);
@@ -215,6 +216,44 @@ export function CalendarReminderClient({
       showAlert('Sinkronisasi Gagal', err instanceof Error ? err.message : 'Error sync', 'error');
     } finally {
       setSyncingMonth(false);
+    }
+  }
+
+  async function handleClearMonth() {
+    if (!settings.webhookUrl.trim()) {
+      showAlert('URL Kosong', 'URL Web App Google Apps Script masih kosong.', 'warning');
+      return;
+    }
+    const ok = await showConfirm(
+      `Hapus Semua Event Sync (${selectedMonth})?`,
+      'Semua event jadwal piket hasil sync di bulan ini akan dihapus bersih dari Google Calendar dan HP petugas (cocok dijalankan SEBELUM mengganti URL Web App ke email baru agar tidak double).',
+      'Ya, Bersihkan'
+    );
+    if (!ok) return;
+
+    setClearingMonth(true);
+    try {
+      const res = await fetch('/api/schedule/calendar-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'clear_month',
+          month: selectedMonth,
+          settings,
+        }),
+      });
+      const data = await res.json();
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok) throw new Error(data.error || 'Gagal membersihkan event bulan ini');
+      showAlert(
+        'Kalender Dibersihkan',
+        `${data.deleted || 0} event di "${data.calendarName || settings.calendarName}" (${selectedMonth}) telah dihapus. Sekarang aman jika ingin ganti ke email Apps Script baru.`,
+        'success'
+      );
+    } catch (err: unknown) {
+      showAlert('Gagal Bersihkan', err instanceof Error ? err.message : 'Error', 'error');
+    } finally {
+      setClearingMonth(false);
     }
   }
 
@@ -557,7 +596,7 @@ export function CalendarReminderClient({
 
             <button
               type="button"
-              disabled={syncingMonth}
+              disabled={syncingMonth || clearingMonth}
               onClick={() => void handleSyncMonth()}
               className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -567,6 +606,21 @@ export function CalendarReminderClient({
                 <CalendarCheck2 className="h-3.5 w-3.5" />
               )}
               <span>Sinkronkan Sekarang</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={clearingMonth || syncingMonth}
+              onClick={() => void handleClearMonth()}
+              title="Hapus semua event hasil sync bulan ini dari Google Calendar (jalankan sebelum ganti email Apps Script agar tidak double)"
+              className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {clearingMonth ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              <span>Bersihkan Sync</span>
             </button>
           </div>
         </div>

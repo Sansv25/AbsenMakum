@@ -886,6 +886,78 @@ export async function deleteGoogleCalendarTestEvents(
   return res;
 }
 
+export async function clearScheduleMonthFromGoogleCalendar(
+  month: string,
+  options?: { overrideSettings?: Partial<GoogleCalendarReminderSettings> },
+  customClient?: SupabaseClient | null
+): Promise<{
+  ok: boolean;
+  month: string;
+  deleted: number;
+  calendarName?: string;
+  error?: string;
+}> {
+  const supabase = customClient || (await createClient());
+  const base = await getGoogleCalendarReminderSettings(supabase);
+  const merged = normalizeCalendarSettings({ ...base, ...options?.overrideSettings });
+  if (!merged.webhookUrl) {
+    return {
+      ok: false,
+      month,
+      deleted: 0,
+      error: 'URL Web App Google Apps Script belum diisi.',
+    };
+  }
+
+  const [y, m] = month.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const rangeStartIso = `${month}-01T00:00:00+08:00`;
+  const rangeEndIso = `${month}-${String(daysInMonth).padStart(2, '0')}T23:59:59+08:00`;
+
+  const res = await postToCalendarAppsScript(
+    merged,
+    {
+      action: 'sync_events',
+      month,
+      rangeStartIso,
+      rangeEndIso,
+      calendarName: merged.calendarName,
+      events: [],
+      finalizeCleanup: true,
+      activeKeys: [],
+    },
+    60000
+  );
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      month,
+      deleted: 0,
+      error: res.error || 'Gagal menghapus event sync bulan ini.',
+    };
+  }
+
+  const deletedCount = res.deleted || 0;
+  const calName = res.calendarName || merged.calendarName;
+  await saveGoogleCalendarReminderSettings(
+    {
+      lastSyncAt: new Date().toISOString(),
+      lastSyncMonth: month,
+      lastSyncStatus: `Dibersihkan (${calName}): ${deletedCount} event dihapus`,
+      lastSyncedCount: 0,
+    },
+    supabase
+  ).catch(() => {});
+
+  return {
+    ok: true,
+    month,
+    deleted: deletedCount,
+    calendarName: calName,
+  };
+}
+
 async function isScheduleSnapshotStale(
   supabase: SupabaseClient,
   month: string,
