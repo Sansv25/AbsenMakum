@@ -7,6 +7,7 @@ import {
   buildGoogleCalendarAppsScriptCode,
   buildMonthlyCalendarEventsPayload,
   createGoogleCalendarTestEvent,
+  deleteGoogleCalendarTestEvents,
   getGoogleCalendarReminderSettings,
   saveGoogleCalendarReminderSettings,
   syncScheduleMonthToGoogleCalendar,
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
   }
 
   let body: {
-    action?: 'save_settings' | 'test_connection' | 'test_event' | 'sync_month';
+    action?: 'save_settings' | 'test_connection' | 'test_event' | 'delete_test_events' | 'sync_month';
     month?: string;
     includePastDays?: boolean;
     testEmail?: string;
@@ -110,7 +111,17 @@ export async function POST(request: Request) {
     if (!res.ok) {
       return NextResponse.json({ error: res.error || 'Gagal membuat event tes.' }, { status: 400 });
     }
-    return NextResponse.json(res);
+    const updatedSettings = await getGoogleCalendarReminderSettings(supabase);
+    return NextResponse.json({ ...res, settings: updatedSettings });
+  }
+
+  if (body.action === 'delete_test_events') {
+    const res = await deleteGoogleCalendarTestEvents(body.settings, supabase);
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error || 'Gagal menghapus event tes.' }, { status: 400 });
+    }
+    const updatedSettings = await getGoogleCalendarReminderSettings(supabase);
+    return NextResponse.json({ ...res, settings: updatedSettings });
   }
 
   if (body.action === 'sync_month') {

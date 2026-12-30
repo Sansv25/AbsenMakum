@@ -38,6 +38,7 @@ export interface GoogleCalendarReminderSettings {
   lastSyncMonth?: string | null;
   lastSyncStatus?: string | null;
   lastSyncedCount?: number | null;
+  lastTestEventId?: string | null;
   updatedAt?: string | null;
 }
 
@@ -55,6 +56,7 @@ const DEFAULT_CALENDAR_SETTINGS: GoogleCalendarReminderSettings = {
   lastSyncMonth: null,
   lastSyncStatus: null,
   lastSyncedCount: null,
+  lastTestEventId: null,
   updatedAt: null,
 };
 
@@ -146,6 +148,7 @@ function normalizeCalendarSettings(raw: unknown): GoogleCalendarReminderSettings
     lastSyncMonth: typeof obj.lastSyncMonth === 'string' ? obj.lastSyncMonth : null,
     lastSyncStatus: typeof obj.lastSyncStatus === 'string' ? obj.lastSyncStatus : null,
     lastSyncedCount: typeof obj.lastSyncedCount === 'number' ? obj.lastSyncedCount : null,
+    lastTestEventId: typeof obj.lastTestEventId === 'string' ? obj.lastTestEventId : null,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : null,
   };
 }
@@ -206,7 +209,7 @@ export function buildGoogleCalendarAppsScriptCode(
 
 var SECRET_TOKEN = '${safeSecret}';
 var DEFAULT_CALENDAR_NAME = '${safeCalendarName}';
-var APP_SCRIPT_VERSION = 1;
+var APP_SCRIPT_VERSION = 2;
 
 function jsonOut(obj) {
   return ContentService
@@ -293,7 +296,7 @@ function doPost(e) {
 
     if (action === 'test_event') {
       var now = new Date();
-      var start = new Date(now.getTime() + 2 * 60 * 1000);
+      var start = new Date(now.getTime() + 3 * 60 * 1000);
       var end = new Date(start.getTime() + 15 * 60 * 1000);
       var opts = {
         description: 'Tes pengingat jadwal piket ICONNET.\\nLink Absen: ' + (data.absenUrl || 'https://www.magang-iconnet.online'),
@@ -306,13 +309,57 @@ function doPost(e) {
       }
       var testEv = cal.createEvent('TES Pengingat Piket ICONNET', start, end, opts);
       testEv.removeAllReminders();
-      testEv.addPopupReminder(1);
+      testEv.addPopupReminder(2);
+      testEv.addPopupReminder(0);
+      testEv.setTag('icnt_test_event', '1');
       return jsonOut({
         ok: true,
         version: APP_SCRIPT_VERSION,
         eventId: testEv.getId(),
         calendarName: cal.getName(),
-        message: 'Event tes dibuat untuk 2 menit lagi (alarm 1 menit sebelumnya).',
+        message: 'Event tes dibuat untuk 3 menit lagi (alarm 2 menit sebelum & tepat jam mulai).',
+      });
+    }
+
+    if (action === 'delete_test_events') {
+      var deletedTestCount = 0;
+      var deletedIdsMap = {};
+      var targetId = String(data.eventId || '').trim();
+      if (targetId) {
+        try {
+          var byId = cal.getEventById(targetId);
+          if (byId) {
+            deletedIdsMap[byId.getId()] = true;
+            byId.deleteEvent();
+            deletedTestCount++;
+          }
+        } catch (e) {}
+      }
+
+      var nowMs = new Date().getTime();
+      var scanStart = new Date(nowMs - 14 * 24 * 60 * 60 * 1000);
+      var scanEnd = new Date(nowMs + 14 * 24 * 60 * 60 * 1000);
+      var candidates = cal.getEvents(scanStart, scanEnd);
+      for (var t = 0; t < candidates.length; t++) {
+        var cev = candidates[t];
+        if (deletedIdsMap[cev.getId()]) continue;
+        var isTaggedTest = cev.getTag('icnt_test_event') === '1';
+        var isTitleTest = cev.getTitle() === 'TES Pengingat Piket ICONNET';
+        if (isTaggedTest || isTitleTest) {
+          cev.deleteEvent();
+          deletedTestCount++;
+        }
+      }
+
+      return jsonOut({
+        ok: true,
+        version: APP_SCRIPT_VERSION,
+        deleted: deletedTestCount,
+        calendarName: cal.getName(),
+        message:
+          deletedTestCount > 0
+            ? deletedTestCount + ' event tes berhasil dihapus dari ' + cal.getName() + '.'
+            : 'Tidak ada event tes yang tersisa di ' + cal.getName() + '.',
       });
     }
 
@@ -438,6 +485,7 @@ async function postToCalendarAppsScript(
   ok: boolean;
   error?: string;
   version?: number;
+  eventId?: string;
   calendarName?: string;
   calendarId?: string;
   created?: number;
@@ -482,6 +530,7 @@ async function postToCalendarAppsScript(
       ok?: boolean;
       error?: string;
       version?: number;
+      eventId?: string;
       calendarName?: string;
       calendarId?: string;
       created?: number;
@@ -783,9 +832,10 @@ export async function createGoogleCalendarTestEvent(
   customClient?: SupabaseClient | null,
   baseUrl?: string
 ) {
-  const base = await getGoogleCalendarReminderSettings(customClient);
+  const supabase = customClient || (await createClient());
+  const base = await getGoogleCalendarReminderSettings(supabase);
   const merged = normalizeCalendarSettings({ ...base, ...overrideSettings });
-  return postToCalendarAppsScript(
+  const res = await postToCalendarAppsScript(
     merged,
     {
       action: 'test_event',
@@ -794,6 +844,46 @@ export async function createGoogleCalendarTestEvent(
     },
     20000
   );
+
+  if (res.ok && res.eventId) {
+    await saveGoogleCalendarReminderSettings(
+      { lastTestEventId: res.eventId },
+      supabase
+    ).catch(() => {});
+  }
+
+  return res;
+}
+
+export async function deleteGoogleCalendarTestEvents(
+  overrideSettings?: Partial<GoogleCalendarReminderSettings>,
+  customClient?: SupabaseClient | null
+) {
+  const supabase = customClient || (await createClient());
+  const base = await getGoogleCalendarReminderSettings(supabase);
+  const merged = normalizeCalendarSettings({ ...base, ...overrideSettings });
+  const res = await postToCalendarAppsScript(
+    merged,
+    {
+      action: 'delete_test_events',
+      eventId: merged.lastTestEventId || '',
+    },
+    20000
+  );
+
+  if (!res.ok && res.error?.includes('delete_test_events')) {
+    return {
+      ok: false,
+      error:
+        'Apps Script Anda masih versi v1 sehingga belum mendukung hapus event tes otomatis. Klik "Lihat / Salin Kode Apps Script", tempel ulang ke script.google.com, lalu klik Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.',
+    };
+  }
+
+  if (res.ok) {
+    await saveGoogleCalendarReminderSettings({ lastTestEventId: null }, supabase).catch(() => {});
+  }
+
+  return res;
 }
 
 async function isScheduleSnapshotStale(

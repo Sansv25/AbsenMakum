@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   Code2,
   Send,
+  Trash2,
 } from 'lucide-react';
 
 interface CalendarReminderClientProps {
@@ -51,6 +52,7 @@ export function CalendarReminderClient({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [testingEvent, setTestingEvent] = useState(false);
+  const [deletingTestEvents, setDeletingTestEvents] = useState(false);
   const [syncingMonth, setSyncingMonth] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(!initialSettings.webhookUrl);
@@ -142,6 +144,7 @@ export function CalendarReminderClient({
         }),
       });
       const data = await res.json();
+      if (data.settings) setSettings(data.settings);
       if (!res.ok) throw new Error(data.error || 'Gagal membuat event tes');
       showAlert(
         'Event Tes Dibuat',
@@ -152,6 +155,32 @@ export function CalendarReminderClient({
       showAlert('Gagal Buat Event Tes', err instanceof Error ? err.message : 'Error', 'error');
     } finally {
       setTestingEvent(false);
+    }
+  }
+
+  async function handleDeleteTestEvents() {
+    if (!settings.webhookUrl.trim()) {
+      showAlert('URL Kosong', 'Isi URL Web App Google Apps Script terlebih dahulu.', 'warning');
+      return;
+    }
+    setDeletingTestEvents(true);
+    try {
+      const res = await fetch('/api/schedule/calendar-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_test_events',
+          settings,
+        }),
+      });
+      const data = await res.json();
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok) throw new Error(data.error || 'Gagal menghapus event tes');
+      showToast(data.message || 'Event tes berhasil dihapus!', 'success');
+    } catch (err: unknown) {
+      showAlert('Gagal Hapus Event Tes', err instanceof Error ? err.message : 'Error', 'error');
+    } finally {
+      setDeletingTestEvents(false);
     }
   }
 
@@ -437,7 +466,7 @@ export function CalendarReminderClient({
             <span>Tes Koneksi</span>
           </button>
 
-          <div className="flex items-center gap-1.5 ml-auto">
+          <div className="flex items-center gap-1.5 flex-wrap ml-auto">
             <input
               type="email"
               value={testEmail}
@@ -447,7 +476,7 @@ export function CalendarReminderClient({
             />
             <button
               type="button"
-              disabled={testingEvent}
+              disabled={testingEvent || deletingTestEvents}
               onClick={() => void handleSendTestEvent()}
               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -457,6 +486,20 @@ export function CalendarReminderClient({
                 <Send className="h-3.5 w-3.5" />
               )}
               <span>Tes Alarm HP</span>
+            </button>
+            <button
+              type="button"
+              disabled={deletingTestEvents || testingEvent}
+              onClick={() => void handleDeleteTestEvents()}
+              title="Hapus semua event 'TES Pengingat Piket ICONNET' dari Google Calendar"
+              className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {deletingTestEvents ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              <span>Hapus Tes</span>
             </button>
           </div>
         </div>
