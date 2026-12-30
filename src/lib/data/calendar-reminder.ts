@@ -274,6 +274,10 @@ function doPost(e) {
       return jsonOut({ ok: false, error: 'Secret token tidak cocok.' });
     }
 
+    // Lock agar 2 request sync beruntun tidak saling menimpa urutan eksekusi
+    var lock = LockService.getScriptLock();
+    lock.tryLock(25000);
+
     var cal = resolveCalendar(data.calendarName);
     var action = data.action || 'ping';
 
@@ -562,13 +566,15 @@ export async function buildMonthlyCalendarEventsPayload(
   month: string,
   settingsOverride?: Partial<GoogleCalendarReminderSettings>,
   customClient?: SupabaseClient | null,
-  options?: { baseUrl?: string; includePastDays?: boolean }
+  options?: { baseUrl?: string; includePastDays?: boolean; onlyDates?: string[] }
 ): Promise<{
   settings: GoogleCalendarReminderSettings;
   preview: CalendarMonthSyncPreview;
   events: CalendarSyncEventPayload[];
   rangeStartIso: string;
   rangeEndIso: string;
+  scheduleUpdatedAt: string | null;
+  skipSync?: boolean;
 }> {
   const supabase = customClient || (await createClient());
   const baseSettings = await getGoogleCalendarReminderSettings(supabase);
@@ -624,13 +630,33 @@ export async function buildMonthlyCalendarEventsPayload(
 
   const useFutureOnly =
     options?.includePastDays === true ? false : Boolean(settings.syncFutureOnly);
-  const rangeStartDate =
+  let rangeStartDate =
     useFutureOnly && todayStr > monthStart && todayStr <= monthEnd
       ? todayStr
       : useFutureOnly && todayStr > monthEnd
       ? monthEnd
       : monthStart;
-  const rangeEndDate = monthEnd;
+  let rangeEndDate = monthEnd;
+  let skipSync = false;
+
+  const onlyDates = Array.isArray(options?.onlyDates)
+    ? Array.from(
+        new Set(
+          options.onlyDates
+            .map((d) => String(d || '').trim())
+            .filter((d) => d >= monthStart && d <= monthEnd && (!useFutureOnly || d >= todayStr))
+        )
+      ).sort()
+    : [];
+
+  if (Array.isArray(options?.onlyDates) && options.onlyDates.length > 0) {
+    if (onlyDates.length === 0) {
+      skipSync = true;
+    } else {
+      rangeStartDate = onlyDates[0];
+      rangeEndDate = onlyDates[onlyDates.length - 1];
+    }
+  }
 
   const baseUrl = (options?.baseUrl || CANONICAL_APP_URL).replace(/\/+$/, '');
   const events: CalendarSyncEventPayload[] = [];
@@ -724,9 +750,11 @@ export async function buildMonthlyCalendarEventsPayload(
 
   return {
     settings,
-    events,
+    events: skipSync ? [] : events,
     rangeStartIso: `${rangeStartDate}T00:00:00+08:00`,
     rangeEndIso: `${rangeEndDate}T23:59:59+08:00`,
+    scheduleUpdatedAt: scheduleData.updatedAt || null,
+    skipSync,
     preview: {
       month,
       rangeStartDate,
@@ -768,12 +796,33 @@ export async function createGoogleCalendarTestEvent(
   );
 }
 
+async function isScheduleSnapshotStale(
+  supabase: SupabaseClient,
+  month: string,
+  expectedUpdatedAt?: string | null
+): Promise<boolean> {
+  if (!expectedUpdatedAt) return false;
+  try {
+    const { data } = await supabase
+      .from('ticketing_settings')
+      .select('value')
+      .eq('key', getScheduleSettingKey(month))
+      .maybeSingle();
+    const latestUpdatedAt = (data?.value as { updatedAt?: string } | null)?.updatedAt;
+    return Boolean(latestUpdatedAt && latestUpdatedAt !== expectedUpdatedAt);
+  } catch {
+    return false;
+  }
+}
+
 export async function syncScheduleMonthToGoogleCalendar(
   month: string,
   options?: {
     overrideSettings?: Partial<GoogleCalendarReminderSettings>;
     baseUrl?: string;
     includePastDays?: boolean;
+    onlyDates?: string[];
+    expectedScheduleUpdatedAt?: string | null;
   },
   customClient?: SupabaseClient | null
 ): Promise<{
@@ -785,6 +834,7 @@ export async function syncScheduleMonthToGoogleCalendar(
   deleted: number;
   totalEvents: number;
   calendarName?: string;
+  skippedStale?: boolean;
   error?: string;
 }> {
   const supabase = customClient || (await createClient());
@@ -795,8 +845,24 @@ export async function syncScheduleMonthToGoogleCalendar(
     {
       baseUrl: options?.baseUrl,
       includePastDays: options?.includePastDays,
+      onlyDates: options?.onlyDates,
     }
   );
+
+  if (built.skipSync) {
+    return {
+      ok: true,
+      month,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      deleted: 0,
+      totalEvents: 0,
+      calendarName: built.settings.calendarName,
+    };
+  }
+
+  const expectedUpdatedAt = options?.expectedScheduleUpdatedAt ?? built.scheduleUpdatedAt;
 
   if (!built.settings.webhookUrl) {
     return {
@@ -829,6 +895,21 @@ export async function syncScheduleMonthToGoogleCalendar(
   let calendarName = built.settings.calendarName;
 
   for (let idx = 0; idx < chunks.length; idx++) {
+    // Jika admin sudah melakukan simpan jadwal yang lebih baru, batalkan sync lama agar tidak menimpa data terbaru
+    if (await isScheduleSnapshotStale(supabase, month, expectedUpdatedAt)) {
+      return {
+        ok: true,
+        month,
+        created: totalCreated,
+        updated: totalUpdated,
+        skipped: totalSkipped,
+        deleted: totalDeleted,
+        totalEvents: built.events.length,
+        calendarName,
+        skippedStale: true,
+      };
+    }
+
     const isLast = idx === chunks.length - 1;
     const res = await postToCalendarAppsScript(
       built.settings,
@@ -878,7 +959,30 @@ export async function syncScheduleMonthToGoogleCalendar(
     if (res.calendarName) calendarName = res.calendarName;
   }
 
-  const statusText = `Sukses (${calendarName}): +${totalCreated} baru, ${totalUpdated} diubah, ${totalSkipped} tetap, ${totalDeleted} dihapus`;
+  // Jangan timpa status sync di DB bila selama chunk terakhir berjalan ada penyimpanan yang lebih baru
+  if (await isScheduleSnapshotStale(supabase, month, expectedUpdatedAt)) {
+    return {
+      ok: true,
+      month,
+      created: totalCreated,
+      updated: totalUpdated,
+      skipped: totalSkipped,
+      deleted: totalDeleted,
+      totalEvents: built.events.length,
+      calendarName,
+      skippedStale: true,
+    };
+  }
+
+  const rangeTag =
+    options?.onlyDates && options.onlyDates.length > 0
+      ? ` [${built.preview.rangeStartDate}${
+          built.preview.rangeEndDate !== built.preview.rangeStartDate
+            ? `..${built.preview.rangeEndDate}`
+            : ''
+        }]`
+      : '';
+  const statusText = `Sukses (${calendarName}${rangeTag}): +${totalCreated} baru, ${totalUpdated} diubah, ${totalSkipped} tetap, ${totalDeleted} dihapus`;
   await saveGoogleCalendarReminderSettings(
     {
       lastSyncAt: new Date().toISOString(),
@@ -904,7 +1008,8 @@ export async function syncScheduleMonthToGoogleCalendar(
 export async function syncScheduleMonthsIfCalendarEnabled(
   months: string[],
   customClient?: SupabaseClient | null,
-  baseUrl?: string
+  baseUrl?: string,
+  options?: { onlyDates?: string[]; expectedUpdatedAt?: string | null }
 ) {
   try {
     const supabase = customClient || (await createClient());
@@ -917,7 +1022,16 @@ export async function syncScheduleMonthsIfCalendarEnabled(
       new Set(months.filter((m) => /^\d{4}-\d{2}$/.test(String(m || '').trim())))
     );
     for (const month of uniqueMonths) {
-      await syncScheduleMonthToGoogleCalendar(month, { baseUrl }, supabase).catch(() => {});
+      const monthOnlyDates = options?.onlyDates?.filter((d) => d.startsWith(`${month}-`));
+      await syncScheduleMonthToGoogleCalendar(
+        month,
+        {
+          baseUrl,
+          onlyDates: monthOnlyDates && monthOnlyDates.length > 0 ? monthOnlyDates : undefined,
+          expectedScheduleUpdatedAt: options?.expectedUpdatedAt,
+        },
+        supabase
+      ).catch(() => {});
     }
   } catch {
     // Jangan ganggu aksi utama simpan/tukar jadwal jika Google Calendar sedang bermasalah

@@ -684,7 +684,11 @@ export async function PATCH(request: Request) {
     await syncScheduleMonthsIfCalendarEnabled(
       updatedSchedules.map((s) => s.month),
       supabase,
-      resolveOriginFromHeaders(request.headers, request.url)
+      resolveOriginFromHeaders(request.headers, request.url),
+      {
+        onlyDates: swapDates.length > 0 ? swapDates : undefined,
+        expectedUpdatedAt: nowIso,
+      }
     );
   }
 

@@ -193,11 +193,17 @@ export async function POST(request: Request) {
     ]);
 
     await wakeBotGate({ bumpSchedule: true, reason: 'schedule_save' }).catch(() => {});
-    await syncScheduleMonthsIfCalendarEnabled(
-      [month],
-      supabase,
-      resolveOriginFromHeaders(request.headers, request.url)
-    );
+    if (diff.summary) {
+      await syncScheduleMonthsIfCalendarEnabled(
+        [month],
+        supabase,
+        resolveOriginFromHeaders(request.headers, request.url),
+        {
+          onlyDates: diff.dates.length > 0 ? diff.dates : undefined,
+          expectedUpdatedAt: nowIso,
+        }
+      );
+    }
 
     return NextResponse.json({
       schedule: nextSchedule,
