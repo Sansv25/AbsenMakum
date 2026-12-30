@@ -15,7 +15,11 @@ import {
   isUsableWaNumber,
   sendFonnteWhatsApp,
 } from '@/lib/data/piket-reminder';
-import { getCustomerForwardCopyText, isOfficialTicketNumber } from '@/lib/ticketing/format';
+import {
+  getCustomerForwardCopyText,
+  isChangeDataMessage,
+  isOfficialTicketNumber,
+} from '@/lib/ticketing/format';
 import { shouldAutoMarkForwardedOnWaSuccess } from '@/lib/ticketing/guardrails';
 import {
   claimScheduledLock,
@@ -205,13 +209,63 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
   }
 
   const normalizedText = normalizeWaFormText(trimmed);
-  const parsed = parseCustomerBlock(normalizedText);
+  const rawFallbackText = stripInlineControlTags(trimmed);
   const parsedBilling = parseBillingBlock(normalizedText);
+
+  const hasBillingData = Boolean(
+    parsedBilling.invoice_number ||
+      parsedBilling.billing_status ||
+      parsedBilling.payment_amount ||
+      parsedBilling.last_payment_date ||
+      /\[KATEGORI:\s*FIX\s*BILLING\]|fix\s*billing|tiket\s*fdb/i.test(normalizedText)
+  );
+  const hasUbahData = !hasBillingData && isChangeDataMessage(normalizedText);
 
   const hasExplicitFormLabels =
     /(?:^|\n)\s*(?:id\s*pelanggan|customer\s*id|id\s*pln|no(?:mor)?\s*meter|nama\s*pelanggan|kantor\s*perwakilan|keluhan|kendala|deskripsi\s*keluhan)\b/i.test(
       normalizedText
     );
+
+  // Untuk tiket Perubahan Data dari grup WA: hindari parseCustomerBlock/reformulasi field agar tidak salah tangkap
+  if (hasUbahData) {
+    const idLabelMatch = normalizedText.match(
+      /(?:^|\n)\s*(?:id\s*pelanggan|customer\s*id|id\s*cust(?:omer)?|id(?!\s*(?:pln|meter)))\s*[:=-]?\s*([^\n]+)/i
+    );
+    const idFromLabel = idLabelMatch?.[1]?.replace(/\s+/g, '').match(/\d{8,16}/)?.[0] || '';
+    const fallbackBodyDigitsMatch = normalizedText.match(/(?:^|[^+\d])((?!08|628)\d{10,14})(?:[^\d]|$)/);
+    const cleanCustomerId = idFromLabel || fallbackBodyDigitsMatch?.[1] || '';
+
+    if (!cleanCustomerId) {
+      if (!hasExplicitFormLabels) {
+        return { kind: 'ignored', reason: 'not_a_form' };
+      }
+      return { kind: 'incomplete', missingFields: ['ID Pelanggan'] };
+    }
+
+    const customerNameMatch = normalizedText.match(
+      /(?:^|\n)\s*(?:nama\s*pelanggan|nama\s*lengkap|nama(?!\s*(?:wifi|wi-?fi|ssid|sandi|hotspot|network|jaringan|perangkat|modem|baru|lama)))\s*[:=-]\s*([^\n]+)/i
+    );
+    const cleanName = customerNameMatch?.[1]?.trim() || '';
+
+    return {
+      kind: 'valid',
+      category: 'ubah_data',
+      payload: {
+        customer_id: cleanCustomerId,
+        pln_id: '',
+        phone: '',
+        alt_phone: '',
+        name: cleanName || 'Pelanggan WA',
+        address: '',
+        email: '',
+        regional: '',
+        office: '',
+        complaint: `[RAW_WA_TEXT]\n${rawFallbackText || trimmed}`,
+      },
+    };
+  }
+
+  const parsed = parseCustomerBlock(normalizedText);
   const rawParsedId = (parsed.customer_id || '').replace(/\s+/g, '').trim();
   const parsedIdDigitsMatch = rawParsedId.match(/\d{8,16}/);
   const fallbackBodyDigitsMatch = normalizedText.match(/(?:^|[^+\d])((?!08|628)\d{10,14})(?:[^\d]|$)/);
@@ -222,7 +276,9 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
   const hadDirtyCustomerId = Boolean(rawParsedId && !/^\d{8,16}$/.test(rawParsedId));
   const hasDigitCustomerId = /^\d{8,16}$/.test(cleanCustomerId);
 
-  const fallbackNameMatch = normalizedText.match(/(?:^|\n)\s*nama[^:\n]*[:=-]\s*([^\n]+)/i);
+  const fallbackNameMatch = normalizedText.match(
+    /(?:^|\n)\s*nama(?!\s*(?:wifi|wi-?fi|ssid|sandi|hotspot|network|jaringan|perangkat|modem|baru|lama))[^:\n]*[:=-]\s*([^\n]+)/i
+  );
   const cleanName = parsed.name.trim() || fallbackNameMatch?.[1]?.trim() || '';
 
   const hasSubstantialBody = normalizedText.replace(cleanCustomerId, '').trim().length >= 4;
@@ -241,79 +297,11 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     return { kind: 'ignored', reason: 'not_a_form' };
   }
 
-  // Ekstrak field tambahan jika user mengirim formulir Ubah Data / Fix Billing
-  const emailNewMatch = normalizedText.match(/(?:email\s*baru)\s*[:=-]\s*([^\s\n]+)/i);
-  const phoneNewMatch = normalizedText.match(
-    /(?:(?:no|nomor)\s*(?:telp|telepon|hp|wa)\s*baru)\s*[:=-]\s*([^\n]+)/i
-  );
-  const userNewMatch = normalizedText.match(/(?:username|ssid|nama\s*wi-?fi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i);
-  const passNewMatch =
-    normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)(?:\s*baru)?\s*[:=-]\s*([^\n]+)/i) ||
-    normalizedText.match(/(?:password|pw|kata\s*sandi|sandi)\s*baru\s+([^\s\n]+)/i);
-
-  const newEmail = emailNewMatch?.[1]?.trim() || '';
-  const newPhone = phoneNewMatch?.[1]?.trim() || '';
-  const newUsername = (userNewMatch?.[1] || '').replace(/\s*(?:#lanjut|#gas|#paksa|#raw|#mentah)\b/gi, '').trim();
-  const newPassword = (passNewMatch?.[1] || '').replace(/\s*(?:#lanjut|#gas|#paksa|#raw|#mentah)\b/gi, '').trim();
-
-  const hasBillingData = Boolean(
-    parsedBilling.invoice_number ||
-      parsedBilling.billing_status ||
-      parsedBilling.payment_amount ||
-      parsedBilling.last_payment_date ||
-      /\[KATEGORI:\s*FIX\s*BILLING\]|fix\s*billing|tiket\s*fdb/i.test(normalizedText)
-  );
-  const hasUbahData = Boolean(
-    newEmail ||
-      newPhone ||
-      newUsername ||
-      newPassword ||
-      /\[KATEGORI:\s*UBAH\s*DATA\]/i.test(normalizedText)
-  );
-
-  let category: TicketCategory = 'gangguan';
-  if (hasBillingData) {
-    category = 'fix_billing';
-  } else if (hasUbahData) {
-    category = 'ubah_data';
-  }
-
-  if (category === 'ubah_data' && newPassword) {
-    if (newPassword.length > 12) {
-      return {
-        kind: 'invalid_data',
-        customerName: cleanName || undefined,
-        customerId: cleanCustomerId || undefined,
-        reason: `Password WiFi baru (\`${newPassword}\`) terdiri dari *${newPassword.length} karakter*. Aturan ICONNET hanya menerima kata sandi *maksimal 12 karakter* (8–12 karakter).`,
-      };
-    }
-    if (newPassword.length < 8) {
-      return {
-        kind: 'invalid_data',
-        customerName: cleanName || undefined,
-        customerId: cleanCustomerId || undefined,
-        reason: `Password WiFi baru (\`${newPassword}\`) hanya *${newPassword.length} karakter*. Aturan ICONNET mewajibkan kata sandi *minimal 8 karakter & maksimal 12 karakter*.`,
-      };
-    }
-  }
+  const category: TicketCategory = hasBillingData ? 'fix_billing' : 'gangguan';
 
   let complaint = cleanComplaintText(parsed.complaint || '');
 
-  if (category === 'ubah_data' && !/\[KATEGORI:\s*UBAH\s*DATA\]/i.test(complaint)) {
-    const changeParts: string[] = [];
-    if (newUsername || newPassword) changeParts.push('Ubah Password / Username WiFi');
-    if (newEmail) changeParts.push('Ubah Email');
-    if (newPhone) changeParts.push('Ubah No. Telepon / WA');
-    if (changeParts.length === 0) changeParts.push('Ubah Data Lainnya');
-
-    const lines = ['[KATEGORI: UBAH DATA]', `Jenis Permintaan: ${changeParts.join(', ')}`];
-    if (newUsername) lines.push(`• Username / SSID Baru: ${newUsername}`);
-    if (newPassword) lines.push(`• Password Baru: ${newPassword}`);
-    if (newEmail) lines.push(`• Email Baru: ${newEmail}`);
-    if (newPhone) lines.push(`• No. Telepon / WA Baru: ${newPhone}`);
-    if (complaint) lines.push(`Keterangan: ${complaint}`);
-    complaint = lines.join('\n');
-  } else if (category === 'fix_billing' && !/\[KATEGORI:\s*FIX\s*BILLING\]/i.test(complaint)) {
+  if (category === 'fix_billing' && !/\[KATEGORI:\s*FIX\s*BILLING\]/i.test(complaint)) {
     const lines = ['[KATEGORI: FIX BILLING]'];
     if (parsedBilling.last_payment_date) {
       const timeSuffix = parsedBilling.last_payment_time ? ` (${parsedBilling.last_payment_time})` : '';
@@ -348,16 +336,6 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
     /(?:halo\s+kak|untuk\s+sementara\s+bisa\s+mengisi|tim\s+pelayanan\s+aduan|lampirkan\s+foto\s+perangkat|myicon\+|deskripsi\s+keluhan|#raw\b|#mentah\b)/i.test(
       normalizedText
     );
-  const rawFallbackText = stripInlineControlTags(trimmed);
-  const hasMessyUbahData =
-    category === 'ubah_data' &&
-    Boolean(
-      hasExplicitRawTag ||
-        hadDirtyCustomerId ||
-        hasTemplateNoise ||
-        unparsedKvLines >= 1 ||
-        (hasDigitCustomerId && (!cleanName || (!newEmail && !newPhone && !newUsername && !newPassword)))
-    );
   const isMessyRaw =
     Boolean(hasExplicitRawTag && hasDigitCustomerId) ||
     (category === 'gangguan' &&
@@ -366,8 +344,7 @@ export function parseWaGroupTicketMessage(rawMessage: string): WaGroupParseResul
           hasTemplateNoise ||
           unparsedKvLines >= 1 ||
           (hasDigitCustomerId && (!parsed.name.trim() || !complaint))
-      )) ||
-    hasMessyUbahData;
+      ));
 
   if (isMessyRaw && hasDigitCustomerId && rawFallbackText) {
     return {

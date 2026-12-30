@@ -1,28 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { getTicketCategory as detectTicketCategory } from '@/lib/ticketing/format';
 import { notifyWaGroupTicketOutcome } from '@/lib/ticketing/wa-group-ticket';
-
-function detectTicketCategory(complaint?: string | null): 'gangguan' | 'ubah_data' | 'fix_billing' {
-  const raw = String(complaint || '').trim();
-  const upper = raw.toUpperCase();
-  const lower = raw.toLowerCase();
-  if (
-    upper.includes('[KATEGORI: UBAH DATA]') ||
-    /(?:ubah|ganti)\s*(?:password|pw|kata\s*sandi|nama\s*wifi|ssid|email|e-mail|no\.?\s*(?:hp|telp|wa|telepon)|nomor)/.test(
-      lower
-    ) ||
-    /(?:nama\s*wifi\s*baru|password\s*baru|ssid\s*baru|email\s*baru|nomor\s*baru)/.test(lower)
-  ) {
-    return 'ubah_data';
-  }
-  if (
-    upper.includes('[KATEGORI: FIX BILLING]') ||
-    /(?:fix\s*billing|tanggal\s*bayar\s*terakhir)/.test(lower)
-  ) {
-    return 'fix_billing';
-  }
-  return 'gangguan';
-}
 
 function extractTicketOutcome(
   text: string,

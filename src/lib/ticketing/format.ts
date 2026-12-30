@@ -257,13 +257,37 @@ export function getCsWaitStatus(
   };
 }
 
+export function isChangeDataMessage(text?: string | null): boolean {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (/\[KATEGORI:\s*UBAH\s*DATA\]/i.test(raw)) return true;
+  return (
+    /(?:ubah|ganti|pergantian|perubahan|rubah)\s+(?:data(?:\s+pelanggan)?|password|pw|kata\s*sandi|sandi|nama\s*wi-?fi|ssid|username|email|e-mail|no\.?\s*(?:hp|telp|telepon|wa|kontak)|nomor(?:\s*(?:hp|telp|telepon|wa|kontak))?)/i.test(
+      raw
+    ) ||
+    /(?:nama\s*wi-?fi|ssid|username|password|pw|kata\s*sandi|sandi|email|e-mail|(?:no|nomor)\.?\s*(?:hp|telp|telepon|wa))\s*(?:baru|lama|pengganti)\b/i.test(
+      raw
+    ) ||
+    /(?:^|\n)\s*(?:username|ssid|nama\s*wi-?fi|password|pw|kata\s*sandi|sandi)\s*[:=-]\s*\S+/i.test(
+      raw
+    )
+  );
+}
+
 export function getTicketCategory(complaint?: string | null): TicketCategory {
-  const text = (complaint || '').trim().toUpperCase();
-  if (text.startsWith('[KATEGORI: UBAH DATA]') || text.includes('[KATEGORI: UBAH DATA]')) {
+  const raw = (complaint || '').trim();
+  const text = raw.toUpperCase();
+  if (text.includes('[KATEGORI: FIX BILLING]')) {
+    return 'fix_billing';
+  }
+  if (text.includes('[KATEGORI: UBAH DATA]')) {
     return 'ubah_data';
   }
-  if (text.startsWith('[KATEGORI: FIX BILLING]') || text.includes('[KATEGORI: FIX BILLING]')) {
+  if (/(?:fix\s*billing|tiket\s*fdb|tanggal\s*bayar\s*terakhir)/i.test(raw)) {
     return 'fix_billing';
+  }
+  if (isChangeDataMessage(raw)) {
+    return 'ubah_data';
   }
   return 'gangguan';
 }
